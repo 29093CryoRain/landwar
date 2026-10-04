@@ -158,8 +158,23 @@ TEST(OptionsSim, DisabledFactionHasNoCapitalAndStaysNeutral) {
     EXPECT_TRUE(b.faction(2).alive);
     EXPECT_EQ(b.faction(2).cityCount, 1);
 
-    // 其首都保持中立：中立势力 landCount 比全启用多 1；总城市数不变（首都仍在图里）。
-    EXPECT_EQ(a.faction(0).landCount, b.faction(0).landCount + 1);
+    // 2026-10-04：首都放置统一后，只为**实际出场**的势力放置首都（旧实现固定放 8 个、
+    // 禁用的那个留成中立城）。所以这里断言：禁用势力没有首都，且出场的 7 个首都全部被别人占有。
+    EXPECT_EQ(a.selectedFactionIds().size(), 7u);
+    EXPECT_EQ(a.map().capitalCount(), 7);
+    for (int i = 0; i < a.map().capitalCount(); ++i) {
+        const int idx = a.map().cellIndexAt(a.map().capitalX(i), a.map().capitalY(i),
+                                             a.map().capitalB(i));
+        ASSERT_GE(idx, 0);
+        EXPECT_NE(a.map().atIndex(idx).belongi, 0) << "首都 " << i << " 应属于某个出场势力";
+    }
+    // 陆地总数由地图决定，与势力列表无关。
+    int landA = 0, landB = 0;
+    for (int i = 0; i < a.map().cellCount(); ++i)
+        if (a.map().atIndex(i).land) ++landA;
+    for (int i = 0; i < b.map().cellCount(); ++i)
+        if (b.map().atIndex(i).land) ++landB;
+    EXPECT_EQ(landA, landB);
     EXPECT_GE(a.map().totalCities(), a.map().capitalCount());
     EXPECT_GE(b.map().totalCities(), b.map().capitalCount());
 }

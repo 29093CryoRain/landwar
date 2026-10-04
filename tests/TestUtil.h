@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <cstddef>
@@ -11,9 +12,11 @@
 #include <vector>
 
 #include "core/Config.h"
+#include "core/GameDefs.h"
 #include "core/Random.h"
 #include "world/Map.h"
 #include "world/MapDefinition.h"
+#include "world/tiling/Tiling.h"
 
 namespace lwtest {
 
@@ -37,6 +40,21 @@ public:
 
 inline lw::Config loadCfg() {
     return lw::Config::loadFromFile("data/config.jsonc");
+}
+
+// 在 definition 里均匀撒一批 1 级城（供首都放置测试：2026-10-04 起首都只能落在**已有城市**上）。
+// 逐个基础格循环取址（六/三角一个周期块有多个基础格），避开各密铺的形状/掩码差异。
+inline void seedTestCities(lw::MapDefinition& definition, int want = 24) {
+    const lw::TilingGeom geom{definition.tiling, definition.cols, definition.rows};
+    const int baseCount = std::max(1, geom.baseCount());
+    const int cols = std::max(1, definition.cols);
+    const int rows = std::max(1, definition.rows);
+    int stride = 1;
+    while ((rows / stride) * (cols / stride) > std::max(1, want)) ++stride;
+    for (int y = stride / 2; y < rows; y += stride)
+        for (int x = stride / 2; x < cols; x += stride)
+            for (int base = 0; base < baseCount; ++base)
+                definition.cities.push_back({1.0, (y * cols + x) * baseCount + base, 0});
 }
 
 // 测试生成的文件放到系统临时目录，不依赖构建目录名称（如 build/build-linux）。
@@ -66,6 +84,7 @@ inline void writeTestMapLandmap(const std::string& path,
         definition.terrain[static_cast<std::size_t>(y * W + x)] = lw::MapTerrain::City;
     for (const auto& [x, y] : cityZones)
         definition.cities.push_back({1.0, y * W + x, 0});
+    seedTestCities(definition);  // 首都只能落在已有城市上（见 seedTestCities 注释）
     std::string error;
     if (!definition.saveToFile(path, &error)) std::fputs(error.c_str(), stderr);
 }

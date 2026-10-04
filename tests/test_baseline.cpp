@@ -132,9 +132,11 @@ TEST(Determinism, SmallTiledAllTilingsSameSeedSameHash) {
     for (lw::TilingType t : tilings) {
         lw::Config cfg = lwtest::loadCfg();
         cfg.map.tiling = lw::tilingName(t);
-        lw::MapGenParams gp{32, 32, 0.40, 0.05, 0.01, /*riverDensity=*/0.0, 0.3, false, t};
+        // 城密度 0.02：2026-10-04 起首都只能落在已有城市上，密度太低会凑不齐 8 个首都。
+        lw::MapGenParams gp{32, 32, 0.40, 0.05, 0.02, /*riverDensity=*/0.0, 0.3, false, t};
         lw::MapDefinition definition;
         ASSERT_TRUE(lw::MapGenerator::generate(777, gp, definition, cfg.city));
+        ASSERT_GE(definition.cities.size(), 8u) << lw::tilingName(t) << " 城太少，放不下 8 个首都";
         cfg.map.width = definition.cols;
         cfg.map.height = definition.rows;
         cfg.map.tiling = lw::tilingName(definition.tiling);

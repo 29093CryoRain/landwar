@@ -11,9 +11,11 @@
 
 #include "core/Config.h"
 #include "core/GameDefs.h"
+#include "core/Simulation.h"
 #include "world/Map.h"
 #include "world/MapGenerator.h"
 #include "world/tiling/Tiling.h"
+#include "TestUtil.h"
 
 namespace {
 
@@ -127,13 +129,27 @@ TEST(TilingTable, RegularCapitalPlacementUsesBlockBases) {
         mapConfig.width = 42;
         mapConfig.height = 40;
         mapConfig.capitalMinDistance = 1;
-        Map map;
-        map.configure(mapConfig);
-        map.setCityConfig(cfg.city);
-        for (int index = 0; index < map.cellCount(); ++index) {
-            map.atIndex(index).land = true;
-            map.atIndex(index).cityAllowed = true;
+        // 2026-10-04：首都只能落在已有城市上 → 先撒一批城再放首都。
+        MapDefinition definition;
+        definition.tiling = type;
+        definition.cols = 42;
+        definition.rows = 40;
+        {   // 用户尺寸 → canonical 周期域
+            Map probe;
+            probe.configure(mapConfig);
+            definition.cols = probe.width();
+            definition.rows = probe.height();
         }
+        const int baseCount = std::max(1, TilingGeom{type, definition.cols, definition.rows}.baseCount());
+        definition.terrain.assign(static_cast<std::size_t>(definition.cols) * definition.rows
+                                      * static_cast<std::size_t>(baseCount),
+                                  MapTerrain::Land);
+        lwtest::seedTestCities(definition, 40);
+        Map map;
+        map.configureCanonical(definition.tiling, definition.cols, definition.rows);
+        map.setCityConfig(cfg.city);
+        std::string err;
+        ASSERT_TRUE(map.loadFromDefinition(definition, &err)) << tilingName(type) << ": " << err;
         Rng rng(42);
         ASSERT_TRUE(map.placeCapitals(rng, 8)) << tilingName(type);
         std::set<int> bases;
@@ -984,6 +1000,80 @@ TEST(TilingTable, TileColorIndexTriUpDown) {
     EXPECT_EQ(g.tilePaletteSize(), 2);
     for (int idx = 0; idx < g.cellCount(); ++idx)
         EXPECT_EQ(g.tileColorIndex(idx), idx & 1) << "idx=" << idx;
+}
+
+// 2026-10-04：首都放置统一（用户定夺"方/六/三与半正/Laves 地位平等"）——全 17 密铺走同一条
+// "随机起点 + 最远点贪心（多次重启取最优）"路径。断言跨密铺都成立的性质：
+//   ① 8 个首都都能放下、每格都有城（复用既有城或新建最低等级城）；
+//   ② 同种子同图 → 逐位可复现；
+//   ③ 势力列表顺序不影响首都位置集合（算法完全不读势力列表）。
+TEST(TilingTable, AllTilingsPlaceCapitalsWithIdenticalRules) {
+    const Config cfg = Config::loadFromFile(kDefaultConfigPath);
+    for (int ti = 0; ti < kTilingTypeCount; ++ti) {
+        const TilingType t = static_cast<TilingType>(ti);
+        Config::Map mapConfig = cfg.map;
+        mapConfig.tiling = tilingName(t);
+        mapConfig.width = 40;
+        mapConfig.height = 36;
+        mapConfig.capitalMinDistance = 28;
+        const MapGenParams gp{40, 36, 0.30, 0.08, 0.02, 0.0, 0.3, false, t};
+        MapDefinition definition;
+        ASSERT_TRUE(MapGenerator::generate(4242u, gp, definition, cfg.city, cfg.river.gen))
+            << tilingName(t);
+        mapConfig.width = definition.cols;
+        mapConfig.height = definition.rows;
+
+        const auto loadMap = [&](Map& map) {
+            map.configureCanonical(definition.tiling, definition.cols, definition.rows);
+            map.setCityConfig(cfg.city);
+            std::string err;
+            EXPECT_TRUE(map.loadFromDefinition(definition, &err)) << tilingName(t) << ": " << err;
+        };
+
+        Map mapA;
+        loadMap(mapA);
+        Rng rngA(77);
+        ASSERT_TRUE(mapA.placeCapitals(rngA, 8)) << tilingName(t);
+        ASSERT_EQ(mapA.capitalCount(), 8) << tilingName(t);
+        for (int i = 0; i < mapA.capitalCount(); ++i) {
+            const int index =
+                mapA.cellIndexAt(mapA.capitalX(i), mapA.capitalY(i), mapA.capitalB(i));
+            ASSERT_GE(index, 0) << tilingName(t) << " capital " << i;
+            EXPECT_GE(mapA.atIndex(index).cityId, 0)
+                << tilingName(t) << " capital " << i << " 未落在城市格";
+        }
+
+        // ② 同种子同图 → 逐位一致。
+        Map mapB;
+        loadMap(mapB);
+        Rng rngB(77);
+        ASSERT_TRUE(mapB.placeCapitals(rngB, 8)) << tilingName(t);
+        for (int i = 0; i < mapA.capitalCount(); ++i)
+            EXPECT_EQ(mapA.capitalX(i), mapB.capitalX(i)) << tilingName(t) << " capital " << i;
+
+        // ③ 势力列表顺序不影响首都池：两种"选入列表顺序"跑满 8 势力。
+        auto runWithOrder = [&](const std::vector<int>& ids) {
+            Options opts;
+            opts.factions.clear();
+            for (int id : ids) opts.factions.push_back(FactionSlot{id, true, 0});
+            Simulation sim(cfg, 2024, 2024);
+            sim.setMapDefinition(definition);
+            EXPECT_TRUE(sim.init(opts)) << tilingName(t);
+            std::vector<std::array<int, 3>> caps;
+            for (int i = 0; i < sim.map().capitalCount(); ++i)
+                caps.push_back(
+                    {sim.map().capitalX(i), sim.map().capitalY(i), sim.map().capitalB(i)});
+            std::sort(caps.begin(), caps.end());
+            return caps;
+        };
+        const std::vector<int> forward = {1, 2, 3, 4, 5, 6, 7, 8};
+        std::vector<int> backward = forward;
+        std::reverse(backward.begin(), backward.end());
+        const auto capsForward = runWithOrder(forward);
+        const auto capsBackward = runWithOrder(backward);
+        EXPECT_EQ(capsForward.size(), 8u) << tilingName(t);
+        EXPECT_EQ(capsForward, capsBackward) << tilingName(t) << " 势力列表顺序改变了首都位置";
+    }
 }
 
 }  // namespace

@@ -96,11 +96,12 @@ public:
     // 纯循环、无 RNG、确定性。
     void correctMountainCoast();
 
-    // 放置 factionCount 个首都：优先落在"可产城"格（cityAllowed，基图允许城市）；可产城格不足/太挤时
-    // 放宽到任意陆地（保证游戏可玩）。随机陆地格，与已放置首都欧氏距离 >= capitalMinDistance。
-    // 每个 attempt 消耗 get(cellCount-1)。重试耗尽（病态地图）返回 false。
-    // An existing city at the capital cell becomes the capital; otherwise a
-    // one-level city is registered.
+    // 放置 factionCount 个首都：全 17 密铺统一算法（方/六/三与半正/Laves 无分支）。
+    // 候选 = **已有城市**（不再"空位新塞 1 级城"），按城市 id 升序，与势力列表无关。
+    // 选位 = 分层均匀：按地图长宽比切 cols×rows ≥ factionCount 个格子，层心加随机抖动
+    //（每局不同的主来源），每层取"离层心最近且离已选首都 ≥ capitalMinDistance"的城；
+    // 名额不足按"离已选首都最远"补齐，再做 2 轮交换改良。间距是目标而非硬保证。
+    // 城市数 < factionCount 时告警且返回 false（不伪造城市）；详见 .docs/首都落位方案.md。
     bool placeCapitals(Rng& rng, int factionCount = kPlayerFactionCount);
 
 
@@ -171,13 +172,10 @@ public:
 
 private:
     void updateCityGeometry(City& city);
-    // canPlaceCity 的实现；requireAllowed=false 时跳过"锚点可成城"校验（首都回退到任意陆地）。
+    // canPlaceCity 的实现；requireAllowed=false 时跳过"锚点可成城"校验（供只校验形状的调用方）。
     bool canPlaceCityImpl(double level, int index, bool requireAllowed) const;
-    // 返回 index 处放置 level 级城时第一个能放下的变体下标（-1 = 无变体可放）。
-    // 与 canPlaceCityImpl 判定一致（同密铺同形状集），供 addCity 选定并持久化到 City。
-    int placeableVariant(double level, int index, bool requireAllowed) const;
-    // 返回全部能放下的变体下标（2026-08-17：addCity 用它 + rng 随机选，保证同级不同
-    // 形状都能出现；placeableVariant = 本列表首元素或 -1）。
+    // 返回 index 处放置 level 级城时**全部**能放下的变体下标（空 = 放不下）。
+    // addCity 用它 + rng 随机选，保证同级不同形状都能出现；canPlaceCityImpl 只看是否为空。
     std::vector<int> placeableVariants(double level, int index, bool requireAllowed) const;
     // P1.2：将形状表 cells（世界单位 U 偏移）解析为离散格下标；所有密铺统一。
     // 不做运行时朝向变换；界外格返回 -1。shapeCells 与 placeableVariants 共用。

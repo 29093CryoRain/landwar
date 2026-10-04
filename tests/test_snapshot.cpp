@@ -258,7 +258,7 @@ TEST(Snapshot, NonDefaultMapAndCityIconFitsRoundTrip) {
     params.height = 40;
     params.seaRatio = 0.0;
     params.mountainDensity = 0.0;
-    params.cityDensity = 0.0;
+    params.cityDensity = 0.02;  // 2026-10-04：首都只能落在已有城市上 → 必须有城
     ASSERT_TRUE(MapGenerator::generate(mapPath, 19, params));
 
     Config cfg = lwtest::loadCfg();
@@ -375,6 +375,7 @@ MapDefinition allLandRiverDefinition() {
     definition.rows = 48;
     definition.tiling = TilingType::Square;
     definition.terrain.assign(48u * 48u, MapTerrain::Land);
+    lwtest::seedTestCities(definition);  // 首都只能落在已有城市上
     return definition;
 }
 

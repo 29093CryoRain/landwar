@@ -116,6 +116,7 @@ TEST(Spawn, ArmyFieldsCorrect) {
     definition.tiling = cfg.map.tilingType();
     definition.terrain.assign(static_cast<std::size_t>(definition.cols * definition.rows),
                                MapTerrain::Land);
+    lwtest::seedTestCities(definition);  // 首都只能落在已有城市上
     Simulation sim(cfg, 42);
     sim.setMapDefinition(std::move(definition));
     ASSERT_TRUE(sim.init());

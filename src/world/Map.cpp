@@ -14,9 +14,6 @@
 namespace lw {
 
 namespace {
-// 首都重试上限：仅防病态地图死循环（正常地图远用不到，不影响确定性路径）。
-constexpr int kCapitalMaxAttempts = 1000000;
-
 // 概率 ramp：p = clamp((channel - probFloor) / probScale, 0, 1)。
 // channel <= floor → 0；channel == floor+scale → 1（线性）。山用 R、城用 G 通道。
 }  // namespace
@@ -223,154 +220,6 @@ void Map::populateRandomCities(Rng& rng, double cityDensity, double mountainWeig
     }
 }
 
-/*
-void Map::finishTerrain(const std::vector<CellChannels>& ch, Rng& rng) {
-    const int n = cellCount();
-
-    // 随机处理顺序（Fisher-Yates，消耗 RNG 但确定性）。
-    std::vector<int> order(static_cast<size_t>(n));
-    for (int i = 0; i < n; ++i) order[static_cast<size_t>(i)] = i;
-    for (int i = n - 1; i > 0; --i) {
-        const int j = rng.get(i);
-        std::swap(order[static_cast<size_t>(i)], order[static_cast<size_t>(j)]);
-    }
-
-    // 1) 先逐格掷山/城许可，不再在循环里放城。
-    for (int idx : order) {
-        const CellChannels& cc = ch[static_cast<size_t>(idx)];
-        MapCell& cell = atIndex(idx);
-        cell.belongi = 0;
-        cell.cityAllowed = false;
-        cell.mountain = false;
-        cell.cityId = -1;
-        if (cc.sea) continue;
-        cell.cityAllowed = terrain::ramp(cc.g, terrain_) > 0.0;
-        cell.mountain = rng.chance(terrain::ramp(cc.r, terrain_));
-    }
-    correctMountainCoast();  // 邻海修正：山只出现在不与海相邻的陆地上
-
-    // 2) 目标城市数 = Σ 陆地格建城概率（与 MapGenerator 的 cityDensity×陆格数一致）。
-    const auto& set = cityConfig_.setFor(geom_.type);
-    if (set.levels.empty()) return;
-    double totalP = 0.0;
-    std::vector<int> landCells;
-    landCells.reserve(static_cast<size_t>(n));
-    for (int idx = 0; idx < n; ++idx) {
-        if (ch[static_cast<size_t>(idx)].sea) continue;
-        totalP += terrain::ramp(ch[static_cast<size_t>(idx)].g, terrain_);
-        if (atIndex(idx).cityAllowed) landCells.push_back(idx);
-    }
-    const int totalAttempts = static_cast<int>(std::lround(totalP));
-    if (totalAttempts <= 0 || landCells.empty()) return;
-
-    // 3) 计算本密铺与方形参考的幂律分布，按“总城市生产力相等”反解本密铺目标城市数。
-    const double sExp = cityConfig_.rankExponent();
-    const double alpha = cityConfig_.levelIncomeExponent;
-    struct LevelInfo {
-        double level;
-        double weight;    // n_x * (level+beta)^-s
-        double prod;      // weight * level^alpha
-    };
-    auto levelInfos = [&](const Config::City::TilingSet& tset) {
-        std::vector<double> elems;
-        for (std::size_t si = 0; si < tset.shapes.size(); ++si) {
-            int li = (si < tset.shapeLevelIndex.size())
-                         ? tset.shapeLevelIndex[si]
-                         : static_cast<int>(std::min<std::size_t>(si, tset.levels.size() - 1));
-            if (li >= 0 && li < static_cast<int>(tset.levels.size()))
-                elems.push_back(tset.levels[static_cast<size_t>(li)]);
-        }
-        std::map<double, LevelInfo> info;
-        if (elems.empty()) return info;
-        const double minL = *std::min_element(elems.begin(), elems.end());
-        const double beta = (1.0 - minL) * 0.5;
-        for (double x : elems) {
-            const double base = std::max(x + beta, 1e-9);
-            LevelInfo& inf = info[x];
-            inf.level = x;
-            inf.weight += std::pow(base, -sExp);
-        }
-        double totalW = 0.0;
-        for (auto& [lv, inf] : info) {
-            inf.prod = inf.weight * std::pow(std::max(lv, 0.0), alpha);
-            totalW += inf.weight;
-        }
-        for (auto& [lv, inf] : info) {
-            inf.weight /= totalW;
-            inf.prod /= totalW;
-        }
-        return info;
-    };
-    auto info = levelInfos(set);
-    if (info.empty()) return;
-    const auto squareInfo = levelInfos(cityConfig_.sets[static_cast<size_t>(TilingType::Square)]);
-    double eTiling = 0.0;
-    double eSquare = 0.0;
-    for (const auto& [lv, inf] : info) eTiling += inf.prod;
-    for (const auto& [lv, inf] : squareInfo) eSquare += inf.prod;
-    const double norm = (eTiling > 1e-9) ? (eSquare / eTiling) : 1.0;
-    const int baseTarget = std::clamp(totalAttempts, 0, static_cast<int>(landCells.size()));
-    int targetCities = static_cast<int>(std::lround(static_cast<double>(baseTarget) * norm));
-    targetCities = std::clamp(targetCities, 0, static_cast<int>(landCells.size()));
-    if (targetCities <= 0) return;
-
-    // 4) 按归一化后的幂律概率分配各级城市数量（最大余数法），并从大到小排序。
-    std::vector<double> levels;
-    levels.reserve(static_cast<size_t>(targetCities));
-    {
-        struct Alloc {
-            double level;
-            int count;
-            double rem;
-        };
-        std::vector<Alloc> allocs;
-        allocs.reserve(info.size());
-        int assigned = 0;
-        for (const auto& [lv, inf] : info) {
-            const double expected = static_cast<double>(targetCities) * inf.weight;
-            const int base = static_cast<int>(std::floor(expected));
-            allocs.push_back({lv, base, expected - static_cast<double>(base)});
-            assigned += base;
-        }
-        std::sort(allocs.begin(), allocs.end(),
-                  [](const Alloc& a, const Alloc& b) { return a.rem > b.rem; });
-        const int extra = std::min(targetCities - assigned, static_cast<int>(allocs.size()));
-        for (int i = 0; i < extra; ++i) ++allocs[static_cast<size_t>(i)].count;
-        for (const Alloc& a : allocs)
-            levels.insert(levels.end(), static_cast<size_t>(a.count), a.level);
-    }
-
-    std::sort(levels.begin(), levels.end(), std::greater<double>());
-
-    // 5) 随机安置：对每个等级，先在可用锚点中随机尝试若干次；仍失败则扫描全部可用锚点。
-    constexpr int kRandomTries = 200;
-    for (double level : levels) {
-        bool placed = false;
-        const int candidateCount = static_cast<int>(landCells.size());
-        for (int t = 0; t < kRandomTries && t < candidateCount; ++t) {
-            const int idx = landCells[static_cast<size_t>(rng.get(candidateCount - 1))];
-            if (atIndex(idx).cityId != -1) continue;
-            if (!atIndex(idx).cityAllowed) continue;
-            if (canPlaceCity(level, idx)) {
-                addCity(level, idx, &rng);
-                placed = true;
-                break;
-            }
-        }
-        if (placed) continue;
-        for (int idx : landCells) {
-            if (atIndex(idx).cityId != -1) continue;
-            if (!atIndex(idx).cityAllowed) continue;
-            if (canPlaceCity(level, idx)) {
-                addCity(level, idx, &rng);
-                placed = true;
-                break;
-            }
-        }
-        // 放不下就丢弃该次采样（保持目标等级列表中的大城优先；小城稍后仍有自己的采样）。
-    }
-}
-*/
 
 void Map::correctMountainCoast() {
     // 共享顶点的海格也算邻海，山置普通陆；地图边界外不算海。
@@ -387,193 +236,216 @@ void Map::correctMountainCoast() {
 }
 
 bool Map::placeCapitals(Rng& rng, int factionCount) {
+    // 全 17 密铺统一：首都只能落在**已有城市**上（用户 2026-10-04：取消"空位新塞 1 级城"的补填，
+    // 城市真的不够时只告警、不伪造城市）。
+    //
+    // 选位 = 分层均匀 + 局部最优（替代旧的两种做法）：
+    //   ① 候选 = 已有城市（按 id 升序，与势力列表无关）；
+    //   ② 把全图包围盒按"长宽比最接近地图"切成 >= factionCount 个格子，每格算重心；
+    //      城市按"离哪个重心最近"归类 → 分层保证铺满全图，而不是全挤在边角或全挤在中间；
+    //   ③ 层心加 ≤20% 格宽/格高的随机抖动（每局不同的主来源；旋钮见 .docs/首都落位方案.md §5.2），
+    //      每层候选按"离本层重心距离"排序，按洗牌后的层序各取第一个满足 capitalMinDistance 的城市；
+    //   ④ 层不够/被距离约束挡掉的名额，从剩余城市里按"离已选首都最远"补齐（局部最优兜底）；
+    //   ⑤ 每座首都再走 2 轮"交换改良"：若它与最近的已选首都 < capitalMinDistance，尝试换成
+    //      未用的城市（代价是离本层重心更远）——只在能提高"最小两两间距"时才接受。
+    // 旧实现已删：表驱动密铺"只从城市里做最远点贪心、完全不用 RNG"（同一张图永远同样 8 个城）、
+    // 规则密铺"抽样拒绝 + attempts 跨首都共享导致最后一个首都把 minDist 永久减半"。
     factionCount = std::clamp(factionCount, 0, kMaxFactionCount - 1);
     capitalX_.assign(static_cast<size_t>(factionCount), -9961);
     capitalY_.assign(static_cast<size_t>(factionCount), -9961);
     capitalB_.assign(static_cast<size_t>(factionCount), 0);
-    const bool table = static_cast<int>(geom_.type) > static_cast<int>(TilingType::Tri);
+    if (factionCount <= 0) return true;
 
-    if (table) {
-        // 半正/Laves：首都从已生成城市中分配（用户 2026-08-16：先生成可用城市，再分配首都），
-        // 不再随机挑格后硬塞最小等级城；已生成城市不足 8 个时才回退到"合法最小等级城"。
-        const auto& citySet = cityConfig_.setFor(geom_.type);
-        const double minLevel = citySet.levels.empty() ? 1.0 : citySet.levels.front();
-        std::vector<int> candAnchors;
-        candAnchors.reserve(cities_.size());
-        for (const auto& c : cities_) {
-            if (c.baseIndex < 0 || c.baseIndex >= cellCount()) continue;
-            if (!atIndex(c.baseIndex).land) continue;
-            // 首都锚点必须是该城**实际占格**：Laves4612 等形状的锚点格 baseIndex 可能
-            // 不属于形状格（L2/L4 变体不含 (0,0) 锚）→ atIndex(baseIndex).cityId == -1，
-            // 首都落在该格会被判作"非城市格"（用户反馈的放置 bug）。改用该城任一带 cityId
-            // 的占格；形状无标记格时退回锚点格。
-            int hit = -1;
-            for (int cell : cityCells(c))
-                if (cell >= 0 && atIndex(cell).cityId == c.id) { hit = cell; break; }
-            candAnchors.push_back(hit >= 0 ? hit : c.baseIndex);
-        }
-        std::vector<bool> used(candAnchors.size(), false);
-        const int nCityCand = static_cast<int>(candAnchors.size());
-
-        const auto distFromPlaced = [&](int idx) {
-            double best = 1e18;
-            double ax, ay;
-            cellCenter(idx, ax, ay);
-            for (int j = 0; j < factionCount; ++j) {
-                if (capitalX_[static_cast<size_t>(j)] < 0) continue;
-                const int pj = cellIndexAt(capitalX_[static_cast<size_t>(j)],
-                                           capitalY_[static_cast<size_t>(j)],
-                                           capitalB_[static_cast<size_t>(j)]);
-                double bx, by;
-                cellCenter(pj, bx, by);
-                best = std::min(best, math::distance(ax, ay, bx, by));
-            }
-            return best;
-        };
-        int minDist = capitalMinDistance_;
-        for (int i = 0; i < factionCount; ++i) {
-            bool assigned = false;
-            while (minDist >= 1) {
-                int bestJ = -1;
-                double bestD = -1.0;
-                for (int j = 0; j < nCityCand; ++j) {
-                    if (used[static_cast<size_t>(j)]) continue;
-                    const double d = distFromPlaced(candAnchors[static_cast<size_t>(j)]);
-                    if (d >= minDist && d > bestD) {
-                        bestD = d;
-                        bestJ = j;
-                    }
-                }
-                if (bestJ >= 0) {
-                    used[static_cast<size_t>(bestJ)] = true;
-                    int rr = 0, cc = 0, bb = 0;
-                    geom_.indexToRowCol(candAnchors[static_cast<size_t>(bestJ)], rr, cc, bb);
-                    capitalX_[static_cast<size_t>(i)] = cc;
-                    capitalY_[static_cast<size_t>(i)] = rr;
-                    capitalB_[static_cast<size_t>(i)] = bb;
-                    assigned = true;
-                    break;
-                }
-                if (minDist <= 1) break;
-                minDist = std::max(1, minDist / 2);
-            }
-            if (assigned) continue;
-            // 回退：随机找一个合法锚点，放置最小等级城（canPlaceCity 会校验锚点边数/形状格）。
-            bool ok = false;
-            int attempts = 0;
-            while (attempts < kCapitalMaxAttempts) {
-                ++attempts;
-                const int idx = rng.get(cellCount() - 1);
-                const MapCell& cand = atIndex(idx);
-                if (!cand.land || cand.cityId != -1) continue;
-                // 回退阶段：已有城市不足 8 个 → 允许在任意陆地放最小等级城（形状/无重叠仍校验）。
-                if (!canPlaceCityImpl(minLevel, idx, /*requireAllowed=*/false)) continue;
-                if (distFromPlaced(idx) < minDist) continue;
-                const int newId = addCity(minLevel, idx, &rng);
-                if (newId < 0) continue;  // 放置失败（防御）：继续找下一锚点
-                // 同上：首都锚点取新城的实际占格，避免锚点格不在形状内 → cityId==-1。
-                int capCell = idx;
-                for (int cell : cityCells(cities_[static_cast<size_t>(newId)]))
-                    if (cell >= 0 && atIndex(cell).cityId == newId) { capCell = cell; break; }
-                int rr = 0, cc = 0, bb = 0;
-                geom_.indexToRowCol(capCell, rr, cc, bb);
-                capitalX_[static_cast<size_t>(i)] = cc;
-                capitalY_[static_cast<size_t>(i)] = rr;
-                capitalB_[static_cast<size_t>(i)] = bb;
-                ok = true;
-                break;
-            }
-            if (!ok) {
-                spdlog::error("placeCapitals: retry exhausted (table tiling, no valid city anchor)");
-                return false;
-            }
-        }
-        return true;
+    // ① 候选：已有城市的"记录格"（该城任一占格；形状无标记格时退回锚点格）。
+    std::vector<int> cities;   // cities[i] = 第 i 个候选城市的记录格下标
+    cities.reserve(cities_.size());
+    for (const City& city : cities_) {
+        if (city.baseIndex < 0 || city.baseIndex >= cellCount()) continue;
+        int hit = -1;
+        for (int cell : cityCells(city))
+            if (cell >= 0 && atIndex(cell).cityId == city.id) { hit = cell; break; }
+        cities.push_back(hit >= 0 ? hit : city.baseIndex);
+    }
+    if (static_cast<int>(cities.size()) < factionCount) {
+        spdlog::warn("placeCapitals: 城市不足（需要 {} 座，地图只有 {} 座）——不补填城市，"
+                     "只放置能放置的首都",
+                     factionCount, cities.size());
+    }
+    if (cities.empty()) {
+        spdlog::error("placeCapitals: 地图上没有城市，无法放置首都");
+        return false;
     }
 
-    // ---- 规则密铺：在全部周期块基础格中选择首都 ----
-    int attempts = 0;
-    // P5 改版：首都优先落在"可产城"格（cityAllowed = 基图允许该格成为城市，即源 g>probFloor）。
-    // 这样基图"必然无城"的格子（ramp(G)=0）不会被首都强行塞进城市。
-    // 每放一个首都前，先判断是否还有"可用可产城格"（未被占用且距已放首都足够远）：
-    //   有 → 该首都只接受可产城格；无 → 放宽到任意陆地（保证 8 首都总能放下）。
-    // P6 稀疏地图兜底（2026-08-06）：8 首都按全距离放不下（如 90% 海随机图）→ 距离降档
-    //   （减半）重试；正常地图远用不到 → RNG 序列不变，黄金数据/基线不受影响。
-    int minDist = capitalMinDistance_;
-    const auto worldDist = [&](int index1, int index2) {
-        double ax, ay, bx, by;
-        cellCenter(index1, ax, ay);
-        cellCenter(index2, bx, by);
-        return math::distance(ax, ay, bx, by);
-    };
-    // 扫描"还有可用可产城格"（用给定 dist；minDist 降档时重扫）。
-    const auto scanUsable = [&](int dist, int placedCount) -> bool {
-        for (int index = 0; index < cellCount(); ++index) {
-            const MapCell& c = atIndex(index);
-            if (!c.land || !c.cityAllowed) continue;
-            bool far = true;
-            for (int j = 0; j < placedCount; ++j) {
-                const int placed = cellIndexAt(capitalX_[static_cast<size_t>(j)],
-                                               capitalY_[static_cast<size_t>(j)],
-                                               capitalB_[static_cast<size_t>(j)]);
-                if (worldDist(index, placed) < dist) {
-                    far = false;
-                    break;
-                }
-            }
-            if (far) return true;
+    // 城市世界坐标 + 全图包围盒（按格心）。
+    std::vector<double> cityX(cities.size()), cityY(cities.size());
+    for (size_t i = 0; i < cities.size(); ++i) cellCenter(cities[i], cityX[i], cityY[i]);
+    double minX = 1e18, maxX = -1e18, minY = 1e18, maxY = -1e18;
+    for (int index = 0; index < cellCount(); ++index) {
+        double x = 0.0, y = 0.0;
+        cellCenter(index, x, y);
+        minX = std::min(minX, x);
+        maxX = std::max(maxX, x);
+        minY = std::min(minY, y);
+        maxY = std::max(maxY, y);
+    }
+
+    // ② 分层：选 (cols, rows) 使 cols*rows >= factionCount 且格子的长宽比最接近地图长宽比。
+    const double worldW = std::max(1e-9, maxX - minX);
+    const double worldH = std::max(1e-9, maxY - minY);
+    int cols = 1, rows = 1;
+    double bestAspect = 1e18;
+    for (int c = 1; c <= factionCount; ++c) {
+        const int r = (factionCount + c - 1) / c;
+        const double cellAspect = (worldW / c) / (worldH / r);
+        const double penalty = std::abs(std::log(cellAspect / (worldW / worldH)));
+        if (penalty < bestAspect) {
+            bestAspect = penalty;
+            cols = c;
+            rows = r;
         }
-        return false;
+    }
+    const int strata = cols * rows;
+    std::vector<double> centerX(static_cast<size_t>(strata)), centerY(static_cast<size_t>(strata));
+    const double cellW = worldW / cols, cellH = worldH / rows;
+    // 层心抖动（可调旋钮）：每局给各层重心加一个 ≤20% 格宽/格高的随机偏移。这是"每局不同"的
+    // 主来源——只洗牌层序时，60 局只出 9 种布局（分层是按固定几何切出来的）；加抖动后每局都不同，
+    // 且实测 12 局最小间距仍 ≥28.4 U（> capitalMinDistance 28）。取 0 = 关掉抖动（回到
+    // "几何完全固定的分层"）；想更规矩调小、更随机调大到 0.25（实测 mean 间距 34→32 U）。
+    constexpr double kJitterFraction = 0.20;
+    for (int r = 0; r < rows; ++r)
+        for (int c = 0; c < cols; ++c) {
+            const size_t i = static_cast<size_t>(r * cols + c);
+            const double jx = (rng.unit() * 2.0 - 1.0) * kJitterFraction * cellW;
+            const double jy = (rng.unit() * 2.0 - 1.0) * kJitterFraction * cellH;
+            centerX[i] = minX + cellW * (c + 0.5) + jx;
+            centerY[i] = minY + cellH * (r + 0.5) + jy;
+        }
+
+    // ③ 每层候选（按"离本层重心距离 + 占用惩罚"升序）。占用惩罚用"该层内城市数"归一化。
+    std::vector<std::vector<int>> stratumCities(static_cast<size_t>(strata));
+    for (size_t i = 0; i < cities.size(); ++i) {
+        int best = 0;
+        double bestD = 1e18;
+        for (int j = 0; j < strata; ++j) {
+            const double d = math::distance(cityX[i], cityY[i], centerX[static_cast<size_t>(j)],
+                                            centerY[static_cast<size_t>(j)]);
+            if (d < bestD) {
+                bestD = d;
+                best = j;
+            }
+        }
+        stratumCities[static_cast<size_t>(best)].push_back(static_cast<int>(i));
+    }
+    for (int j = 0; j < strata; ++j) {
+        auto& list = stratumCities[static_cast<size_t>(j)];
+        std::sort(list.begin(), list.end(), [&](int a, int b) {
+            const double da = math::distance(cityX[static_cast<size_t>(a)], cityY[static_cast<size_t>(a)],
+                                             centerX[static_cast<size_t>(j)], centerY[static_cast<size_t>(j)]);
+            const double db = math::distance(cityX[static_cast<size_t>(b)], cityY[static_cast<size_t>(b)],
+                                             centerX[static_cast<size_t>(j)], centerY[static_cast<size_t>(j)]);
+            if (da != db) return da < db;
+            return cities[static_cast<size_t>(a)] < cities[static_cast<size_t>(b)];  // 确定性平局
+        });
+    }
+
+    // 洗牌"层序"与"层内候选序"：随机但确定（RNG 消耗只与城市数/层数有关，与势力列表无关）。
+    std::vector<int> strataOrder(static_cast<size_t>(strata));
+    for (int i = 0; i < strata; ++i) strataOrder[static_cast<size_t>(i)] = i;
+    for (size_t i = strataOrder.size(); i > 1; --i) {
+        const size_t j = static_cast<size_t>(rng.get(static_cast<int>(i) - 1));
+        std::swap(strataOrder[i - 1], strataOrder[j]);
+    }
+
+    std::vector<int> chosen;      // 已选首都（候选下标）
+    std::vector<char> used(cities.size(), 0);
+    const auto minDistToChosen = [&](int cand) {
+        double best = 1e18;
+        for (int s : chosen)
+            best = std::min(best, math::distance(cityX[static_cast<size_t>(cand)],
+                                                 cityY[static_cast<size_t>(cand)],
+                                                 cityX[static_cast<size_t>(s)],
+                                                 cityY[static_cast<size_t>(s)]));
+        return best;
     };
-    for (int i = 0; i < factionCount; ++i) {
-        capitalX_[static_cast<size_t>(i)] = -9961;
-        capitalY_[static_cast<size_t>(i)] = -9961;
-        bool anyUsableCityCell = scanUsable(minDist, i);
-        // 失败重试语义与原版一致（while 内 retry 同一 slot）。
-        while (true) {
-            const int candIdx = rng.get(cellCount() - 1);
-            ++attempts;
-            if (attempts > kCapitalMaxAttempts) {
-                // 距离降档：按当前距离放不下 → 减半重试（稀疏地图；正常地图不触发）。
-                if (minDist <= 1) {
-                    spdlog::error("placeCapitals: retry exhausted (map too sparse?)");
-                    return false;
-                }
-                minDist = std::max(1, minDist / 2);
-                attempts = 0;
-                anyUsableCityCell = scanUsable(minDist, i);
-                continue;
-            }
-            const MapCell& cand = atIndex(candIdx);
-            if (!cand.land) continue;
-            if (anyUsableCityCell && !cand.cityAllowed) continue;  // 还有可产城格可用 → 只收它
-            bool tooClose = false;
-            for (int j = 0; j < i; ++j) {
-                const int placed = cellIndexAt(capitalX_[static_cast<size_t>(j)],
-                                               capitalY_[static_cast<size_t>(j)],
-                                               capitalB_[static_cast<size_t>(j)]);
-                if (worldDist(candIdx, placed) < minDist) {
-                    tooClose = true;
-                    break;
-                }
-            }
-            if (tooClose) continue;
-            int row = 0, col = 0, base = 0;
-            geom_.indexToRowCol(candIdx, row, col, base);
-            capitalX_[static_cast<size_t>(i)] = col;
-            capitalY_[static_cast<size_t>(i)] = row;
-            capitalB_[static_cast<size_t>(i)] = base;
+
+    for (int si : strataOrder) {
+        if (static_cast<int>(chosen.size()) >= factionCount) break;
+        const auto& list = stratumCities[static_cast<size_t>(si)];
+        for (int cand : list) {
+            if (used[static_cast<size_t>(cand)]) continue;
+            if (minDistToChosen(cand) < static_cast<double>(capitalMinDistance_)) continue;
+            chosen.push_back(cand);
+            used[static_cast<size_t>(cand)] = 1;
             break;
         }
     }
-    // An existing city at the capital cell becomes the capital; otherwise a 1-level city is registered
-    //（方/六/三最小等级均为 1，即文档存在的单格城）。
-    for (int i = 0; i < factionCount; ++i) {
-        const int cx = capitalX_[static_cast<size_t>(i)];
-        const int cy = capitalY_[static_cast<size_t>(i)];
-        if (cx < 0) continue;  // 放置失败槽位（原语义保留）
-        const int index = cellIndexAt(cx, cy, capitalB_[static_cast<size_t>(i)]);
-        if (atIndex(index).cityId < 0) addCity(1.0, index, &rng);
+    // ④ 兜底：名额还差 → 从剩余城市里取"离已选首都最远"的（铺得最开）。
+    while (static_cast<int>(chosen.size()) < factionCount) {
+        int best = -1;
+        double bestD = -1.0;
+        for (size_t i = 0; i < cities.size(); ++i) {
+            if (used[i]) continue;
+            const double d = minDistToChosen(static_cast<int>(i));
+            if (d > bestD) {
+                bestD = d;
+                best = static_cast<int>(i);
+            }
+        }
+        if (best < 0) break;
+        chosen.push_back(best);
+        used[static_cast<size_t>(best)] = 1;
+    }
+
+    // ⑤ 交换改良（2 轮）：把"与最近已选首都过近"的首都换成未用城市，只在提高最小间距时接受。
+    for (int pass = 0; pass < 2; ++pass) {
+        bool improved = false;
+        for (size_t slot = 0; slot < chosen.size(); ++slot) {
+            double curNearest = 1e18;
+            for (size_t other = 0; other < chosen.size(); ++other)
+                if (other != slot)
+                    curNearest = std::min(curNearest,
+                                          math::distance(cityX[static_cast<size_t>(chosen[slot])],
+                                                         cityY[static_cast<size_t>(chosen[slot])],
+                                                         cityX[static_cast<size_t>(chosen[other])],
+                                                         cityY[static_cast<size_t>(chosen[other])]));
+            if (curNearest >= static_cast<double>(capitalMinDistance_)) continue;
+            int bestSwap = -1;
+            double bestNearest = curNearest;
+            for (size_t i = 0; i < cities.size(); ++i) {
+                if (used[i]) continue;
+                double nearest = 1e18;
+                for (size_t other = 0; other < chosen.size(); ++other)
+                    if (other != slot)
+                        nearest = std::min(nearest, math::distance(cityX[i], cityY[i],
+                                                                   cityX[static_cast<size_t>(chosen[other])],
+                                                                   cityY[static_cast<size_t>(chosen[other])]));
+                if (nearest > bestNearest) {
+                    bestNearest = nearest;
+                    bestSwap = static_cast<int>(i);
+                }
+            }
+            if (bestSwap >= 0) {
+                used[static_cast<size_t>(chosen[slot])] = 0;
+                chosen[slot] = bestSwap;
+                used[static_cast<size_t>(bestSwap)] = 1;
+                improved = true;
+            }
+        }
+        if (!improved) break;
+    }
+
+    const int placeCount = std::min<int>(factionCount, static_cast<int>(chosen.size()));
+    for (int i = 0; i < placeCount; ++i) {
+        const int index = cities[static_cast<size_t>(chosen[static_cast<size_t>(i)])];
+        int row = 0, col = 0, base = 0;
+        geom_.indexToRowCol(index, row, col, base);
+        capitalX_[static_cast<size_t>(i)] = col;
+        capitalY_[static_cast<size_t>(i)] = row;
+        capitalB_[static_cast<size_t>(i)] = base;
+    }
+    if (placeCount < factionCount) {
+        spdlog::warn("placeCapitals: 只放置了 {}/{} 个首都（城市不足）", placeCount, factionCount);
+        return false;
     }
     return true;
 }
@@ -715,12 +587,7 @@ bool Map::canPlaceCity(double level, int index) const {
 }
 
 bool Map::canPlaceCityImpl(double level, int index, bool requireAllowed) const {
-    return placeableVariant(level, index, requireAllowed) >= 0;
-}
-
-int Map::placeableVariant(double level, int index, bool requireAllowed) const {
-    const std::vector<int> vs = placeableVariants(level, index, requireAllowed);
-    return vs.empty() ? -1 : vs.front();
+    return !placeableVariants(level, index, requireAllowed).empty();
 }
 
 std::vector<int> Map::placeableVariants(double level, int index, bool requireAllowed) const {
