@@ -250,21 +250,21 @@ TEST(Buff, FreeArmyChanceKeepsDifferentUnitParams) {
 }
 
 // 读档路径：Snapshot 不序列化 buffs，读档后必须从定义重建（mods 与直跑一致）。
+// 断言方式是"loaded 与同 config 直跑的 sim 逐势力比较"，不钉 data 里的具体数值：
+// 这样既覆盖**全部**势力与全部 mods 字段，也不会因为正常调参而失败。
 TEST(Buff, SnapshotReloadRebuildsBuffsAndMods) {
-    Simulation sim(lwtest::loadCfg(), 7u);
-    ASSERT_TRUE(sim.init());
-    const std::string json = Snapshot::serialize(sim);
+    Simulation fresh(lwtest::loadCfg(), 7u);
+    ASSERT_TRUE(fresh.init());
+    const std::string json = Snapshot::serialize(fresh);
 
     Simulation loaded;
     ASSERT_TRUE(Snapshot::deserialize(loaded, json));
-    // 青3 的 mods 在读档后恢复（buffs 从 config 定义重建）。
-    EXPECT_DOUBLE_EQ(loaded.faction(3).mods.speedMult[0], 1.2);
-    EXPECT_DOUBLE_EQ(loaded.faction(3).mods.seaChanceMult, 0.666);
-    EXPECT_DOUBLE_EQ(loaded.faction(5).mods.laserDurationMult, 1.5);
-    EXPECT_EQ(loaded.faction(5).mods.laserExtraBeams, 2);
-    EXPECT_EQ(loaded.faction(3).buffs.size(), 2u);
-    // 蓝4 开拓速度仍在（用户 2026-10-04 调参：UnitSpeedAdd pioneer 0.5 → 0.4）。
-    EXPECT_DOUBLE_EQ(loaded.faction(4).mods.speedMult[static_cast<size_t>(ArmyType::pioneer)], 1.4);
+    for (int id = 0; id < kFactionTotal; ++id) {
+        const Faction& a = loaded.faction(id);
+        const Faction& b = fresh.faction(id);
+        EXPECT_EQ(a.buffs.size(), b.buffs.size()) << "faction " << id;
+        EXPECT_EQ(a.mods, b.mods) << "faction " << id << "：读档后 buffs 未按 config 重建";
+    }
 }
 
 }  // namespace

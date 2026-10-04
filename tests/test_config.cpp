@@ -329,52 +329,81 @@ TEST(Config, TileVariationGradient) {
 
 TEST(Config, LoadsDataFile) {
     // 从项目根运行（ctest 的 WORKING_DIRECTORY 已设为源码根）。
+    // 口径（2026-10-04）：真实 data 文件里**会随手调的数值不钉死**——钉死会让正常调参变成一个
+    // 失败的测试，且期望值被"顺手改一下"之后就再也抓不到真正的数据损坏。这里只校验两类事实：
+    //   ① 结构/合并：数量与身份字段、JSONC 专有项确实并进了对应势力；
+    //   ② 合法域：各段关键数值被真的解析出来且落在合法范围（不是整段回退成默认值）。
+    // 真实文件本身能否解析/通过严格校验由 Config.ReleaseConfigPassesStrictValidation 覆盖；
+    // 解析器的精确数值映射由本文件的合成 fixture 用例覆盖（如 AppendedFactionIsLoadedAndSerialized）。
     const lw::Config cfg = lw::Config::loadFromFile("data/config.jsonc");
-    EXPECT_EQ(cfg.map.width, 105);
-    EXPECT_DOUBLE_EQ(cfg.map.forceCoastRangeMultiplier, 3.2);
-    EXPECT_DOUBLE_EQ(cfg.map.forceCoastStrengthMultiplier, 1.0);
-    EXPECT_NEAR(cfg.army.bounceJitterRangeRad, 0.03, 1e-12);
-    EXPECT_NEAR(cfg.army.spawnAngleStep, 2.0, 1e-12);
-    EXPECT_NEAR(cfg.army.baseSpeed, 0.15, 1e-12);
-    EXPECT_EQ(cfg.effect.bomb.lifetimeTicks, 16);
-    EXPECT_EQ(cfg.effect.bomb.conquerEveryTicks, 4);
-    EXPECT_NEAR(cfg.effect.bomb.expansionRate, 0.5, 1e-12);
-    EXPECT_EQ(cfg.effect.mine.armTicks, 1200);
-    EXPECT_EQ(cfg.effect.mine.checkEveryTicks, 24);
-    EXPECT_EQ(cfg.effect.mine.timeoutTicks, 7200);
-    EXPECT_NEAR(cfg.effect.mine.triggerRadius, 1.54, 1e-12);
-    EXPECT_EQ(cfg.effect.laser.durationTicks, 44);
-    EXPECT_EQ(cfg.effect.laser.extendPerTick, 1);
-    EXPECT_EQ(cfg.projectile.mountainLifespanPenalty, 1);
-    EXPECT_NEAR(cfg.economy.perLandIncome, 0.00007, 1e-12);
-    EXPECT_NEAR(cfg.economy.cityBaseMult, 20.0, 1e-12);
-    EXPECT_NEAR(cfg.capital.relocationDelayTicks, 1200.0, 1e-12);
-    EXPECT_EQ(cfg.units[6].periodTicks, 240);
-    EXPECT_NEAR(cfg.units[6].bulletSpeed, 0.25, 1e-12);
-    EXPECT_EQ(cfg.units[6].bulletLifespanTicks, 180);
-    EXPECT_EQ(cfg.units[7].periodTicks, 360);
-    EXPECT_NEAR(cfg.units[7].bulletSpeed, 1.0 / 6.0, 1e-12);
-    EXPECT_NEAR(cfg.units[7].bulletSpeedJitter, 1.0 / 30.0, 1e-12);
-    EXPECT_EQ(cfg.units[7].bulletLifespanTicks, 120);
-    EXPECT_NEAR(cfg.render.city.spawnArrow.areaDivisor, 2.0, 1e-12);
-    EXPECT_NEAR(cfg.sea.goSeaIncrease, 0.000085, 1e-9);
-    EXPECT_NEAR(cfg.sea.goSeaChanceDenominator, 17700.0, 1e-9);
-    EXPECT_EQ(cfg.factions.size(), 10u);
-    EXPECT_EQ(cfg.tech.techs.size(), 22u);  // techs.json 已合并（含密集防御）
-    EXPECT_EQ(cfg.factions[1].unitPreference[0], 2.0);  // 数据文件红 normal 偏好 2
-    EXPECT_NEAR(cfg.factions[3].seaMult, 0.666, 1e-9);
+
+    // ① 结构 / 合并证据。
+    EXPECT_EQ(cfg.factions.size(), 10u);    // factions.csv（10 行）
+    EXPECT_EQ(cfg.tech.techs.size(), 22u);  // techs.csv + techs.jsonc 合并
+    ASSERT_GE(cfg.units.size(), 8u);        // units.csv（下面要读下标 6/7）
+    EXPECT_EQ(cfg.factions[9].name, "测试");  // 仅存在于 factions.jsonc 的追加势力
+    EXPECT_EQ(cfg.factions[9].description, "用于debug");
+    ASSERT_EQ(cfg.factions[9].nameColors, (std::vector<std::string>{"primary", "secondary"}));
+    EXPECT_EQ(cfg.factions[9].color, (std::array<int, 3>{255, 204, 181}));
+    EXPECT_EQ(cfg.factions[9].secondary, (std::array<int, 3>{168, 255, 89}));
+    EXPECT_DOUBLE_EQ(cfg.factions[9].unitPreference[static_cast<int>(lw::ArmyType::bomb)], 2.0);
     // 双色系统（⑫）：数据文件 id0 = 深灰主色 + 浅灰副色；id1 副色 = 浅灰。
     EXPECT_EQ(cfg.factions[0].color, (std::array<int, 3>{96, 96, 96}));
     EXPECT_EQ(cfg.factions[0].secondary, (std::array<int, 3>{191, 191, 191}));
     EXPECT_EQ(cfg.factions[1].secondary, (std::array<int, 3>{191, 191, 191}));
-    EXPECT_NEAR(cfg.render.tileMix.primary, 0.5, 1e-9);   // 数据文件（用户 2026-08 调值：主0.5/副0.3/白0.2）
-    EXPECT_NEAR(cfg.render.city.mix.primary, 0.7, 1e-9);  // 数据文件（用户调值：主0.7/副0.1/黑0.2）
-    EXPECT_NEAR(cfg.render.city.spawnArrow.primary, 0.6, 1e-9);
-    EXPECT_NEAR(cfg.render.city.spawnArrow.secondary, 0.1, 1e-9);
-    EXPECT_NEAR(cfg.render.city.spawnArrow.black, 0.3, 1e-9);
-    EXPECT_NEAR(cfg.render.player.hoverCityRadius, 2.0, 1e-9);
-    EXPECT_NEAR(cfg.render.player.markerRingMargin, 1.5, 1e-9);
-    // 河流参数是**调参键**（用户会随时改 data/*.jsonc 观察手感）：这里只断言"键被读到且
+    // JSONC 给 CSV 势力加的 buff 确实合并进来了（>0 说明整条 buff 没被吞掉）。
+    EXPECT_GT(cfg.factions[6].bombRadiusBonus, 0.0);
+    EXPECT_GT(cfg.factions[7].mineTriggerBombRadiusBonus, 0.0);
+    EXPECT_GT(cfg.factions[9].bombRadiusBonus, 0.0);
+
+    // ② 各段合法域（存在且合理；具体数值属调参，不钉死）。
+    EXPECT_GT(cfg.map.width, 0);
+    EXPECT_GT(cfg.map.forceCoastRangeMultiplier, 0.0);
+    EXPECT_GT(cfg.map.forceCoastStrengthMultiplier, 0.0);
+    EXPECT_GE(cfg.army.bounceJitterRangeRad, 0.0);
+    EXPECT_GT(cfg.army.spawnAngleStep, 0.0);
+    EXPECT_GT(cfg.army.baseSpeed, 0.0);
+    EXPECT_GT(cfg.effect.bomb.lifetimeTicks, 0);
+    EXPECT_GT(cfg.effect.bomb.conquerEveryTicks, 0);
+    EXPECT_GT(cfg.effect.bomb.expansionRate, 0.0);
+    EXPECT_GT(cfg.effect.mine.armTicks, 0);
+    EXPECT_GT(cfg.effect.mine.checkEveryTicks, 0);
+    EXPECT_GT(cfg.effect.mine.timeoutTicks, 0);
+    EXPECT_GT(cfg.effect.mine.triggerRadius, 0.0);
+    EXPECT_GT(cfg.effect.laser.durationTicks, 0);
+    EXPECT_GE(cfg.effect.laser.extendPerTick, 0);
+    EXPECT_GE(cfg.projectile.mountainLifespanPenalty, 0);
+    EXPECT_GT(cfg.economy.perLandIncome, 0.0);
+    EXPECT_GT(cfg.economy.cityBaseMult, 0.0);
+    EXPECT_GE(cfg.capital.relocationDelayTicks, 0.0);
+    EXPECT_GT(cfg.units[6].periodTicks, 0);
+    EXPECT_GT(cfg.units[6].bulletSpeed, 0.0);
+    EXPECT_GT(cfg.units[6].bulletLifespanTicks, 0);
+    EXPECT_GT(cfg.units[7].periodTicks, 0);
+    EXPECT_GT(cfg.units[7].bulletSpeed, 0.0);
+    EXPECT_GE(cfg.units[7].bulletSpeedJitter, 0.0);
+    EXPECT_GT(cfg.units[7].bulletLifespanTicks, 0);
+    EXPECT_GT(cfg.units[7].bulletSpreadPIFrac, 0.0);
+    EXPECT_GT(cfg.render.city.spawnArrow.areaDivisor, 0.0);
+    EXPECT_GT(cfg.sea.goSeaIncrease, 0.0);
+    EXPECT_GT(cfg.sea.goSeaChanceDenominator, 0.0);
+    EXPECT_GT(cfg.factions[1].unitPreference[0], 0.0);
+    EXPECT_GT(cfg.factions[3].seaMult, 0.0);
+    // 渲染混合权重：各分量 ∈ [0,1]；主色份额必须为正（否则整块地是副色/底色）。
+    const auto inUnitRange = [](double v) { return v >= 0.0 && v <= 1.0; };
+    EXPECT_TRUE(inUnitRange(cfg.render.tileMix.primary));
+    EXPECT_TRUE(inUnitRange(cfg.render.tileMix.secondary));
+    EXPECT_TRUE(inUnitRange(cfg.render.tileMix.white));
+    EXPECT_TRUE(inUnitRange(cfg.render.city.mix.primary));
+    EXPECT_TRUE(inUnitRange(cfg.render.city.mix.secondary));
+    EXPECT_TRUE(inUnitRange(cfg.render.city.mix.black));
+    EXPECT_GT(cfg.render.city.mix.primary, 0.0);
+    EXPECT_GT(cfg.render.city.spawnArrow.primary, 0.0);
+    EXPECT_TRUE(inUnitRange(cfg.render.city.spawnArrow.secondary));
+    EXPECT_TRUE(inUnitRange(cfg.render.city.spawnArrow.black));
+    EXPECT_GT(cfg.render.player.hoverCityRadius, 0.0);
+    EXPECT_GE(cfg.render.player.markerRingMargin, 0.0);
+    // 河流参数同样是**调参键**（用户会随时改 data/*.jsonc 观察手感）：只断言"键被读到且
     // 落在合法域"，不钉死数值 —— 钉死数值会让正常调参变成一个失败的测试。
     EXPECT_GT(cfg.render.river.widthU, 0.0);                          // data/render.jsonc
     EXPECT_GE(cfg.render.river.minPx, 0.0);
@@ -392,16 +421,6 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GT(cfg.river.gen.gradientSmoothScale, 0.0);
     EXPECT_GE(cfg.river.gen.mountainSourceWeight, 0.0);
     EXPECT_GE(cfg.units[0].riverCrossMult, 0.0);                      // units.jsonc 可选键
-    EXPECT_NEAR(cfg.factions[6].bombRadiusBonus, 0.4, 1e-9);  // 用户 2026-10-04 调参 0.5 → 0.4
-    EXPECT_NEAR(cfg.factions[7].mineTriggerBombRadiusBonus, 0.5, 1e-9);
-    EXPECT_EQ(cfg.factions[9].name, "测试");
-    EXPECT_EQ(cfg.factions[9].description, "用于debug");
-    ASSERT_EQ(cfg.factions[9].nameColors, (std::vector<std::string>{"primary", "secondary"}));
-    EXPECT_EQ(cfg.factions[9].color, (std::array<int, 3>{255, 204, 181}));
-    EXPECT_EQ(cfg.factions[9].secondary, (std::array<int, 3>{168, 255, 89}));
-    EXPECT_DOUBLE_EQ(cfg.factions[9].unitPreference[static_cast<int>(lw::ArmyType::bomb)], 2.0);
-    EXPECT_DOUBLE_EQ(cfg.factions[9].bombRadiusBonus, 0.5);
-    EXPECT_NEAR(cfg.units[7].bulletSpreadPIFrac, 2.0 / 9.0, 1e-5);  // 数据文件 0.222222 ≈ 2/9
 }
 
 TEST(Config, MissingFileFallsBackToDefaults) {

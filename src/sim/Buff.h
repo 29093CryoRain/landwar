@@ -64,6 +64,8 @@ struct FactionMods {
         projectileCountExtra.fill(0);
         freeArmyChanceByType.fill(0.0);
     }
+
+    bool operator==(const FactionMods&) const = default;
 };
 
 // 聚合：buffs → FactionMods。纯函数、无 RNG。见头注释聚合规则。
