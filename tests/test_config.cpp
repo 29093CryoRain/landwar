@@ -392,7 +392,7 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GT(cfg.river.gen.gradientSmoothScale, 0.0);
     EXPECT_GE(cfg.river.gen.mountainSourceWeight, 0.0);
     EXPECT_GE(cfg.units[0].riverCrossMult, 0.0);                      // units.jsonc 可选键
-    EXPECT_NEAR(cfg.factions[6].bombRadiusBonus, 0.5, 1e-9);
+    EXPECT_NEAR(cfg.factions[6].bombRadiusBonus, 0.4, 1e-9);  // 用户 2026-10-04 调参 0.5 → 0.4
     EXPECT_NEAR(cfg.factions[7].mineTriggerBombRadiusBonus, 0.5, 1e-9);
     EXPECT_EQ(cfg.factions[9].name, "测试");
     EXPECT_EQ(cfg.factions[9].description, "用于debug");

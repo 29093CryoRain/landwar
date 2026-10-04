@@ -30,8 +30,8 @@
       "id": 4,
       "unitPreference": {"pioneer": 3.0, "vanguard": 1.5},
       "buffs": [
-        {"type": "BounceChanceMult", "param": "all", "magnitude": 0.8},
-        {"type": "UnitSpeedAdd", "param": "pioneer", "magnitude": 0.5}
+        {"type": "BounceChanceMult", "param": "all", "magnitude": 0.85},
+        {"type": "UnitSpeedAdd", "param": "pioneer", "magnitude": 0.4}
       ]
     },
     {
@@ -47,7 +47,7 @@
       "id": 6,
       "unitPreference": {"bomb": 3.0},
       "buffs": [
-        {"type": "BombExplosionRadiusAdd", "param": "bomb", "magnitude": 0.5}
+        {"type": "BombExplosionRadiusAdd", "param": "bomb", "magnitude": 0.4}
       ]
     },
     {

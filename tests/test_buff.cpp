@@ -263,8 +263,8 @@ TEST(Buff, SnapshotReloadRebuildsBuffsAndMods) {
     EXPECT_DOUBLE_EQ(loaded.faction(5).mods.laserDurationMult, 1.5);
     EXPECT_EQ(loaded.faction(5).mods.laserExtraBeams, 2);
     EXPECT_EQ(loaded.faction(3).buffs.size(), 2u);
-    // 蓝4 开拓速度仍在。
-    EXPECT_DOUBLE_EQ(loaded.faction(4).mods.speedMult[static_cast<size_t>(ArmyType::pioneer)], 1.5);
+    // 蓝4 开拓速度仍在（用户 2026-10-04 调参：UnitSpeedAdd pioneer 0.5 → 0.4）。
+    EXPECT_DOUBLE_EQ(loaded.faction(4).mods.speedMult[static_cast<size_t>(ArmyType::pioneer)], 1.4);
 }
 
 }  // namespace

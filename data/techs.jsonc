@@ -142,9 +142,9 @@
       {
         "id": "big_bang",
         "levels": [
-          [{"type": "ExplosionRadiusAdd", "param": "all", "magnitude": 0.3}],
-          [{"type": "ExplosionRadiusAdd", "param": "all", "magnitude": 0.6}],
-          [{"type": "ExplosionRadiusAdd", "param": "all", "magnitude": 0.8}]
+          [{"type": "ExplosionRadiusAdd", "param": "all", "magnitude": 0.25}],
+          [{"type": "ExplosionRadiusAdd", "param": "all", "magnitude": 0.45}],
+          [{"type": "ExplosionRadiusAdd", "param": "all", "magnitude": 0.6}]
         ],
         "preferenceUnits": ["bomb", "mine"]
       },
