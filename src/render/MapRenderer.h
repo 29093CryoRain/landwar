@@ -41,7 +41,12 @@ public:
               const std::vector<std::vector<std::array<int, 3>>>& gradeColors = {});
     // Developer-tool grid layer. The regular game draw path keeps only the
     // outer boundary; editor callers can omit this at low zoom.
+    // 2026-09-28 细节改进 ③：有河的格边不画（河线不被白线盖住）。
     void drawGrid(const Map& map, const SDL_Color& color = {235, 235, 235, 255});
+    // 河流覆盖层（2026-09-29）：用指定颜色重画给定河边。线宽/LOD/圆角与正式河**同一实现**，
+    // 只为换色；编辑器用它把"本次单主干笔画采样到的边（接下来要参与计算的河）"标成靛蓝。
+    void drawRiverOverlay(const Map& map, const std::vector<MapEdgeRef>& edges,
+                          const SDL_Color& color);
 
 private:
     struct MountainScale {
@@ -72,6 +77,9 @@ private:
     void ensureTiledVertices(const Map& map);
     // 河流系统 §7.2：逐条河边画粗线段 + 拐角补圆（在 drawBoundaryOutline 之前调用）。
     void drawRivers(const Map& map);
+    // drawRivers / drawRiverOverlay 的唯一实现（只有颜色/边集不同）。
+    void drawRiverEdges(const Map& map, const std::vector<MapEdgeRef>& edges,
+                        const SDL_Color& color);
     // P12 决策 3：一圈灰线描出地图边界（任意密铺；实心粗线段）。
     void drawBoundaryOutline(const Map& map);
     SDL_Renderer* ren_;

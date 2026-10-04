@@ -202,6 +202,8 @@ void MapRenderer::drawGrid(const Map& map, const SDL_Color& color) {
                 const std::size_t base = polyCache_.cellOffset[static_cast<std::size_t>(index)];
                 for (int k = 0; k < n; ++k) {
                     const int next = (k + 1) % n;
+                    // 2026-09-28 细节改进 ③：有河的格边不画白线（河线在该边下方，跳过才能露出来）。
+                    if (map.hasRiverEdge(index, g.cellVertexEdge(index, k, 1))) continue;
                     appendLineQuad(vertices, polyCache_.wx[base + k], polyCache_.wy[base + k],
                                    polyCache_.wx[base + next], polyCache_.wy[base + next], cam_,
                                    color);
@@ -362,14 +364,23 @@ void MapRenderer::drawTiled(
 // **线宽是世界量**：屏幕线宽 px = max(minPx, widthU × cellPx())，故随缩放同比变化（放大变粗、
 // 缩小变细）但永不细于 minPx。几何全用双精度屏幕坐标 + 端点外扩 + 半径恰为 px/2 的圆盘，
 // 消除整数取整导致的"毛刺/粗细不均"。纯渲染，不消耗任何 RNG。
+// drawRivers / drawRiverOverlay 只差"边集 + 颜色"，共用本实现。
 void MapRenderer::drawRivers(const Map& map) {
-    const std::vector<MapEdgeRef>& edges = map.riverEdges();
+    drawRiverEdges(map, map.riverEdges(), Renderer::toColor(riverConfig_.color));
+}
+
+void MapRenderer::drawRiverOverlay(const Map& map, const std::vector<MapEdgeRef>& edges,
+                                   const SDL_Color& color) {
+    drawRiverEdges(map, edges, color);
+}
+
+void MapRenderer::drawRiverEdges(const Map& map, const std::vector<MapEdgeRef>& edges,
+                                 const SDL_Color& color) {
     if (edges.empty()) return;
     const double cellPx = cam_.cellPx();
     if (riverConfig_.minCellPx > 0.0 && cellPx < riverConfig_.minCellPx) return;
     const double widthPx = std::max(riverConfig_.minPx, riverConfig_.widthU * cellPx);
     if (!(widthPx > 0.0)) return;
-    const SDL_Color color = Renderer::toColor(riverConfig_.color);
     const TilingGeom& g = map.geom();
     Renderer r(ren_);
     // 视野剔除的保守世界半径：线宽折算 + 1 格余量（端点圆角）。

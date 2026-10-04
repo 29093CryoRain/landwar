@@ -19,7 +19,6 @@
 #include "render/Camera.h"
 #include "render/CityRenderer.h"
 #include "render/MapRenderer.h"
-#include "render/Renderer.h"
 #include "ui/ImGuiSetup.h"
 #include "world/Map.h"
 #include "world/tiling/Tiling.h"
@@ -30,6 +29,12 @@ constexpr int kWindowWidth = 1440;
 constexpr int kWindowHeight = 900;
 constexpr int kPanelWidth = 300;
 constexpr double kGridLineMinCellPx = 32.0;
+// "填充内容"里"河"的取值（海/陆/山/城 之后；河是边级数据，不走格笔刷）。
+constexpr int kRiverPaintChoice = 4;
+// 单主干笔画"接下来要参与计算"的边的颜色（靛蓝）；已结算的正式河仍是黑色，两者重叠显示靛蓝。
+constexpr SDL_Color kStrokeRiverColor = {23, 23, 97, 255};
+// 长文本弹窗的最小宽度：不设的话 AlwaysAutoResize 会把 TextWrapped 压得又窄又高。
+constexpr float kModalMinTextWidth = 460.0f;
 
 const char* terrainName(lw::MapTerrain terrain) {
     switch (terrain) {
@@ -116,10 +121,9 @@ int main(int argc, char** argv) {
         int cols = config.map.width;
         int rows = config.map.height;
         lw::chooseTableDomain(static_cast<int>(config.map.tilingType()), cols, rows, cols, rows);
-        model.configureCanonical(config.map.tilingType(), cols, rows, &error);
-        lw::MapDefinition blank = model.toDefinition();
-        blank.terrain.assign(static_cast<std::size_t>(model.cellCount()), lw::MapTerrain::Land);
-        if (!model.loadDefinition(blank, &error)) {
+        // 新建空白地图统一为全海：以前这里再覆盖成全陆地，于是"刚打开是方格全陆、一换密铺全海"，
+        // 现在与切换密铺后的状态一致（configureCanonical 把格子重置为 MapEditorCell 默认的海）。
+        if (!model.configureCanonical(config.map.tilingType(), cols, rows, &error)) {
             spdlog::critical("map_editor: cannot create map: {}", error);
             return 1;
         }
@@ -177,6 +181,10 @@ int main(int argc, char** argv) {
             editorConfig.factions[0].color = {232, 216, 120};
             editorConfig.factions[0].secondary = {232, 216, 120};
         }
+        // 编辑器已把城市格渲染成黄色地块，基建外廓细线是多余的 → 两种细线线宽置 0
+        // （CityRenderer 对 thickness <= 0 直接跳过，见 render/CityRenderer.cpp drawHullSegs）。
+        editorConfig.render.city.lineThickness = 0.0;
+        editorConfig.render.capital.lineThickness = 0.0;
         cityRenderer.bake(editorConfig);
         lw::render::MapRenderer mapRenderer(renderer, camera, config.render.mountain, config.render.river);
         const std::vector<std::array<int, 3>> editorColors = {
@@ -201,17 +209,39 @@ int main(int argc, char** argv) {
         int brushMode = 0;
         int brushSize = 1;
         bool eraseCityMarks = false;
-        // 河流工具（§8.2）：0=关、1=画河、2=擦河。独立于地形 paintChoice（河是边级 +
-        // 需要"最近边"命中），非 0 时鼠标编辑走河逻辑、不走地形笔刷。
-        int riverTool = 0;
+        // 河并入"填充内容"（2026-09-28 细节改进 ①）：paintChoice == kRiverPaintChoice 时鼠标编辑
+        // 走河逻辑（边级 + "最近边"命中），不走格笔刷；eraseRiverMarks 在其中切换画/擦。
+        bool eraseRiverMarks = false;
+        // 单主干（2026-09-29 重做）：按下期间只采样实时画，松手时才结算成一条最长主干。
+        bool singleTrunkRiver = false;
         bool savePopup = false;
         bool largeOperationPopup = false;
+        bool disconnectedRiverPopup = false;  // 笔画图不连通：等用户选"再画一轮/按分量分别求"
+        bool riverTimeoutPopup = false;       // 单主干限时 2s 超时，用了最远点对兜底
         bool saveResult = false;
         std::string saveError;
         char savePath[512] = {};
         std::strncpy(savePath, lw::kDefaultEditorMapPath.c_str(), sizeof(savePath) - 1);
         char loadPath[512] = {};
         std::strncpy(loadPath, inputPath.c_str(), sizeof(loadPath) - 1);
+
+        // 弹窗打开时 ImGui 只把"悬停在弹窗上"算作 WantCaptureMouse，点在弹窗外的地图上会漏到
+        // 编辑逻辑里；单主干的两个弹窗未答复前必须完全挡住地图编辑。
+        const auto modalInputBlocked = [&]() {
+            return disconnectedRiverPopup || riverTimeoutPopup;
+        };
+        const auto mapPointer = [&](int x, int y) {
+            return !modalInputBlocked() && isMapPointer(x, y);
+        };
+        // 弹窗统一屏幕居中（ImGui 默认会把 popup 顶到最上面），并给长文本一个换行宽度下限。
+        const auto beginCenteredModal = [](const char* name, float minTextWidth) {
+            const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+            ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+            if (minTextWidth > 0.0f)
+                ImGui::SetNextWindowSizeConstraints(ImVec2(minTextWidth, 0.0f),
+                                                    ImVec2(FLT_MAX, FLT_MAX));
+            return ImGui::BeginPopupModal(name, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+        };
 
         const auto resetCameraForModel = [&]() {
             transform.mapHeight = model.geometry().worldHeight();
@@ -339,16 +369,20 @@ int main(int argc, char** argv) {
             return true;
         };
         const auto editAt = [&](int x, int y) {
-            if (!isMapPointer(x, y)) return;
+            if (!mapPointer(x, y)) return;
             const double worldX = camera.toWorldX(x);
             const double worldY = camera.toWorldY(y);
             const int index = model.geometry().worldToCell(worldX, worldY);
             if (index < 0) return;
-            if (riverTool != 0) {
-                // 河：最近边命中（跳过地图边界边与过远命中）→ 一次可撤销操作。
-                // 河是稀疏数据 → 直接全量重建预览（省掉边级的增量同步）。
-                const int changed = riverTool == 1 ? model.paintRiverNearest(index, worldX, worldY)
-                                                   : model.eraseRiverNearest(index, worldX, worldY);
+            if (paintChoice == kRiverPaintChoice) {
+                // 河：先取鼠标落点唯一一条边、再判合法（不合法就丢弃，不退到更远的边）。
+                // 勾选"单主干"时只采样（实时画上），松手时才结算成一条主干。
+                const int changed =
+                    eraseRiverMarks
+                        ? model.eraseRiverNearest(index, worldX, worldY)
+                        : (singleTrunkRiver
+                               ? model.paintRiverSample(index, worldX, worldY)
+                               : model.paintRiverNearest(index, worldX, worldY));
                 if (changed > 0) previewDirty = true;
                 return;
             }
@@ -407,19 +441,31 @@ int main(int argc, char** argv) {
                 }
                 if (event.type == SDL_MOUSEBUTTONDOWN) {
                     if (event.button.button == SDL_BUTTON_LEFT) {
-                        leftPainting = isMapPointer(event.button.x, event.button.y);
+                        leftPainting = mapPointer(event.button.x, event.button.y);
                         if (leftPainting) {
                             model.beginBatch();
+                            model.beginRiverStroke();  // 单主干：开始/继续一轮采样
                             editAt(event.button.x, event.button.y);
                         }
                     } else if (event.button.button == SDL_BUTTON_RIGHT &&
-                               isMapPointer(event.button.x, event.button.y)) {
+                               mapPointer(event.button.x, event.button.y)) {
                         rightPanning = true;
                         lastMouseX = event.button.x;
                         lastMouseY = event.button.y;
                     }
                 } else if (event.type == SDL_MOUSEBUTTONUP) {
                     if (event.button.button == SDL_BUTTON_LEFT) {
+                        if (leftPainting) {
+                            // 单主干：松手才结算。必须在 endBatch() 之前，让"删枝"和本次笔画
+                            // 同属一次撤销。不连通 → 弹窗让用户选；超时 → 弹窗告知。
+                            const lw::editor::MapEditorModel::RiverStrokeOutcome outcome =
+                                model.finishRiverStroke();
+                            if (outcome.removed > 0) previewDirty = true;
+                            if (outcome.status ==
+                                lw::editor::MapEditorModel::RiverStrokeStatus::Disconnected)
+                                disconnectedRiverPopup = true;
+                            if (outcome.timedOut) riverTimeoutPopup = true;
+                        }
                         leftPainting = false;
                         if (model.endBatch()) {
                             previewDirty = true;
@@ -436,7 +482,8 @@ int main(int argc, char** argv) {
                     } else if (leftPainting) {
                         editAt(event.motion.x, event.motion.y);
                     }
-                } else if (event.type == SDL_MOUSEWHEEL && !ImGui::GetIO().WantCaptureMouse) {
+                } else if (event.type == SDL_MOUSEWHEEL && !modalInputBlocked() &&
+                           !ImGui::GetIO().WantCaptureMouse) {
                     int mouseX = 0, mouseY = 0;
                     SDL_GetMouseState(&mouseX, &mouseY);
                     camera.zoomAt(mouseX, mouseY, std::pow(1.12, event.wheel.y));
@@ -447,7 +494,7 @@ int main(int argc, char** argv) {
             if (previewDirty) updatePreview();
             if (cityFrameDirty || cityFrameZoom != camera.zoom() || cityFramePanX != camera.panX()
                 || cityFramePanY != camera.panY()) {
-                cityFrame = cityRenderer.compute(previewMap, config.render);
+                cityFrame = cityRenderer.compute(previewMap, editorConfig.render);
                 cityFrameDirty = false;
                 cityFrameZoom = camera.zoom();
                 cityFramePanX = camera.panX();
@@ -456,21 +503,14 @@ int main(int argc, char** argv) {
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
             SDL_RenderClear(renderer);
             mapRenderer.draw(previewMap, editorColors);
-            // 非法河（临海/边界）用红色可见标记：合法河由 MapRenderer 画黑线，
-            // 但非法河不导出（toDefinition 过滤）→ 不进 previewMap，必须在此单独提示。
-            if (model.hasRiverViolations()) {
-                lw::render::Renderer riverRenderer(renderer);
-                const lw::render::Camera& rcam = camera;
-                for (const lw::MapEdgeRef& ref : model.riverViolations()) {
-                    double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
-                    if (!model.geometry().cellEdge(ref.cell, ref.edge, x0, y0, x1, y1)) continue;
-                    riverRenderer.fillThickSegment(rcam.toScreenXi(x0), rcam.toScreenYi(y0),
-                                                   rcam.toScreenXi(x1), rcam.toScreenYi(y1), 4,
-                                                   SDL_Color{220, 40, 40, 255});
-                }
-            }
+            // 细节改进 ③：格线不再压在有河的格边上（drawGrid 内部跳过），故格线后画。
             if (camera.cellPx() >= kGridLineMinCellPx) mapRenderer.drawGrid(previewMap);
-            cityRenderer.drawFrame(cityFrame, config.render);
+            // 单主干：本次采样到的边（含被重新描到的旧河）用靛蓝重画——它们接下来会参与主干
+            // 计算；已结算的正式河仍是黑色，两者重叠时显示靛蓝。
+            if (!model.riverStrokeEdges().empty())
+                mapRenderer.drawRiverOverlay(previewMap, model.riverStrokeEdges(),
+                                             kStrokeRiverColor);
+            cityRenderer.drawFrame(cityFrame, editorConfig.render);
 
             lw::ui::beginImGuiFrame();
             ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
@@ -504,25 +544,31 @@ int main(int argc, char** argv) {
             ImGui::Text("周期域：%d × %d", model.cols(), model.rows());
             ImGui::Separator();
             ImGui::TextUnformatted("填充内容");
-            for (int value = 0; value < 4; ++value) {
+            for (int value = 0; value <= kRiverPaintChoice; ++value) {
                 if (value > 0) ImGui::SameLine();
-                const char* label = value < 3 ? terrainName(static_cast<lw::MapTerrain>(value)) : "城";
+                const char* label = value < 3   ? terrainName(static_cast<lw::MapTerrain>(value))
+                                    : value == 3 ? "城"
+                                                 : "河";
                 ImGui::RadioButton(label, &paintChoice, value);
             }
             if (paintChoice == 3) ImGui::Checkbox("擦除城市标记", &eraseCityMarks);
-            ImGui::TextUnformatted("河流（边级工具，独立于上面的填充内容）");
-            ImGui::RadioButton("关##river", &riverTool, 0);
-            ImGui::SameLine();
-            ImGui::RadioButton("画河", &riverTool, 1);
-            ImGui::SameLine();
-            ImGui::RadioButton("擦河", &riverTool, 2);
-            if (riverTool != 0)
+            const bool riverPaint = paintChoice == kRiverPaintChoice;
+            if (riverPaint) {
+                ImGui::Checkbox("擦除河流", &eraseRiverMarks);
+                ImGui::BeginDisabled(eraseRiverMarks);
+                ImGui::Checkbox("单主干（松手后取最长路径）", &singleTrunkRiver);
+                ImGui::EndDisabled();
                 ImGui::TextUnformatted("提示：点击/拖拽选最近的边；河边两侧必须都是陆地。");
-            ImGui::TextUnformatted("画笔");
+            }
+            // 离开"单主干画河"就作废待合并笔迹（已画上的边保留）。其它编辑操作由模型自行作废。
+            if (!(riverPaint && singleTrunkRiver && !eraseRiverMarks)) model.discardRiverStroke();
+            ImGui::TextUnformatted("画笔（河不使用画笔）");
+            ImGui::BeginDisabled(riverPaint);
             ImGui::RadioButton("单点笔刷", &brushMode, 0);
             ImGui::SameLine();
             ImGui::RadioButton("填充笔刷", &brushMode, 1);
-            ImGui::BeginDisabled(brushMode == 1);
+            ImGui::EndDisabled();
+            ImGui::BeginDisabled(riverPaint || brushMode == 1);
             ImGui::SetNextItemWidth(125.0f);
             ImGui::SliderInt("笔刷大小", &brushSize, 1, 12);
             ImGui::SameLine();
@@ -548,11 +594,6 @@ int main(int argc, char** argv) {
                 ImGui::PopStyleColor();
             }
             ImGui::Text("河段：%d", static_cast<int>(model.rivers().size()));
-            if (model.hasRiverViolations()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.2f, 1.0f));
-                ImGui::Text("临海河（不会保存）：%d", model.riverSeaViolationCount());
-                ImGui::PopStyleColor();
-            }
             ImGui::Separator();
             ImGui::InputText("读取路径", loadPath, sizeof(loadPath));
             if (ImGui::Button("读取地图")) load();
@@ -560,24 +601,19 @@ int main(int argc, char** argv) {
             ImGui::Separator();
             ImGui::InputText("保存路径", savePath, sizeof(savePath));
             if (ImGui::Button("保存地图")) {
-                savePopup = model.hasUnresolvedMarks() || model.hasMountainCoastViolations() ||
-                            model.hasRiverViolations();
+                savePopup = model.hasUnresolvedMarks() || model.hasMountainCoastViolations();
                 if (!savePopup) save();
             }
             if (!saveError.empty()) ImGui::TextWrapped("保存失败：%s", saveError.c_str());
             ImGui::End();
 
             if (savePopup) ImGui::OpenPopup("确认保存");
-            if (ImGui::BeginPopupModal("确认保存", nullptr,
-                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+            if (beginCenteredModal("确认保存", 0.0f)) {
                 ImGui::TextUnformatted("保存当前地图？");
                 if (model.hasUnresolvedMarks())
                     ImGui::TextWrapped("未分派城市格将保留为城格颜色，但不会生成城市记录。");
                 if (model.hasMountainCoastViolations())
                     ImGui::TextWrapped("存在临海山地，请确认保存。");
-                if (model.hasRiverViolations())
-                    ImGui::TextWrapped("存在 %d 条临海/边界河，它们不会被保存（会被丢弃）。",
-                                       model.riverSeaViolationCount());
                 if (ImGui::Button("确定", ImVec2(120.0f, 0.0f))) save();
                 ImGui::SameLine();
                 if (ImGui::Button("取消", ImVec2(120.0f, 0.0f))) {
@@ -587,8 +623,7 @@ int main(int argc, char** argv) {
                 ImGui::EndPopup();
             }
             if (largeOperationPopup) ImGui::OpenPopup("确认大范围城市操作");
-            if (ImGui::BeginPopupModal("确认大范围城市操作", nullptr,
-                                       ImGuiWindowFlags_AlwaysAutoResize)) {
+            if (beginCenteredModal("确认大范围城市操作", 0.0f)) {
                 ImGui::TextUnformatted("本次操作增加了超过 30 个城市格。");
                 if (ImGui::Button("确定操作", ImVec2(120.0f, 0.0f))) {
                     largeOperationPopup = false;
@@ -598,6 +633,40 @@ int main(int argc, char** argv) {
                 if (ImGui::Button("取消操作", ImVec2(120.0f, 0.0f))) {
                     if (model.undo()) previewDirty = true;
                     largeOperationPopup = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            // 单主干：笔画图不连通 → 先不结算。选"再画一轮"保留已画的边，下一轮合并计算；
+            // 选"按分量分别求"立即在每个连通分量内各取一条主干。
+            if (disconnectedRiverPopup) ImGui::OpenPopup("单主干：笔画不连通");
+            if (beginCenteredModal("单主干：笔画不连通", kModalMinTextWidth)) {
+                ImGui::TextUnformatted("本次笔画由多个互不相连的部分组成。");
+                ImGui::TextWrapped(
+                    "「再画一轮」：保留已画的边，再画一轮后两轮合并计算。"
+                    "「按分量分别求」：立即在每个连通分量内各取一条主干。");
+                if (ImGui::Button("再画一轮", ImVec2(120.0f, 0.0f))) {
+                    model.continueRiverStroke();
+                    disconnectedRiverPopup = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("按分量分别求", ImVec2(120.0f, 0.0f))) {
+                    const lw::editor::MapEditorModel::RiverStrokeOutcome outcome =
+                        model.resolveRiverStrokePerComponent();
+                    if (outcome.removed > 0) previewDirty = true;
+                    if (outcome.timedOut) riverTimeoutPopup = true;
+                    disconnectedRiverPopup = false;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            // 单主干：2s 限时内没算出最长简单路径 → 已改用多项式兜底路径。
+            if (riverTimeoutPopup && !disconnectedRiverPopup) ImGui::OpenPopup("单主干：计算超时");
+            if (beginCenteredModal("单主干：计算超时", kModalMinTextWidth)) {
+                ImGui::TextWrapped("2 秒内没算出最长简单路径，已改用较快的兜底路径作为本次主干。");
+                if (ImGui::Button("确定", ImVec2(120.0f, 0.0f))) {
+                    riverTimeoutPopup = false;
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();

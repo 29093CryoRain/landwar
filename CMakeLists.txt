@@ -120,7 +120,8 @@ landwar_warnings(landwar_core)
 # Developer map editor model (headless, reusable, no SDL/ImGui dependency).
 # ---------------------------------------------------------------------------
 add_library(landwar_editor STATIC
-    src/editor/MapEditorModel.cpp)
+    src/editor/MapEditorModel.cpp
+    src/editor/RiverTrunkSolver.cpp)
 target_include_directories(landwar_editor PUBLIC src)
 target_link_libraries(landwar_editor PUBLIC landwar_core)
 landwar_warnings(landwar_editor)
@@ -266,6 +267,7 @@ add_executable(landwar_tests
     tests/test_projectile.cpp
     tests/test_river.cpp
     tests/test_river_render.cpp
+    tests/test_river_trunk.cpp
     tests/test_rng.cpp
     tests/test_sim.cpp
     tests/test_snapshot.cpp

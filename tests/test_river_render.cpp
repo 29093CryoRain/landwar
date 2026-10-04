@@ -293,4 +293,100 @@ TEST(RiverRender, CornerJoinStaysWithinHalfWidth) {
     SDL_Quit();
 }
 
+// 细节改进 ③：开发者格线（drawGrid）在"有河的格边"上不画白线，无河的格边照旧。
+TEST(RiverRender, GridLineSkipsRiverEdges) {
+    ASSERT_EQ(SDL_Init(0), 0) << SDL_GetError();
+    SDL_Surface* target = SDL_CreateRGBSurfaceWithFormat(0, 800, 600, 32, SDL_PIXELFORMAT_RGBA32);
+    ASSERT_NE(target, nullptr) << SDL_GetError();
+    SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(target);
+    ASSERT_NE(renderer, nullptr) << SDL_GetError();
+
+    const lw::Config cfg = lw::Config::loadFromJson("{}");
+    lw::render::Camera camera;
+    camera.configure(
+        lw::math::ScreenTransform{static_cast<double>(kBlockSize), 0, static_cast<double>(kH)},
+        800, 600, kW, kH);
+    std::vector<std::array<int, 3>> colors(9, {255, 255, 255});
+    const lw::Map withRivers = makeMap(true, cfg);
+    const lw::Map withoutRivers = makeMap(false, cfg);
+    const auto renderGrid = [&](const lw::Map& map) {
+        lw::render::MapRenderer mapRenderer(renderer, camera, cfg.render.mountain, cfg.render.river);
+        mapRenderer.bake(colors);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        mapRenderer.drawGrid(map);
+        SDL_RenderPresent(renderer);
+    };
+    // 河 edge (0,3) 中点 世界(1,0.5) → 屏幕(10,155)；河 edge (0,0) 中点 世界(0.5,1) → 屏幕(5,150)；
+    // 非河：cell1 右边 世界 x=2 → 屏幕 x=20（y=155）。用 ±2px 窗口探测，避开光栅化取整差异。
+    const auto whiteInRect = [&](int x0, int y0, int x1, int y1) {
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                if (isWhite(pixelAt(target, x, y), target->format)) return true;
+        return false;
+    };
+    const auto riverRightWindow = [&] { return whiteInRect(8, 152, 12, 158); };
+    const auto riverTopWindow = [&] { return whiteInRect(2, 147, 8, 151); };
+    const auto plainEdgeWindow = [&] { return whiteInRect(18, 152, 22, 158); };
+
+    renderGrid(withoutRivers);
+    EXPECT_TRUE(riverRightWindow()) << "无河时该格边应画白线";
+    EXPECT_TRUE(riverTopWindow()) << "无河时该格边应画白线";
+    EXPECT_TRUE(plainEdgeWindow()) << "无河时该格边应画白线";
+
+    renderGrid(withRivers);
+    EXPECT_FALSE(riverRightWindow()) << "有河的格边不应画白线";
+    EXPECT_FALSE(riverTopWindow()) << "有河的格边不应画白线";
+    EXPECT_TRUE(plainEdgeWindow()) << "无河的格边仍应画白线";
+
+    SDL_DestroyRenderer(renderer);
+    SDL_FreeSurface(target);
+    SDL_Quit();
+}
+
+// 河流覆盖层（2026-09-29）：编辑器把"本次单主干笔画采样到的边"用靛蓝重画，只覆盖给定边，
+// 其余河保持配置色（黑）。线宽/圆角与正式河同一实现。
+TEST(RiverRender, OverlayRecolorsOnlyGivenEdges) {
+    ASSERT_EQ(SDL_Init(0), 0) << SDL_GetError();
+    SDL_Surface* target = SDL_CreateRGBSurfaceWithFormat(0, 800, 600, 32, SDL_PIXELFORMAT_RGBA32);
+    ASSERT_NE(target, nullptr) << SDL_GetError();
+    SDL_Renderer* renderer = SDL_CreateSoftwareRenderer(target);
+    ASSERT_NE(renderer, nullptr) << SDL_GetError();
+
+    const lw::Config cfg = lw::Config::loadFromJson("{}");
+    lw::render::Camera camera;
+    camera.configure(
+        lw::math::ScreenTransform{static_cast<double>(kBlockSize), 0, static_cast<double>(kH)},
+        800, 600, kW, kH);
+    std::vector<std::array<int, 3>> colors(9, {255, 255, 255});
+    std::vector<std::array<int, 3>> tileColors(lw::kFactionTotal, {255, 255, 255});
+    lw::Config::Render::River riverCfg = cfg.render.river;
+    riverCfg.widthU = 0.20;
+    riverCfg.minPx = 1.5;
+
+    // 河 = {0,3}（cell0 右边：世界 x=1, y∈[0,1] → 屏幕 x=10,y=155）与 {0,0}
+    // （cell0 上边：世界 y=1, x∈[0,1] → 屏幕 y=150,x=5）。只给前者加靛蓝覆盖层。
+    const lw::Map map = makeMap(true, cfg);
+    lw::render::MapRenderer mapRenderer(renderer, camera, cfg.render.mountain, riverCfg);
+    mapRenderer.bake(colors);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+    SDL_RenderClear(renderer);
+    mapRenderer.draw(map, tileColors);
+    const SDL_Color indigo = {23, 23, 97, 255};
+    mapRenderer.drawRiverOverlay(map, {{0, 3}}, indigo);
+    SDL_RenderPresent(renderer);
+
+    Uint8 r = 0, g = 0, b = 0, a = 0;
+    SDL_GetRGBA(pixelAt(target, 10, 155), target->format, &r, &g, &b, &a);
+    EXPECT_NEAR(r, 23, 20) << "被覆盖的河边应变靛蓝";
+    EXPECT_NEAR(g, 23, 20);
+    EXPECT_NEAR(b, 97, 20);
+    EXPECT_TRUE(isDark(pixelAt(target, 5, 150), target->format))
+        << "没被覆盖的河应保持配置色（黑）";
+
+    SDL_DestroyRenderer(renderer);
+    SDL_FreeSurface(target);
+    SDL_Quit();
+}
+
 }  // namespace

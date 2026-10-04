@@ -1,14 +1,21 @@
 #include "editor/MapEditorModel.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <utility>
+#include <unordered_map>
 #include <unordered_set>
+
+#include "editor/RiverTrunkSolver.h"
 
 namespace lw::editor {
 
 namespace {
+
+// 单主干求解限时：超时就用多项式可解的"最短距离最大点对之间的最短路"兜底。
+constexpr int kRiverTrunkTimeLimitMs = 2000;
 
 MapEditorCell paintedCell(const MapEditorCell& current, MapTerrain terrain) {
     MapEditorCell next = current;
@@ -82,17 +89,13 @@ bool MapEditorModel::configureCanonical(TilingType tiling, int cols, int rows, s
     shapeOffsetCache_.clear();
     resolutionCache_.clear();
     rivers_.clear();
-    riverViolations_.clear();
-    riverViolationsDirty_ = true;
+    discardRiverStroke();  // 几何变了，旧的规范键与新增边集都不再有效
     return true;
 }
 
 bool MapEditorModel::loadDefinition(const MapDefinition& definition, std::string* err) {
-    // 河流**宽松载入**（§8.1）：非法河（临海/边界边）保留为可见标记 + 违规计数，故先清空
-    // rivers 再做严格校验（校验只覆盖地形/城市/尺寸），河在下面单独规范化。
-    MapDefinition sanitized = definition;
-    sanitized.rivers.clear();
-    if (!sanitized.validate(err)) return false;
+    // 严格校验：validate() 会拒绝越界/地图边界/临海/重复的河，所以载入后 rivers_ 必然全合法。
+    if (!definition.validate(err)) return false;
     if (!configureCanonical(definition.tiling, definition.cols, definition.rows, err)) return false;
     for (std::size_t i = 0; i < definition.terrain.size(); ++i) {
         cells_[i].terrain = definition.terrain[i];
@@ -117,20 +120,13 @@ bool MapEditorModel::loadDefinition(const MapDefinition& definition, std::string
         }
         if (!valid) warnings_.push_back("city record has cells outside the editor geometry");
     }
-    // 河：只丢弃"越界到无法标记"的项；界内但临海的项保留（违规计数 + 可见标记）。
+    // 河：validate() 已保证全部合法；这里只折到规范侧并保持升序去重。
     rivers_.clear();
-    for (const MapEdgeRef& ref : definition.rivers) {
-        if (!validIndex(ref.cell) || ref.edge < 0 ||
-            ref.edge >= geometry_.neighborCount(ref.cell)) {
-            warnings_.push_back("河流记录越界，已忽略（无法标记）");
-            continue;
-        }
-        rivers_.push_back(canonicalRiverRef(ref));
-    }
+    rivers_.reserve(definition.rivers.size());
+    for (const MapEdgeRef& ref : definition.rivers) rivers_.push_back(canonicalRiverRef(ref));
     std::sort(rivers_.begin(), rivers_.end(), lessEdgeRef);
     rivers_.erase(std::unique(rivers_.begin(), rivers_.end(), sameEdgeRef), rivers_.end());
     mountainCoastViolationsDirty_ = true;
-    riverViolationsDirty_ = true;
     rebuildResolution();
     return true;
 }
@@ -145,6 +141,7 @@ void MapEditorModel::setCityConfig(const Config::City& cityConfig) {
     cityConfig_ = cityConfig;
     shapeOffsetCache_.clear();
     resolutionCache_.clear();
+    discardRiverStroke();
     undo_.clear();
     if (!cells_.empty()) rebuildResolution();
 }
@@ -175,13 +172,16 @@ bool MapEditorModel::applyCell(int index, const MapEditorCell& next) {
     MapEditorCell& current = cells_[static_cast<std::size_t>(index)];
     if (current == next) return false;
     const State before = batchActive_ ? State{} : snapshot();
+    const MapTerrain previousTerrain = current.terrain;
     const bool cityStateAffected = (current.terrain == MapTerrain::City) !=
                                    (next.terrain == MapTerrain::City);
     const bool addingCity = current.terrain != MapTerrain::City &&
                             next.terrain == MapTerrain::City;
     current = next;
     mountainCoastViolationsDirty_ = true;
-    riverViolationsDirty_ = true;  // 地形改海/改陆 → 相邻河边合法性变化
+    // 陆地改海 → 该格上的河会临海，必须一并删除（河里不允许出现非法项）。
+    if (next.terrain == MapTerrain::Sea && previousTerrain != MapTerrain::Sea)
+        removeRiversAtCell(index);
     if (cityStateAffected) rebuildResolution({index});
     if (batchActive_) {
         batchChanged_ = true;
@@ -195,10 +195,9 @@ bool MapEditorModel::applyCell(int index, const MapEditorCell& next) {
 
 MapEditorModel::State MapEditorModel::snapshot() const {
     ensureMountainCoastViolations();
-    ensureRiverViolations();
-    return {cells_,       resolvedCities_,      resolvedCityIds_,
+    return {cells_,          resolvedCities_,          resolvedCityIds_,
             unresolvedMarks_, mountainCoastViolations_, warnings_,
-            rivers_,      riverViolations_};
+            rivers_};
 }
 
 void MapEditorModel::restore(State state) {
@@ -210,8 +209,6 @@ void MapEditorModel::restore(State state) {
     mountainCoastViolationsDirty_ = false;
     warnings_ = std::move(state.warnings);
     rivers_ = std::move(state.rivers);
-    riverViolations_ = std::move(state.riverViolations);
-    riverViolationsDirty_ = false;
     resolutionCache_.clear();
     rebuildResolution();
 }
@@ -241,11 +238,13 @@ void MapEditorModel::ensureMountainCoastViolations() const {
 
 bool MapEditorModel::paintCell(int index, MapTerrain terrain) {
     if (!validIndex(index)) return false;
+    discardRiverStroke();  // 画地形是"其它编辑操作"：作废待合并笔迹
     return applyCell(index, paintedCell(cells_[static_cast<std::size_t>(index)], terrain));
 }
 
 bool MapEditorModel::setCityMark(int index, bool marked) {
     if (!validIndex(index) || cityMarked(index) == marked) return false;
+    discardRiverStroke();
     MapEditorCell next = cells_[static_cast<std::size_t>(index)];
     next.terrain = marked ? MapTerrain::City
                            : (next.mountain ? MapTerrain::Mountain : MapTerrain::Land);
@@ -254,6 +253,7 @@ bool MapEditorModel::setCityMark(int index, bool marked) {
 
 int MapEditorModel::floodFillTerrain(int index, MapTerrain terrain) {
     if (!validIndex(index)) return 0;
+    discardRiverStroke();
     const MapTerrain original = terrainAt(index);
     if (original == terrain) return 0;
     const State before = batchActive_ ? State{} : snapshot();
@@ -301,6 +301,7 @@ int MapEditorModel::floodFillTerrain(int index, MapTerrain terrain) {
 int MapEditorModel::floodFillCityMarks(int index, bool marked) {
     if (!validIndex(index)) return 0;
     if (cityMarked(index) == marked) return 0;
+    discardRiverStroke();
     if (marked) return floodFillTerrain(index, MapTerrain::City);
 
     const MapTerrain original = terrainAt(index);
@@ -359,6 +360,7 @@ bool MapEditorModel::endBatch() {
 }
 
 bool MapEditorModel::undo() {
+    discardRiverStroke();  // 撤销后待合并笔迹的规范键可能已失效
     if (batchActive_) endBatch();
     if (undo_.empty()) return false;
     State previous = std::move(undo_.back());
@@ -625,15 +627,16 @@ bool MapEditorModel::riverEdgeLegal(const MapEdgeRef& ref) const {
     return terrainAt(a) != MapTerrain::Sea && terrainAt(b) != MapTerrain::Sea;
 }
 
-void MapEditorModel::rebuildRiverViolations() const {
-    riverViolations_.clear();
-    for (const MapEdgeRef& ref : rivers_)
-        if (!riverEdgeLegal(ref)) riverViolations_.push_back(ref);
-    riverViolationsDirty_ = false;
-}
-
-void MapEditorModel::ensureRiverViolations() const {
-    if (riverViolationsDirty_) rebuildRiverViolations();
+void MapEditorModel::removeRiversAtCell(int cell) {
+    std::vector<MapEdgeRef> kept;
+    kept.reserve(rivers_.size());
+    for (const MapEdgeRef& ref : rivers_) {
+        int a = -1, b = -1;
+        geometry_.edgeCells(ref.cell, ref.edge, a, b);
+        if (a == cell || b == cell) continue;  // 该格变海 → 这条河会临海
+        kept.push_back(ref);
+    }
+    rivers_ = std::move(kept);
 }
 
 bool MapEditorModel::riverMarked(int cell, int edge) const {
@@ -643,6 +646,11 @@ bool MapEditorModel::riverMarked(int cell, int edge) const {
 }
 
 bool MapEditorModel::setRiver(int cell, int edge, bool marked) {
+    discardRiverStroke();  // 直接置/清一条边是"其它编辑操作"
+    return applyRiverEdge(cell, edge, marked);
+}
+
+bool MapEditorModel::applyRiverEdge(int cell, int edge, bool marked) {
     if (!validIndex(cell) || edge < 0 || edge >= geometry_.neighborCount(cell)) return false;
     const MapEdgeRef ref = canonicalRiverRef({cell, edge});
     const auto it = std::lower_bound(rivers_.begin(), rivers_.end(), ref, lessEdgeRef);
@@ -660,7 +668,6 @@ bool MapEditorModel::setRiver(int cell, int edge, bool marked) {
         rivers_.insert(it, ref);
     else
         rivers_.erase(it);
-    riverViolationsDirty_ = true;
     if (batchActive_) {
         batchChanged_ = true;
     } else {
@@ -670,13 +677,12 @@ bool MapEditorModel::setRiver(int cell, int edge, bool marked) {
     return true;
 }
 
-int MapEditorModel::nearestRiverEdge(int cell, double wx, double wy, double& outDistance) const {
-    outDistance = 0.0;
+int MapEditorModel::nearestRiverEdge(int cell, double wx, double wy) const {
     if (!validIndex(cell)) return -1;
+    // 纯几何：该格**全部**边里离鼠标最近的一条（不预筛合法性——先取边，再由调用方判合法）。
     int best = -1;
     double bestDistance = 0.0;
     for (int k = 0; k < geometry_.neighborCount(cell); ++k) {
-        if (geometry_.neighbor(cell, k) < 0) continue;  // 地图边界边不可画
         double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
         if (!geometry_.cellEdge(cell, k, x0, y0, x1, y1)) continue;
         const double distance = pointSegmentDistance(wx, wy, x0, y0, x1, y1);
@@ -685,25 +691,152 @@ int MapEditorModel::nearestRiverEdge(int cell, double wx, double wy, double& out
             bestDistance = distance;
         }
     }
-    outDistance = bestDistance;
     return best;
 }
 
 int MapEditorModel::paintRiverNearest(int cell, double wx, double wy) {
-    double distance = 0.0;
-    const int edge = nearestRiverEdge(cell, wx, wy, distance);
-    if (edge < 0) return 0;
-    // 命中太远（> 0.5 格 = 0.5·√面积）忽略，避免误画。
-    if (distance > 0.5 * std::sqrt(std::max(1e-9, geometry_.cellArea(cell)))) return 0;
-    return setRiver(cell, edge, true) ? 1 : 0;
+    const MapEdgeRef ref = nearestRiverRef(cell, wx, wy);
+    if (ref.cell < 0) return 0;
+    return setRiver(ref.cell, ref.edge, true) ? 1 : 0;
 }
 
 int MapEditorModel::eraseRiverNearest(int cell, double wx, double wy) {
-    double distance = 0.0;
-    const int edge = nearestRiverEdge(cell, wx, wy, distance);
-    if (edge < 0) return 0;
-    if (distance > 0.5 * std::sqrt(std::max(1e-9, geometry_.cellArea(cell)))) return 0;
-    return setRiver(cell, edge, false) ? 1 : 0;
+    const MapEdgeRef ref = nearestRiverRef(cell, wx, wy);
+    if (ref.cell < 0) return 0;
+    return setRiver(ref.cell, ref.edge, false) ? 1 : 0;
+}
+
+MapEdgeRef MapEditorModel::nearestRiverRef(int cell, double wx, double wy) const {
+    // 无距离阈值：落点所在格内离鼠标最近的边就是这一"唯一"的边（画/擦/主干选边共用）。
+    // 不预筛合法性——取边在前，合法与否由调用方判定；不合法时**不会**退到更远的边。
+    const int edge = nearestRiverEdge(cell, wx, wy);
+    if (edge < 0) return {-1, 0};
+    return canonicalRiverRef({cell, edge});
+}
+
+bool MapEditorModel::riverEdgeVertexKeys(const MapEdgeRef& edge, std::uint64_t& k0,
+                                         std::uint64_t& k1) const {
+    int v0 = -1;
+    int v1 = -1;
+    if (!geometry_.cellEdgeVertices(edge.cell, edge.edge, v0, v1)) return false;
+    k0 = geometry_.vertexKey(edge.cell, v0);
+    k1 = geometry_.vertexKey(edge.cell, v1);
+    return k0 != 0 && k1 != 0;
+}
+
+void MapEditorModel::beginRiverStroke() {
+    if (riverStrokeWaiting_) {
+        // 上一轮不连通且用户选了"再画一轮"：保留采样集，本轮与它一起合并计算。
+        riverStrokeWaiting_ = false;
+        return;
+    }
+    riverStrokeEdges_.clear();
+    riverStrokeEdgeCreated_.clear();
+}
+
+int MapEditorModel::paintRiverSample(int cell, double wx, double wy) {
+    // 选边与普通画河/擦河完全同一口径：鼠标落点所在格内离鼠标最近的**唯一**一条边。
+    const MapEdgeRef hit = nearestRiverRef(cell, wx, wy);
+    if (hit.cell < 0) return 0;
+    // 取边之后才判合法性：临海/地图边界边直接忽略（**不会**退到同格内更远的合法边）。
+    if (!riverEdgeLegal(hit)) return 0;
+    // 本次已采样过 → 去重（采样集按 (cell,edge) 升序，二分查找）。
+    if (std::binary_search(riverStrokeEdges_.begin(), riverStrokeEdges_.end(), hit, lessEdgeRef))
+        return 0;
+    const bool created = applyRiverEdge(hit.cell, hit.edge, true);
+    const auto pos =
+        std::lower_bound(riverStrokeEdges_.begin(), riverStrokeEdges_.end(), hit, lessEdgeRef);
+    riverStrokeEdgeCreated_.insert(riverStrokeEdgeCreated_.begin() +
+                                       (pos - riverStrokeEdges_.begin()),
+                                   created ? 1 : 0);
+    riverStrokeEdges_.insert(pos, hit);
+    // 旧河边被重新描到：也计入本次采样集（参与建图/主干计算），但不是"新画"，返回 0。
+    return created ? 1 : 0;
+}
+
+MapEditorModel::RiverStrokeOutcome MapEditorModel::finishRiverStroke() {
+    return settleRiverStroke(false);
+}
+
+MapEditorModel::RiverStrokeOutcome MapEditorModel::resolveRiverStrokePerComponent() {
+    return settleRiverStroke(true);
+}
+
+void MapEditorModel::continueRiverStroke() { riverStrokeWaiting_ = true; }
+
+void MapEditorModel::discardRiverStroke() {
+    riverStrokeEdges_.clear();
+    riverStrokeEdgeCreated_.clear();
+    riverStrokeWaiting_ = false;
+}
+
+MapEditorModel::RiverStrokeOutcome MapEditorModel::settleRiverStroke(bool perComponent) {
+    RiverStrokeOutcome outcome;
+    if (riverStrokeEdges_.empty()) return outcome;
+
+    // 采样集 → 图：顶点用密铺的规范顶点键，图边下标与"建了图的"采样边一一对应。
+    std::vector<std::pair<int, int>> edges;
+    edges.reserve(riverStrokeEdges_.size());
+    std::vector<std::size_t> edgeSources;  // 图边下标 → riverStrokeEdges_ 下标
+    edgeSources.reserve(riverStrokeEdges_.size());
+    std::unordered_map<std::uint64_t, int> vertexIds;
+    vertexIds.reserve(riverStrokeEdges_.size() * 2);
+    const auto vertexId = [&](std::uint64_t key) {
+        const auto it = vertexIds.find(key);
+        if (it != vertexIds.end()) return it->second;
+        const int id = static_cast<int>(vertexIds.size());
+        vertexIds.emplace(key, id);
+        return id;
+    };
+    for (std::size_t i = 0; i < riverStrokeEdges_.size(); ++i) {
+        std::uint64_t k0 = 0;
+        std::uint64_t k1 = 0;
+        if (!riverEdgeVertexKeys(riverStrokeEdges_[i], k0, k1)) continue;
+        edges.emplace_back(vertexId(k0), vertexId(k1));
+        edgeSources.push_back(i);
+    }
+
+    const RiverTrunkGraph graph =
+        buildRiverTrunkGraph(static_cast<int>(vertexIds.size()), std::move(edges));
+    const RiverTrunkComponents components = findRiverTrunkComponents(graph);
+    outcome.components = components.count;
+    if (components.count == 0) {  // 所有采样边都取不到顶点键：不该发生，直接作废
+        discardRiverStroke();
+        return outcome;
+    }
+    if (components.count >= 2 && !perComponent) {
+        // 不连通：先不结算（边都留着），由界面弹窗让用户选"再画一轮合并"或"按分量分别求"。
+        riverStrokeWaiting_ = true;
+        outcome.status = RiverStrokeStatus::Disconnected;
+        return outcome;
+    }
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kRiverTrunkTimeLimitMs);
+    std::vector<char> kept(graph.edges.size(), 0);
+    for (int component = 0; component < components.count; ++component) {
+        const RiverTrunkResult trunk =
+            solveRiverTrunkComponent(graph, components, component, deadline);
+        if (trunk.timedOut) outcome.timedOut = true;
+        for (const int edge : trunk.edgeIndices) kept[static_cast<std::size_t>(edge)] = 1;
+    }
+
+    // 删掉"本次新画、但不在主干上"的边：被重新描到的旧河边只参与计算，永不删。松手时结算并入
+    // 本次笔画批次（一次撤销）；弹窗里的异步结算自己开一个批次，避免每条删除各记一次撤销。
+    const bool ownBatch = !batchActive_;
+    if (ownBatch) beginBatch();
+    for (std::size_t edge = 0; edge < graph.edges.size(); ++edge) {
+        if (kept[edge]) continue;
+        const std::size_t source = edgeSources[edge];
+        if (!riverStrokeEdgeCreated_[source]) continue;
+        const MapEdgeRef& ref = riverStrokeEdges_[source];
+        if (applyRiverEdge(ref.cell, ref.edge, false)) ++outcome.removed;
+    }
+    if (ownBatch) endBatch();
+
+    discardRiverStroke();
+    outcome.status = RiverStrokeStatus::Resolved;
+    return outcome;
 }
 
 MapDefinition MapEditorModel::toDefinition() const {
@@ -723,10 +856,7 @@ MapDefinition MapEditorModel::toDefinition() const {
             definition.terrain.push_back(cell.terrain);
     }
     definition.cities = resolvedCities_;
-    // 河（§8.1）：**非法项不导出**（运行时不可含非法河）——保存前由编辑器弹确认告警提示会丢弃。
-    definition.rivers.reserve(rivers_.size());
-    for (const MapEdgeRef& ref : rivers_)
-        if (riverEdgeLegal(ref)) definition.rivers.push_back(ref);
+    definition.rivers = rivers_;  // 恒为合法河（画河判合法 + 改海连带删除）
     return definition;
 }
 
