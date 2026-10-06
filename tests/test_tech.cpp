@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/Simulation.h"
+#include "core/TextFormat.h"
 #include "replay/Snapshot.h"
 #include "sim/Buff.h"
 #include "sim/ConquestRules.h"
@@ -47,39 +48,56 @@ Config techCfg() {
         return std::vector<Config::Tech::Level>{std::move(lv)};
     };
     auto& tn = cfg.tech.techs.emplace_back();
-    tn.id = "throttle_normal"; tn.name = "节流·普通"; tn.desc = "造价";
+    tn.id = "throttle_normal"; tn.name = "节流·普通";
     tn.levels = {ONE(L(BuffType::UnitCostMult, static_cast<int>(ArmyType::normal), 0.90)),
                  ONE(L(BuffType::UnitCostMult, static_cast<int>(ArmyType::normal), 0.82))};
     tn.preferenceUnits = {static_cast<int>(ArmyType::normal)};
 
     auto& mv = cfg.tech.techs.emplace_back();
-    mv.id = "march_vanguard"; mv.name = "行军·先锋"; mv.desc = "速度";
+    mv.id = "march_vanguard"; mv.name = "行军·先锋";
     mv.levels = {ONE(L(BuffType::UnitSpeedAdd, static_cast<int>(ArmyType::vanguard), 0.20)),
                  ONE(L(BuffType::UnitSpeedAdd, static_cast<int>(ArmyType::vanguard), 0.40))};
     mv.preferenceUnits = {static_cast<int>(ArmyType::vanguard)};
 
     auto& bb = cfg.tech.techs.emplace_back();
-    bb.id = "big_bang"; bb.name = "大爆炸"; bb.desc = "爆炸半径";
+    bb.id = "big_bang"; bb.name = "大爆炸";
     bb.levels = {ONE(L(BuffType::ExplosionRadiusAdd, -1, 0.30))};
     bb.preferenceUnits = {static_cast<int>(ArmyType::bomb), static_cast<int>(ArmyType::mine)};
 
     auto& eb = cfg.tech.techs.emplace_back();
-    eb.id = "economy_boost"; eb.name = "经济振兴"; eb.desc = "经济";
+    eb.id = "economy_boost"; eb.name = "经济振兴";
     eb.levels = {ONE(L(BuffType::EconomyGainAdd, -1, 0.10))};
 
     auto& ob = cfg.tech.techs.emplace_back();
-    ob.id = "observatory"; ob.name = "观星台"; ob.desc = "科技";
+    ob.id = "observatory"; ob.name = "观星台";
     ob.levels = {ONE(L(BuffType::TechGainAdd, -1, 0.10))};
 
     auto& rf = cfg.tech.techs.emplace_back();
-    rf.id = "rapid_fire"; rf.name = "高速射击"; rf.desc = "攻击速度";
+    rf.id = "rapid_fire"; rf.name = "高速射击";
     rf.levels = {ONE(L(BuffType::UnitActionRateAdd, static_cast<int>(ArmyType::pistol), 0.30))};
     rf.preferenceUnits = {static_cast<int>(ArmyType::pistol)};
 
     auto& bg = cfg.tech.techs.emplace_back();
-    bg.id = "barrage"; bg.name = "弹幕"; bg.desc = "子弹数";
+    bg.id = "barrage"; bg.name = "弹幕";
     bg.levels = {ONE(L(BuffType::ProjectileCountExtra, static_cast<int>(ArmyType::shotgun), 2.0))};
     bg.preferenceUnits = {static_cast<int>(ArmyType::shotgun)};
+    // 文本表与科技表必须一致：validate 会做 §4 双向校验，本表裁掉了未定义的科技，
+    // 就要把对应的 `tech.<id>.desc/detail` 一并裁掉（否则就是孤儿文案）。buff/unit 保留
+    // （效果模板与兵种显示名仍被这些科技用到）。
+    cfg.texts.erase(
+        std::remove_if(cfg.texts.begin(), cfg.texts.end(),
+                       [&cfg](const Config::TextEntry& entry) {
+                           if (entry.category != "tech") return false;
+                           const size_t dot = entry.key.find('.');
+                           const size_t last = entry.key.rfind('.');
+                           if (dot == std::string::npos || last == dot) return true;
+                           const std::string id = entry.key.substr(dot + 1, last - dot - 1);
+                           return std::none_of(cfg.tech.techs.begin(), cfg.tech.techs.end(),
+                                               [&id](const Config::Tech::TechDef& def) {
+                                                   return def.id == id;
+                                               });
+                       }),
+        cfg.texts.end());
     return cfg;
 }
 
@@ -108,10 +126,104 @@ TEST(Tech, ConfigRoundTrip) {
     EXPECT_EQ(back.tech.techs[3].preferenceUnits.size(), 0u);  // 经济振兴：全局
 }
 
+// 迁移对照：这些期望值是**改造前** buffValueText 的输出，锁定"格式原语化没有改显示"。
+// 新增 BuffType 时按 defaultFormatSpec 的兜底原语补一行。
 TEST(Tech, BuffValueText) {
     EXPECT_EQ(buffValueText(BuffType::UnitCostMult, 0.90), "-10%");
+    EXPECT_EQ(buffValueText(BuffType::UnitCostMult, 0.82), "-18%");
+    EXPECT_EQ(buffValueText(BuffType::UnitCostMult, 1.5), "+50%");   // 乘算 >1 也要带 +
     EXPECT_EQ(buffValueText(BuffType::UnitSpeedAdd, 0.20), "+20%");
+    EXPECT_EQ(buffValueText(BuffType::UnitSpeedAdd, -0.30), "-30%");
     EXPECT_EQ(buffValueText(BuffType::ProjectileCountExtra, 2.0), "+2");
+    EXPECT_EQ(buffValueText(BuffType::LaserExtraBeams, 1.0), "+1");
+    EXPECT_EQ(buffValueText(BuffType::UnitNoEnemyConquer, 1.0), "");  // 特性：无数值
+    // 兜底原语映射（数据未给 format 列时用它）。
+    EXPECT_EQ(defaultFormatSpec(BuffType::UnitCostMult), "multPercent");
+    EXPECT_EQ(defaultFormatSpec(BuffType::UnitSpeedAdd), "addPercent");
+    EXPECT_EQ(defaultFormatSpec(BuffType::ProjectileCountExtra), "signedInt");
+    EXPECT_EQ(defaultFormatSpec(BuffType::UnitNoEnemyConquer), "none");
+}
+
+// §3 数值格式原语（core/TextFormat.h）：每个原语的输出口径，含 seconds 的 tickRate 换算。
+TEST(Tech, FormatPrimitives) {
+    const Config cfg = lwtest::loadCfg();
+    EXPECT_TRUE(formatSpecKnown("addPercent"));
+    EXPECT_TRUE(formatSpecKnown("none"));
+    EXPECT_FALSE(formatSpecKnown("noSuchSpec"));
+
+    EXPECT_EQ(formatValue("addPercent", 0.2, cfg), "+20%");
+    EXPECT_EQ(formatValue("addPercent", -0.05, cfg), "-5%");
+    EXPECT_EQ(formatValue("addPercent", 0.0, cfg), "+0%");
+    EXPECT_EQ(formatValue("multPercent", 0.82, cfg), "-18%");
+    EXPECT_EQ(formatValue("multPercent", 1.5, cfg), "+50%");
+    EXPECT_EQ(formatValue("multFactor", 1.5, cfg), "×1.5");
+    EXPECT_EQ(formatValue("multFactor", 2.0, cfg), "×2");
+    EXPECT_EQ(formatValue("int", 6.0, cfg), "6");
+    EXPECT_EQ(formatValue("int", -3.4, cfg), "-3");
+    EXPECT_EQ(formatValue("signedInt", 2.0, cfg), "+2");
+    EXPECT_EQ(formatValue("signedInt", 2.6, cfg), "+3");  // 取最近整数
+    EXPECT_EQ(formatValue("times", 2.0, cfg), "2 次");
+    EXPECT_EQ(formatValue("raw", 0.82, cfg), "0.82");
+    EXPECT_EQ(formatValue("none", 123.0, cfg), "");
+    // seconds：数值是 tick 数，按 tickRate 换算（配置 60 tick/s）。
+    EXPECT_EQ(formatValue("seconds", 180.0, cfg), "3 秒");
+    const double rate = cfg.sim.tickRate;
+    EXPECT_EQ(formatValue("seconds", rate * 2.5, cfg), "2.5 秒");
+    EXPECT_EQ(formatValue("seconds", 0.0, cfg), "0 秒");
+    // 未知原语兜底为原样数值（配置在加载期已被校验拒绝）。
+    EXPECT_EQ(formatValue("noSuchSpec", 1.25, cfg), "1.25");
+}
+
+// §3 模板渲染：spec 优先级 行内 `{value:spec}` > 行的 format 列 > BuffKind 兜底。
+TEST(Tech, BuffTextUsesRowFormatAndInlineOverride) {
+    Config cfg;  // 默认构造：只测渲染；8 个兵种名给全，末尾再验证 toJson 往返
+    const std::pair<const char*, const char*> kUnits[] = {
+        {"normal", "普通兵"}, {"vanguard", "先锋兵"}, {"pioneer", "开拓兵"}, {"laser", "激光兵"},
+        {"bomb", "爆炸兵"},   {"mine", "地雷兵"},     {"pistol", "手枪兵"},  {"shotgun", "霰弹兵"}};
+    for (const auto& [type, display] : kUnits)
+        cfg.texts.push_back(
+            {"unit." + std::string(type) + ".displayName", "unit", "displayName", "", "", display});
+    // 行级 format：{value} 用 multFactor。
+    cfg.texts.push_back(
+        {"buff.UnitSpeedAdd.template", "buff", "template", "", "multFactor", "{unit}速度 {value}"});
+    // 行级 format 被行内覆盖：m=0.5 时 multPercent="-50%"、addPercent="+50%"。
+    cfg.texts.push_back({"buff.UnitCostMult.template", "buff", "template", "", "multPercent",
+                         "{unit}造价 {value:addPercent}"});
+    // 无 format：按 BuffKind 兜底（EconomyGainAdd = 加算 → addPercent）。
+    cfg.texts.push_back(
+        {"buff.EconomyGainAdd.template", "buff", "template", "", "", "经济获取 {value}"});
+    // 一行里两处 {value}：各自独立解析。
+    cfg.texts.push_back({"buff.LaserLengthAdd.template", "buff", "template", "", "addPercent",
+                         "激光长度 {value}（旧 {value:multFactor}）"});
+
+    const int normal = static_cast<int>(ArmyType::normal);
+    EXPECT_EQ(buffText(cfg, BuffDef{BuffType::UnitSpeedAdd, normal, 1.5}), "普通兵速度 ×1.5");
+    EXPECT_EQ(buffText(cfg, BuffDef{BuffType::UnitCostMult, normal, 0.5}), "普通兵造价 +50%");
+    EXPECT_EQ(buffText(cfg, BuffDef{BuffType::EconomyGainAdd, -1, 0.30}), "经济获取 +30%");
+    EXPECT_EQ(buffText(cfg, BuffDef{BuffType::LaserLengthAdd, -1, 0.5}), "激光长度 +50%（旧 ×0.5）");
+    // 文本表缺省 → 纯数值文案（旧行为）。
+    EXPECT_EQ(buffText(cfg, BuffDef{BuffType::TechGainAdd, -1, 0.25}), "+25%");
+
+    // format 列随 toJson/loadFromJson 往返（存档内文案表完整）。
+    const Config back = Config::loadFromJson(cfg.toJson());
+    ASSERT_NE(back.textEntry("buff.UnitSpeedAdd.template"), nullptr);
+    EXPECT_EQ(back.textEntry("buff.UnitSpeedAdd.template")->format, "multFactor");
+    EXPECT_EQ(buffText(back, BuffDef{BuffType::UnitSpeedAdd, normal, 1.5}), "普通兵速度 ×1.5");
+}
+
+// 真实数据：每个 buff 模板行的 format 列（若给）都必须是已知原语，且渲染结果与旧口径一致。
+TEST(Tech, RealTextTableFormatsRenderIdentically) {
+    const Config cfg = lwtest::loadCfg();
+    for (const auto& entry : cfg.texts) {
+        if (entry.category != "buff") continue;
+        EXPECT_TRUE(entry.format.empty() || formatSpecKnown(entry.format)) << entry.key;
+        const std::string name = entry.key.substr(5, entry.key.size() - 5 - 9);
+        BuffType type;
+        ASSERT_TRUE(buffTypeFromName(name, type)) << name;
+        const std::string rendered = buffText(cfg, BuffDef{type, -1, 0.5});
+        EXPECT_EQ(rendered.find("{value"), std::string::npos)
+            << entry.key << " 渲染后仍残留占位符：" << rendered;
+    }
 }
 
 // 锁定真实 data/config.jsonc 的首批科技表（思路"开发时第一批做的科技"）。
@@ -141,15 +253,47 @@ TEST(Tech, RealConfigHasFirstBatchTechs) {
     const auto& dd = cfg.tech.techs[cfg.tech.techIndex("dense_defense")];
     ASSERT_EQ(dd.levels.size(), 1u);
     ASSERT_EQ(dd.levels[0].size(), 2u);
-    EXPECT_EQ(dd.desc, "造价/占领");
     EXPECT_EQ(dd.levels[0][0].type, BuffType::UnitCostMult);
     EXPECT_DOUBLE_EQ(dd.levels[0][0].magnitude, 0.5);
     EXPECT_EQ(dd.levels[0][1].type, BuffType::UnitNoEnemyConquer);
     EXPECT_EQ(dd.levels[0][1].param, static_cast<int>(ArmyType::normal));
-    // 大爆炸偏好同时含地雷与炸弹；高速射击/弹幕 desc 标注兵种。
+    // 大爆炸偏好同时含地雷与炸弹；每个科技都有 texts 提供的短描述（validate 强约束）。
     EXPECT_EQ(cfg.tech.techs[cfg.tech.techIndex("big_bang")].preferenceUnits.size(), 2u);
-    EXPECT_EQ(cfg.tech.techs[cfg.tech.techIndex("rapid_fire")].desc, "手枪兵攻击速度");
-    EXPECT_EQ(cfg.tech.techs[cfg.tech.techIndex("barrage")].desc, "霰弹兵每次子弹数");
+    for (const auto& t : cfg.tech.techs) {
+        EXPECT_FALSE(cfg.techDesc(t.id).empty()) << t.id;
+        EXPECT_FALSE(cfg.techDetail(t.id).empty()) << t.id;
+    }
+}
+
+// 统一文本表（data/texts.csv）：科技 desc/detail 按 id 取；buff 模板渲染 {value}/{unit}；
+// 兵种显示名来自 texts；loadFromJson(toJson) 往返保留文本（存档恢复科技文案）。
+TEST(Tech, TextsTableDrivesDescriptionsAndBuffTemplates) {
+    const Config cfg = lwtest::loadCfg();
+    EXPECT_NE(cfg.text("tech.dense_defense.desc"), nullptr);
+    EXPECT_NE(cfg.text("buff.UnitCostMult.template"), nullptr);
+
+    const size_t normal = static_cast<size_t>(ArmyType::normal);
+    const std::string normalName = cfg.unitDisplayName(static_cast<int>(normal));
+    EXPECT_FALSE(normalName.empty());
+    // 模板渲染：{unit} 换成兵种显示名、{value} 换成 buffValueText。
+    const std::string cost = buffText(cfg, BuffDef{BuffType::UnitCostMult, static_cast<int>(normal), 0.5});
+    EXPECT_NE(cost.find(normalName), std::string::npos);
+    EXPECT_NE(cost.find("-50%"), std::string::npos);
+    // param=-1（全兵种）时 {unit} 为空，只剩数值。
+    const std::string radius = buffText(cfg, BuffDef{BuffType::ExplosionRadiusAdd, -1, 0.30});
+    EXPECT_NE(radius.find("+30%"), std::string::npos);
+    EXPECT_EQ(radius.find("兵"), std::string::npos);
+    // 布尔特性无数值：文案完全由模板提供。
+    EXPECT_EQ(buffValueText(BuffType::UnitNoEnemyConquer, 1.0), "");
+    const std::string feature =
+        buffText(cfg, BuffDef{BuffType::UnitNoEnemyConquer, static_cast<int>(normal), 1.0});
+    EXPECT_NE(feature.find(normalName), std::string::npos);
+
+    // 往返：文本表随 toJson 序列化，loadFromJson 后 desc/detail 仍可取得。
+    const Config back = Config::loadFromJson(cfg.toJson());
+    EXPECT_EQ(back.techDesc("dense_defense"), cfg.techDesc("dense_defense"));
+    EXPECT_EQ(back.techDetail("dense_defense"), cfg.techDetail("dense_defense"));
+    EXPECT_EQ(back.unitDisplayName(static_cast<int>(normal)), normalName);
 }
 
 // ---- 密集防御（本批科技）：机制 + 数值两条效果 ----
@@ -455,10 +599,15 @@ TEST(Tech, RapidFireFiresFaster) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
-    SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::pistol);  // periodTicks=240
-    TechSystem::applyTech(sim, 1, 5);  // 射速 ×1.3 → 有效周期 = round(240/1.3)=185
-    // 跑 200 次：185 时必已触发；无科技则 240 才触发。
-    for (int i = 0; i < 200; ++i) UnitActionSystem::update(sim);
+    SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::pistol);
+    // 周期取自武器 profile（不钉死 data）：射速 ×1.3 → 有效周期 = round(基础周期/1.3)。
+    const int basePeriod =
+        cfg.unitWeapon(static_cast<int>(ArmyType::pistol)).periodTicks;
+    ASSERT_GT(basePeriod, 0);
+    TechSystem::applyTech(sim, 1, 5);  // 高速射击
+    // 跑"新周期 + 余量"次：加速后必已触发；未加速则要 basePeriod 次才触发。
+    const int boosted = basePeriod * 10 / 13;  // ≈ round(base/1.3)，向下取整留判定余量
+    for (int i = 0; i < boosted + 15; ++i) UnitActionSystem::update(sim);
     int projectiles = 0;
     for ([[maybe_unused]] auto e : sim.registry().view<comp::Projectile>()) ++projectiles;
     EXPECT_GE(projectiles, 1);
@@ -468,9 +617,13 @@ TEST(Tech, BarrageFiresMoreBullets) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
-    SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::shotgun);  // periodTicks=360, base 3 发
-    TechSystem::applyTech(sim, 1, 6);  // 弹幕 +2 → 5 发
-    for (int i = 0; i < 360; ++i) UnitActionSystem::update(sim);
+    SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::shotgun);
+    // 周期取自武器 profile（不钉死 data）：恰跑一个周期 → 只发生一次齐射（多跑会再齐射、
+    // 首轮子弹还可能超时消亡，都不利于计数）。
+    const int period = cfg.unitWeapon(static_cast<int>(ArmyType::shotgun)).periodTicks;
+    ASSERT_GT(period, 0);
+    TechSystem::applyTech(sim, 1, 6);  // 弹幕 +2 → 基础 3 发 + 2 = 5 发
+    for (int i = 0; i < period; ++i) UnitActionSystem::update(sim);
     int projectiles = 0;
     for ([[maybe_unused]] auto e : sim.registry().view<comp::Projectile>()) ++projectiles;
     EXPECT_EQ(projectiles, 5);

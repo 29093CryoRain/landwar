@@ -1,0 +1,17 @@
+# weapons.csv — 武器 profile 的必填单值列（2026-10 建筑系统规格 §5.4 第一步）。
+# 每行一个 profile；id 为连接键，必须唯一，并与 weapons.jsonc 中同名条目对应。
+# 兵种经 units.csv/units.jsonc 的 weapon 列引用本表；建筑（炮塔）引用同一张表，
+# 因此"炮塔子弹 = 手枪子弹"不需要把建筑耦合到兵种表。
+# periodic = none 的 profile 不发射；periodTicks/bulletLifespanTicks 必须为整数，
+# 其余数值必须有限且非负（bulletSize/bulletCount 为正）。
+# 空单元格 = 该键缺省（退回 weapons.jsonc 或 Config.h 内置默认）。
+# 导出时本文件与 weapons.jsonc 一并复制到发行包 default/。
+id,periodic,periodTicks,bulletSpeed,bulletSpeedJitter,bulletCount,bulletLifespanTicks,bulletSize,bulletSpreadPIFrac,bulletSpreadJitterFrac
+normal,none,0,0,0,1,0,0.3,0,0.3
+vanguard,none,0,0,0,1,0,0.3,0,0.3
+pioneer,none,0,0,0,1,0,0.3,0,0.3
+laser,none,0,0,0,1,0,0.3,0,0.3
+bomb,none,0,0,0,1,0,0.3,0,0.3
+mine,none,0,0,0,1,0,0.3,0,0.3
+pistol,pistol,120,0.5,0,1,90,0.3,0,0.3
+shotgun,shotgun,180,0.3333333333333333,0.06666666666666667,3,60,0.3,0.222222,0.3

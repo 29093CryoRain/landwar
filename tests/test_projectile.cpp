@@ -69,10 +69,15 @@ entt::entity placeFrozen(Simulation& sim, double x, double y, int fid, ArmyType 
 // ---- 手枪 ----
 
 TEST(Projectile, PistolFiresForwardPeriodically) {
+    const Config cfg = baseCfg();
+    // 周期/速度不写死：从武器 profile 取（data/ 调参不该让测试失败，见提交"测试：不再钉死 data 数值"）。
+    const int period = cfg.unitWeapon(static_cast<int>(ArmyType::pistol)).periodTicks;
+    const double bulletSpeed = cfg.unitWeapon(static_cast<int>(ArmyType::pistol)).bulletSpeed;
+    ASSERT_GT(period, 0);
     Simulation sim = makeCleanSim();
     placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);  // 朝向 0（正东）
-    // 前 239 tick 无子弹；第 240 tick 触发。
-    for (int t = 0; t < 239; ++t) {
+    // 前 period-1 tick 无子弹；第 period tick 触发（counter 自增到 period 才发射）。
+    for (int t = 0; t < period - 1; ++t) {
         sim.tick();
         EXPECT_EQ(countBullets(sim), 0) << "tick " << t;
     }
@@ -80,30 +85,38 @@ TEST(Projectile, PistolFiresForwardPeriodically) {
     ASSERT_EQ(countBullets(sim), 1);
     for (auto e : sim.registry().view<comp::Projectile>()) {
         EXPECT_DOUBLE_EQ(sim.registry().get<comp::Velocity>(e).angle, 0.0);  // 正前方
-        EXPECT_DOUBLE_EQ(sim.registry().get<comp::Speed>(e).value, 0.25);    // 0.5 倍速后的子弹速度
+        EXPECT_DOUBLE_EQ(sim.registry().get<comp::Speed>(e).value, bulletSpeed);
     }
 }
 
 TEST(Projectile, PistolResetsCounterAndFiresEveryPeriod) {
+    const Config cfg = baseCfg();
+    const auto& w = cfg.unitWeapon(static_cast<int>(ArmyType::pistol));
+    ASSERT_GT(w.periodTicks, 0);
+    // 前提：首弹寿命 < 周期（否则第 2 发时首弹仍在飞，断言不成立）。
+    ASSERT_LT(w.bulletLifespanTicks, w.periodTicks);
     Simulation sim = makeCleanSim();
     placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);
-    for (int t = 0; t < 241; ++t) sim.tick();  // 第 240 tick 首射
+    for (int t = 0; t < w.periodTicks; ++t) sim.tick();  // 第 periodTicks tick 首射
     EXPECT_EQ(countBullets(sim), 1);
-    for (int t = 0; t < 240; ++t) sim.tick();  // 到 tick 481：首弹已超时（寿命 180），第 2 弹刚射
+    for (int t = 0; t < w.periodTicks; ++t) sim.tick();  // 到第 2 个周期：首弹已超时，第 2 弹刚射
     EXPECT_EQ(countBullets(sim), 1) << "第 2 发已发射，首弹已消亡 → 恰 1 颗在飞";
 }
 
 // ---- 霰弹 ----
 
 TEST(Projectile, ShotgunFiresThreeRandomSpeed) {
+    const Config cfg = baseCfg();
+    const auto& w = cfg.unitWeapon(static_cast<int>(ArmyType::shotgun));
+    ASSERT_GT(w.periodTicks, 0);
     Simulation sim = makeCleanSim();
     placeFrozen(sim, 20.5, 20.5, 2, ArmyType::shotgun, 0.0);
-    for (int t = 0; t < 360; ++t) sim.tick();  // 第 360 tick 齐射
-    ASSERT_EQ(countBullets(sim), 3);
+    for (int t = 0; t < w.periodTicks; ++t) sim.tick();  // 第 periodTicks tick 齐射
+    ASSERT_EQ(countBullets(sim), w.bulletCount);
     for (auto e : sim.registry().view<comp::Projectile>()) {
         const double spd = sim.registry().get<comp::Speed>(e).value;
-        EXPECT_GE(spd, 1.0 / 6.0 - 1.0 / 30.0 - 1e-9);
-        EXPECT_LE(spd, 1.0 / 6.0 + 1.0 / 30.0 + 1e-9);
+        EXPECT_GE(spd, w.bulletSpeed - w.bulletSpeedJitter - 1e-9);
+        EXPECT_LE(spd, w.bulletSpeed + w.bulletSpeedJitter + 1e-9);
     }
 }
 
@@ -115,8 +128,8 @@ TEST(Projectile, ShotgunFiresForwardConeNoClump) {
     for (int t = 0; t < 360; ++t) sim.tick();  // 第 360 tick 齐射
     ASSERT_EQ(countBullets(sim), 3);
     // 半角 = π·(2/9)/2 = π/9（20°）；抖动 = 0.3·半角（≤半角 → 最外两颗必分居两侧）。
-    const double half = kPi * cfg.units[7].bulletSpreadPIFrac / 2.0;
-    const double bound = half + cfg.units[7].bulletSpreadJitterFrac * half + 1e-9;
+    const double half = kPi * cfg.unitWeapon(7).bulletSpreadPIFrac / 2.0;
+    const double bound = half + cfg.unitWeapon(7).bulletSpreadJitterFrac * half + 1e-9;
     bool hasNeg = false, hasPos = false;
     for (auto e : sim.registry().view<comp::Projectile>()) {
         double d = std::fmod(sim.registry().get<comp::Velocity>(e).angle, 2.0 * kPi);
@@ -133,10 +146,14 @@ TEST(Projectile, ShotgunFiresForwardConeNoClump) {
 
 TEST(Projectile, BulletTimesOut) {
     // 直接放一颗静止子弹（速度 0，不移动不出界）→ 纯测寿命计时。
+    // 寿命取自武器 profile（不钉死 data）：每 tick 先扣 1，扣到 <=0 即销毁。
+    const int lifespan =
+        baseCfg().unitWeapon(static_cast<int>(ArmyType::pistol)).bulletLifespanTicks;
+    ASSERT_GT(lifespan, 1);
     Simulation sim = makeCleanSim();
     SpawnSystem::spawnProjectile(sim, 50.5, 50.5, 1, ArmyType::pistol, 0.0, 0.0);
     EXPECT_EQ(countBullets(sim), 1);
-    for (int t = 0; t < 179; ++t) sim.tick();  // 180 寿命 → 第 179 tick 后剩 1
+    for (int t = 0; t < lifespan - 1; ++t) sim.tick();
     EXPECT_GE(countBullets(sim), 1);
     sim.tick();  // 归零 → 消失
     EXPECT_EQ(countBullets(sim), 0);
@@ -147,7 +164,8 @@ TEST(Projectile, BulletKillsEnemyBothDie) {
     auto pistol = placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);
     auto enemy = SpawnSystem::spawnArmy(sim, 23.5, 20.5, 2, ArmyType::normal);
     sim.registry().get<comp::Speed>(enemy).value = 0.0;  // 敌兵冻结
-    for (int t = 0; t < 240; ++t) sim.tick();            // 发射
+    const int period = baseCfg().unitWeapon(static_cast<int>(ArmyType::pistol)).periodTicks;
+    for (int t = 0; t < period; ++t) sim.tick();  // 第 period tick 发射
     EXPECT_EQ(countBullets(sim), 1);
     bool enemyDead = false;
     for (int t = 0; t < 20 && !enemyDead; ++t) {
@@ -213,7 +231,9 @@ TEST(Projectile, BehaviorPopulatedFromConfig) {
     EXPECT_EQ(sim.registry().get<comp::Behavior>(normal).deathEffect, DeathEffect::none);
     EXPECT_EQ(sim.registry().get<comp::Behavior>(pistol).deathEffect, DeathEffect::none);
     EXPECT_EQ(sim.registry().get<comp::Behavior>(pistol).periodic, PeriodicAction::firePistol);
-    EXPECT_EQ(sim.registry().get<comp::Behavior>(pistol).periodTicks, 240);
+    // 数值取自武器 profile，不钉死 data（同"测试：不再钉死 data 数值"）。
+    EXPECT_EQ(sim.registry().get<comp::Behavior>(pistol).periodTicks,
+              baseCfg().unitWeapon(static_cast<int>(ArmyType::pistol)).periodTicks);
 }
 
 // ---- 快照往返：子弹实体 + 周期计数 ----
@@ -237,6 +257,28 @@ TEST(Projectile, SnapshotRoundTripsProjectileAndCounter) {
         loaded.tick();
         EXPECT_EQ(countBullets(loaded), countBullets(sim)) << "tick " << (125 + i);
         EXPECT_EQ(loaded.rng().state(), sim.rng().state());
+    }
+}
+
+// 武器 profile 重构（建筑系统规格 §5.4 第一步）的**输入等价**红线：
+// "兵种读到的周期/弹道数值 == 该兵种 weapon 指向的 profile 数值"。这条不依赖 RNG ——
+// 过去若 refactor 把某个兵种接到错的 profile（例如手枪接到霰弹），确定性基线仍会自洽通过，
+// 只有这条能抓住。数值本身不钉死（data/ 可调参）。
+TEST(Projectile, UnitBallisticsComeFromReferencedWeaponProfile) {
+    const Config cfg = baseCfg();
+    ASSERT_FALSE(cfg.weapons.empty());
+    for (int t = 0; t < kArmyTypeCount; ++t) {
+        const auto& u = cfg.units[static_cast<size_t>(t)];
+        const auto& w = cfg.unitWeapon(t);
+        ASSERT_FALSE(u.weapon.empty()) << "兵种 " << t << " 必须引用武器 profile";
+        EXPECT_EQ(w.id, u.weapon) << "兵种 " << t << " 解析到了别的 profile";
+        // 兵种不再自带弹道字段：Behavior 的三个静态值必须等于 profile 的三个值。
+        Simulation sim = makeCleanSim();
+        auto e = SpawnSystem::spawnArmy(sim, 20.5, 20.5, 1, static_cast<ArmyType>(t));
+        const auto& bh = sim.registry().get<comp::Behavior>(e);
+        EXPECT_EQ(bh.periodic, w.periodic);
+        EXPECT_EQ(bh.periodTicks, w.periodTicks);
+        EXPECT_EQ(bh.deathEffect, u.deathEffect);
     }
 }
 

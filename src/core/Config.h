@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -13,6 +14,8 @@
 #include "core/Paths.h"
 
 namespace lw {
+
+struct TextVars;  // core/TextRender.h：techEffects 的文本上下文（实现与调用方才需完整定义）
 
 // 配置层的通用增益定义。科技 levels 与势力 buffs 共用同一格式；source 在运行时补充。
 struct BuffDef {
@@ -37,6 +40,26 @@ inline std::array<int, 3> weightedMix3(const std::array<int, 3>& a, const std::a
 }
 
 struct Config {
+    // 统一文本表条目（data/texts.csv，2026-10）：key 为唯一引用键；category/tag 是门类与
+    // 门类内角色，必须与 key 的三段点分自洽（category.<名字>.<tag>），由 validate 强校验。
+    // 校验是双向的（文本系统扩展 §4）：category/tag 必须在注册表内，名字必须来自该 category 的
+    // 唯一名字来源（tech id / BuffType / ArmyType），孤儿文案直接失败。
+    struct TextEntry {
+        std::string key;
+        std::string category;
+        std::string tag;
+        // 可选第 4 段（key 的第 4 段与 CSV 的 scope 列互为照抄）：科技 = 级别号（"1".."N"），
+        // 空 = 对全等级通用。查找顺序：级专用 → 通用（见 techDesc/techDetail/techEffects）。
+        std::string scope;
+        // 数值格式原语（仅 buff 行有意义，可空）：`{value}` 在模板里没有行内 spec 时用它，
+        // 仍为空则按 BuffKind 兜底。原语集合见 core/TextFormat.h 与 .docs/文本系统扩展.md §3。
+        std::string format;
+        std::string text;
+    };
+    // 游戏内描述性文案的唯一来源（科技 desc/detail、buff 数值句式、兵种显示名）。
+    // 空表 = 未提供文本表（仅限程序化构造/内联 JSON）；不参与模拟，仅展示。
+    std::vector<TextEntry> texts;
+
     struct Map {
         std::string file;  // optional explicit native map path; empty means random generation
         int width = 105;
@@ -152,6 +175,45 @@ struct Config {
         double alarmThreshold = 5.0;
     } allyGate;
 
+    // 武器 profile（buildings 规格 §5.4 第一步）：周期动作 + 射弹属性的**唯一来源**。
+    // 兵种只引用 profile（Unit::weapon，键 = profile 的 id）；建筑（炮塔）引用同一张表，
+    // 因此"炮塔子弹 = 手枪子弹"不需要把建筑耦合到兵种表。id 全局唯一，进快照/配置校验。
+    struct Weapon {
+        std::string id;                  // 唯一 id（units.csv/jsonc 的 weapon 列引用它）
+        PeriodicAction periodic = PeriodicAction::none;  // 周期动作（none = 不发射）
+        int periodTicks = 0;             // 动作间隔（tick；periodic 非 none 时有效）
+        double bulletSpeed = 0.0;        // 子弹基础速度（U/tick；手枪=恒定值，霰弹=随机中心）
+        double bulletSpeedJitter = 0.0;  // 子弹速度随机半区间（U/tick；霰弹 ±；手枪 0）
+        int    bulletCount = 1;          // 每次齐射子弹数
+        int    bulletLifespanTicks = 0;  // 子弹寿命（tick）
+        double bulletSize = 0.3;         // 子弹碰撞半径（世界单位 U）
+        // P9（2026-08-07）散射：向正前方扇形齐射。全角 = bulletSpreadPIFrac·π
+        //（霰弹 40° = 2π/9；手枪单发 → 0）。单颗在均布占位上加 ±(frac·半角) 抖动。
+        double bulletSpreadPIFrac = 0.0;      // 散射总角（π 的分数；0 = 无散射）
+        double bulletSpreadJitterFrac = 0.3;  // 角度抖动（半角的分数，均布上的轻度扰动）
+    };
+    // 武器表（下标 0..7 与 ArmyType 同名同序：normal/vanguard/.../shotgun —— 兵种名字与
+    // 武器名字一一对应的约定由 initDefaultWeapons 与数据文件共同保证）。
+    std::vector<Weapon> weapons;
+    // id → weapons 下标（找不到返回 -1）。纯函数。
+    int weaponIndex(const std::string& id) const {
+        for (size_t i = 0; i < weapons.size(); ++i)
+            if (weapons[i].id == id) return static_cast<int>(i);
+        return -1;
+    }
+    // 武器 profile 查询（id 为空/未知 → 返回空 profile；调用方按"无周期动作"处理）。
+    const Weapon& weapon(const std::string& id) const {
+        static const Weapon kEmpty{};
+        const int i = weaponIndex(id);
+        return i >= 0 ? weapons[static_cast<size_t>(i)] : kEmpty;
+    }
+    // 兵种引用的武器 profile（Unit::weapon 为空 → 空 profile）。
+    const Weapon& unitWeapon(int unitType) const {
+        static const Weapon kEmpty{};
+        if (unitType < 0 || unitType >= kArmyTypeCount) return kEmpty;
+        return weapon(units[static_cast<size_t>(unitType)].weapon);
+    }
+
     // 兵种基础定义（下标 = ArmyType）。
     struct Unit {
         double cost = 1.0;        // 产兵经济成本
@@ -166,35 +228,24 @@ struct Config {
         // 在山地不减速（普通兵进山减速 ×mountainSpeedMult）。
         double mountainEnterMult = 1.0;  // 山地进入概率乘数（开拓 1.6）
         bool   mountainNoSlow = false;   // 山地中不减速（开拓 true）
-        // P9 行为抽象：死亡特效与周期动作（spawnArmy 填入 comp::Behavior）。
+        // P9 行为抽象：死亡特效（spawnArmy 填入 comp::Behavior）。
         // deathEffect 与迁移前硬编码映射一致：laser→laser、bomb→bomb、mine→mine、其余→none。
         DeathEffect deathEffect = DeathEffect::none;  // 死亡时生成的特效
-        PeriodicAction periodic = PeriodicAction::none;  // 周期动作（none=无）
-        int periodTicks = 0;                            // 动作间隔（tick；periodic 非 none 时有效）
-        // P9 射弹参数（periodic 非 none 的发射兵用）：
-        double bulletSpeed = 0.0;        // 子弹基础速度（U/tick；手枪=恒定值，霰弹=随机中心）
-        double bulletSpeedJitter = 0.0;  // 子弹速度随机半区间（U/tick；霰弹 ±；手枪 0）
-        int    bulletCount = 1;          // 每次齐射子弹数
-        int    bulletLifespanTicks = 0;  // 子弹寿命（tick）
-        double bulletSize = 0.3;         // 子弹碰撞半径（世界单位 U）
-        // P9（2026-08-07）散射：向正前方扇形齐射。全角 = bulletSpreadPIFrac·π
-        //（霰弹 40° = 2π/9；手枪单发 → 0）。单颗在均布占位上加 ±(frac·半角) 抖动。
-        double bulletSpreadPIFrac = 0.0;      // 散射总角（π 的分数；0 = 无散射）
-        double bulletSpreadJitterFrac = 0.3;  // 角度抖动（半角的分数，均布上的轻度扰动）
+        // 周期动作与射弹属性**不在此**：见 Weapon（unitWeapon(兵种) 取用）。
+        std::string weapon;  // 武器 profile id（空 = 无武器）
         // 河流系统 §6.4：过河概率乘数（与 mountainEnterMult 同型；河骰通过率 =
-        // clamp(cfg.river.crossChance × 本值, 0, 1)）。字段置于末尾：8 行聚合初始化逐行补位即可，
-        // 不改变既有字段的位置（漏补会静默错位，见开发文档 §6.4）。
+        // clamp(cfg.river.crossChance × 本值, 0, 1)）。
         double riverCrossMult = 1.0;
     };
     std::array<Unit, 8> units = {{
-        /* normal   */ {1.0, 1.0, 1.0, 1.0, 12.0, 1.0, false, DeathEffect::none,   PeriodicAction::none, 0, 0.0, 0.0, 1, 0,  0.3, 0.0,     0.3, 1.0},
-        /* vanguard */ {3.97, 2.0, 1.0, 0.4, 13.0, 1.0, false, DeathEffect::none,   PeriodicAction::none, 0, 0.0, 0.0, 1, 0,  0.3, 0.0,     0.3, 1.0},
-        /* pioneer  */ {4.03, 1.0, 1.0, 1.0, 15.0, 1.6, true,  DeathEffect::none,   PeriodicAction::none, 0, 0.0, 0.0, 1, 0,  0.3, 0.0,     0.3, 1.0},
-        /* laser    */ {17.0, 0.6, 1.8, 1.0, 20.0, 1.0, false, DeathEffect::laser,  PeriodicAction::none, 0, 0.0, 0.0, 1, 0,  0.3, 0.0,     0.3, 1.0},
-        /* bomb     */ {23.0, 0.6, 1.8, 1.0, 21.0, 1.0, false, DeathEffect::bomb,   PeriodicAction::none, 0, 0.0, 0.0, 1, 0,  0.3, 0.0,     0.3, 1.0},
-        /* mine     */ {13.0, 0.6, 1.4, 1.0, 17.0, 1.0, false, DeathEffect::mine,   PeriodicAction::none, 0, 0.0, 0.0, 1, 0,  0.3, 0.0,     0.3, 1.0},
-        /* pistol   */ {80.0, 0.5, 1.3, 1.0, 14.0, 1.0, false, DeathEffect::none,   PeriodicAction::firePistol,  120, 0.5,     0.0,     1, 90, 0.3, 0.0,     0.3, 1.0},
-        /* shotgun  */ {120.0, 0.5, 1.3, 1.0, 16.0, 1.0, false, DeathEffect::none,  PeriodicAction::fireShotgun, 180, 1.0/3.0, 0.2/3.0, 3, 60, 0.3, 2.0/9.0, 0.3, 1.0},
+        /* normal   */ {1.0,  1.0, 1.0, 1.0, 12.0, 1.0, false, DeathEffect::none,  "normal",  1.0},
+        /* vanguard */ {3.97, 2.0, 1.0, 0.4, 13.0, 1.0, false, DeathEffect::none,  "vanguard", 1.0},
+        /* pioneer  */ {4.03, 1.0, 1.0, 1.0, 15.0, 1.6, true,  DeathEffect::none,  "pioneer", 1.0},
+        /* laser    */ {17.0, 0.6, 1.8, 1.0, 20.0, 1.0, false, DeathEffect::laser, "laser",   1.0},
+        /* bomb     */ {23.0, 0.6, 1.8, 1.0, 21.0, 1.0, false, DeathEffect::bomb,  "bomb",    1.0},
+        /* mine     */ {13.0, 0.6, 1.4, 1.0, 17.0, 1.0, false, DeathEffect::mine,  "mine",    1.0},
+        /* pistol   */ {80.0, 0.5, 1.3, 1.0, 14.0, 1.0, false, DeathEffect::none,  "pistol",  1.0},
+        /* shotgun  */ {120.0,0.5, 1.3, 1.0, 16.0, 1.0, false, DeathEffect::none,  "shotgun", 1.0},
     }};
 
     struct Faction {
@@ -521,8 +572,7 @@ struct Config {
         using Level = BuffDef;  // 一条效果（Add 为直接增量；升级 = 用新一级整组替换旧组）
         struct TechDef {
             std::string id;     // 唯一 id（事件 data / 排序键）
-            std::string name;   // 显示名（如"节流·普通兵"）
-            std::string desc;   // 效果名（科研弹窗：如"造价"）
+            std::string name;   // 显示名（如"节流·普通兵"）；描述性文案在 texts 按 id 取
             // levels[i] = 第 i+1 级的**一组**累计效果（可多条，如"密集防御"= 造价 + 禁征服）；
             // maxLevel = size。取当前级时整组生效（不逐条叠加低等级）。
             std::vector<std::vector<Level>> levels;
@@ -542,19 +592,52 @@ struct Config {
         }
     } tech;
 
+    // 文本表查询：key → 文案（找不到返回 nullptr）。线性扫描（表 ~百条，非热路径）。
+    const std::string* text(const std::string& key) const;
+    // 文本条目查询（含 format 列）：找不到返回 nullptr。buff 渲染用（需要行级默认格式）。
+    const TextEntry* textEntry(const std::string& key) const;
+    // 兵种显示名（texts: unit.<type>.displayName）；缺键回退单位配置键（normal/vanguard/...）。
+    // 统计面板与 buff 文案模板的 {unit} 共用此唯一入口。
+    std::string unitDisplayName(int unitType) const;
+    // 全兵种显示名（texts: unit.all.displayName，如"所有兵种"）；缺键返回空串。
+    // 用于 param=-1 时 {unit} 的默认文本（空串 = 句子里不出现兵种名，保持旧显示）。
+    std::string unitAllDisplayName() const;
+    // 科技短描述/机制长描述（texts: tech.<id>.desc / tech.<id>.detail）；缺键返回空串。
+    // level>0 时优先取级专用 `tech.<id>.<tag>.<level>`，没有则回退通用 `tech.<id>.<tag>`。
+    // 科技不缓存文案：文案只存 texts 一份，展示端按 id（+当前/待选等级）取。
+    std::string techDesc(const std::string& techId, int level = 0) const;
+    std::string techDetail(const std::string& techId, int level = 0) const;
+    // 上述两者的共用实现：级专用 → 通用 → 空串。
+    std::string techText(const std::string& techId, const char* tag, int level) const;
+    // 该级"手写的效果块"（texts: tech.<id>.effects[.<level>]）渲染结果；返回 nullopt = 不存在，
+    // 让调用方按 levels 的 buff 自动生成效果行（文本系统扩展 §2：整块替换，不按下标覆盖）。
+    std::optional<std::string> techEffects(const std::string& techId, int level,
+                                           const TextVars& vars) const;
+
     // 从 JSON/JSONC 文本解析（覆盖默认值，缺键保持默认）。
     static Config loadFromJson(const std::string& jsonText);
-    // 从文件解析；核心文件同目录的 render.jsonc/techs.jsonc/factions.jsonc/units.jsonc
-    // 按对应顶层段覆盖核心配置。其中 techs/factions/units 为 CSV+JSONC 混合（.csv 提供
-    // 必填单值列，.jsonc 提供独有/可选字段并按连接键叠加）。A 缺失/损坏时回退
-    // data/default/ 中的 B（含对应 CSV），再以代码默认值兜底。
+    // 从文件解析；核心文件同目录的 render.jsonc/techs.jsonc/factions.jsonc/units.jsonc/texts.jsonc
+    // 按对应顶层段覆盖核心配置。其中 techs/factions/units/texts 为 CSV+JSONC 混合（.csv 提供
+    // 必填单值列，.jsonc 提供独有/可选字段并按连接键叠加）。
+    // A（path）缺失/损坏时回退 fallbackPath（默认 data/default/config.jsonc——发行包里由打包脚本
+    // 从 data/ 生成的只读副本；**仓库开发树不保留该目录**，因此开发时缺失就直接用代码内置默认值），
+    // 分片也从 fallbackPath 同目录取（CSV 与 .jsonc 成对，不跨目录混用）。
     static Config loadFromFile(const std::string& path);
+    // 显式指定回退配置（测试用；也可给工具复用）。fallbackPath == path 时不做二次尝试。
+    static Config loadFromFile(const std::string& path, const std::string& fallbackPath);
     // 严格校验指定配置及其同目录分片，不触发 loadFromFile 的回退；供发布检查/CLI 使用。
-    // units/factions/techs 分片存在时，其 CSV 侧车缺失即视为错误。
+    // units/factions/techs/texts 分片存在时，其 CSV 侧车缺失即视为错误。
     static bool validateFile(const std::string& path, std::string* err = nullptr);
     // 从外置 data/city_icon_fits.jsonc 加载 render.city.iconFitScale/iconFitOffsetY（2026-08-26）。
     // 该两块不再读 config.json；缺省空（任何密铺缺 fit 时按 1 倍缩放兜底，P1.2/P1.3）。
     static void loadCityIconFits(Config& c);
+
+    // 默认构造：填充内置武器 profile 表（weapons），使裸 Config{} 即可用于无配置文件路径
+    // （与 Config::City::City() 填充城市形状表同理）。
+    Config();
+    // 仅填充内置武器 profile 表（id 与 ArmyType 同名同序），不构造完整 Config、不触碰磁盘。
+    // 定义在 Config.h 之后，供上面的默认构造函数使用（前向声明，避免头文件循环）。
+    static void initWeapons(std::vector<Weapon>& v);
 
     // 序列化完整配置为 JSON（存档/回放用，Phase 6）。
     // 与 loadFromJson 键一一对称，保证 loadFromJson(toJson(cfg)) == cfg（往返无损）。

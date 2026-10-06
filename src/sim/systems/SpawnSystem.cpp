@@ -59,10 +59,11 @@ entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int fac
     reg.emplace<comp::LandHistory>(e, static_cast<int>(sim.tickCount()));
     reg.emplace<comp::MoveCarry>(e);  // 过河停顿结转（二期反馈）：新兵无结转
     reg.emplace<comp::AllyGate>(e);   // 盟友边界闸门（开发文档 §12）：新兵统计量为 0
-    // P9 行为抽象：从兵种定义填入 Behavior（死亡特效 + 周期动作，与迁移前映射一致）。
+    // P9 行为抽象：从兵种定义 + 武器 profile 填入 Behavior（死亡特效 + 周期动作）。
     const auto& udef = cfg.units[static_cast<size_t>(static_cast<int>(type))];
-    reg.emplace<comp::Behavior>(e, comp::Behavior{udef.deathEffect, udef.periodic,
-                                                  udef.periodTicks, 0});
+    const auto& weapon = cfg.unitWeapon(static_cast<int>(type));
+    reg.emplace<comp::Behavior>(e, comp::Behavior{udef.deathEffect, weapon.periodic,
+                                                  weapon.periodTicks, 0});
     // P11：产兵统计（含势力8 免费兵——spawnArmy 是唯一产兵路径）。
     sim.stats().recordProduced(factionId, static_cast<int>(type));
     return e;
@@ -74,7 +75,7 @@ entt::entity SpawnSystem::spawnProjectile(Simulation& sim, double x, double y, i
     const auto& cfg = sim.config();
     entt::entity e = sim.createEntity();  // 单调 id
 
-    const auto& udef = cfg.units[static_cast<size_t>(static_cast<int>(sourceType))];
+    const auto& weapon = cfg.unitWeapon(static_cast<int>(sourceType));
     // 子弹出生在山格（发射兵在山内开火）→ inMountain=true（山地留存惩罚；陆→山仍会消失）。
     // 全密铺统一：按格下标判定山。
     const Map& map = sim.map();
@@ -87,8 +88,8 @@ entt::entity SpawnSystem::spawnProjectile(Simulation& sim, double x, double y, i
     reg.emplace<comp::Speed>(e, speed);
     reg.emplace<comp::FactionId>(e, factionId);
     reg.emplace<comp::UnitType>(e, sourceType);
-    reg.emplace<comp::Collider>(e, udef.bulletSize);
-    reg.emplace<comp::Projectile>(e, comp::Projectile{udef.bulletLifespanTicks, inMountain});
+    reg.emplace<comp::Collider>(e, weapon.bulletSize);
+    reg.emplace<comp::Projectile>(e, comp::Projectile{weapon.bulletLifespanTicks, inMountain});
     return e;
 }
 

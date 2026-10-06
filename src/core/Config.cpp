@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -17,6 +18,8 @@
 #include <nlohmann/json.hpp>
 
 #include "core/Paths.h"
+#include "core/TextFormat.h"
+#include "core/TextRender.h"
 #include "world/tiling/Tiling.h"
 
 namespace lw {
@@ -494,7 +497,7 @@ Json mergeCsvRecords(const Json& base, const Json& overlay, const char* key,
     return result;
 }
 
-// 对 units/factions/tech 三个分片应用 CSV 侧车；其它段直接通过。
+// 对 units/factions/tech/texts 四个分片应用 CSV 侧车；其它段直接通过。
 // requireCsv = true（严格校验）时，CSV 缺失记为错误；loadFromFile 下仅告警并退化为 jsonc 独占。
 bool applyCsvSidecarForSection(const std::string& section, Json& fragment,
                                const std::filesystem::path& dir, bool requireCsv,
@@ -512,7 +515,23 @@ bool applyCsvSidecarForSection(const std::string& section, Json& fragment,
                    {"speedMult", "speedMult", CsvCell::Number},
                    {"sizeMult", "sizeMult", CsvCell::Number},
                    {"bounceMult", "bounceMult", CsvCell::Number},
-                   {"visualRadius", "visualRadius", CsvCell::Number}};
+                   {"visualRadius", "visualRadius", CsvCell::Number},
+                   {"weapon", "weapon", CsvCell::String}};
+    } else if (section == "weapons") {
+        // 武器 profile（buildings 规格 §5.4）：CSV 提供 id 与全部单值列，jsonc 为空覆盖层。
+        csvFile = "weapons.csv";
+        joinKey = "id";
+        arrayKey = "";
+        columns = {{"id", "id", CsvCell::String},
+                   {"periodic", "periodic", CsvCell::String},
+                   {"periodTicks", "periodTicks", CsvCell::Integer},
+                   {"bulletSpeed", "bulletSpeed", CsvCell::Number},
+                   {"bulletSpeedJitter", "bulletSpeedJitter", CsvCell::Number},
+                   {"bulletCount", "bulletCount", CsvCell::Integer},
+                   {"bulletLifespanTicks", "bulletLifespanTicks", CsvCell::Integer},
+                   {"bulletSize", "bulletSize", CsvCell::Number},
+                   {"bulletSpreadPIFrac", "bulletSpreadPIFrac", CsvCell::Number},
+                   {"bulletSpreadJitterFrac", "bulletSpreadJitterFrac", CsvCell::Number}};
     } else if (section == "factions") {
         csvFile = "factions.csv";
         joinKey = "id";
@@ -528,8 +547,17 @@ bool applyCsvSidecarForSection(const std::string& section, Json& fragment,
         joinKey = "id";
         arrayKey = "techs";
         columns = {{"id", "id", CsvCell::String},
-                   {"name", "name", CsvCell::String},
-                   {"desc", "desc", CsvCell::String}};
+                   {"name", "name", CsvCell::String}};
+    } else if (section == "texts") {
+        csvFile = "texts.csv";
+        joinKey = "key";
+        arrayKey = "";
+        columns = {{"key", "key", CsvCell::String},
+                   {"category", "category", CsvCell::String},
+                   {"tag", "tag", CsvCell::String},
+                   {"scope", "scope", CsvCell::String},
+                   {"format", "format", CsvCell::String},
+                   {"text", "text", CsvCell::String}};
     } else {
         return true;
     }
@@ -638,54 +666,50 @@ PeriodicAction periodicFromName(const std::string& s) {
     return PeriodicAction::none;
 }
 
-// BuffType 枚举字符串映射（config JSON ↔ 枚举）。未知值由 buffTypeFromName 返回 false，
-// 调用方（parseBuffDefs）记警告并跳过该条 buff（不再静默回退 UnitSpeedAdd，2026-09 修复 M2）。
-std::string buffTypeName(BuffType t) {
-    switch (t) {
-        case BuffType::UnitCostMult: return "UnitCostMult";
-        case BuffType::UnitSpeedAdd: return "UnitSpeedAdd";
-        case BuffType::SeaChanceMult: return "SeaChanceMult";
-        case BuffType::BounceChanceMult: return "BounceChanceMult";
-        case BuffType::EconomyGainAdd: return "EconomyGainAdd";
-        case BuffType::ExplosionRadiusAdd: return "ExplosionRadiusAdd";
-        case BuffType::BombExplosionRadiusAdd: return "BombExplosionRadiusAdd";
-        case BuffType::MineExplosionRadiusAdd: return "MineExplosionRadiusAdd";
-        case BuffType::LaserDurationAdd: return "LaserDurationAdd";
-        case BuffType::LaserLengthAdd: return "LaserLengthAdd";
-        case BuffType::LaserWidthAdd: return "LaserWidthAdd";
-        case BuffType::LaserExtraBeams: return "LaserExtraBeams";
-        case BuffType::MineTimeoutAdd: return "MineTimeoutAdd";
-        case BuffType::FreeArmyChanceMult: return "FreeArmyChanceMult";
-        case BuffType::FreeArmyChance: return "FreeArmyChance";
-        case BuffType::UnitActionRateAdd: return "UnitActionRateAdd";
-        case BuffType::ProjectileCountExtra: return "ProjectileCountExtra";
-        case BuffType::TechGainAdd: return "TechGainAdd";
-        case BuffType::UnitNoEnemyConquer: return "UnitNoEnemyConquer";
-    }
-    return "UnitSpeedAdd";
+// BuffType 枚举字符串映射是唯一入口 buffTypeName/buffTypeFromName（core/GameDefs.h，
+// 2026-10 从本文件匿名命名空间上移，供统一文本表 key 与 Buff 文案渲染共用）。
+
+// ---- 统一文本表类别注册表（.docs/文本系统扩展.md §4，2026-10）----
+// category 决定 tag 允许集与 name 的唯一名字来源；加一个类别 = 这里加一条 + 补数据，
+// 加载器/key 语法/CSV 侧车都不用动。
+struct TextCategorySpec {
+    const char* category;
+    std::vector<std::string> tags;
+};
+
+const std::vector<TextCategorySpec>& textCategoryRegistry() {
+    static const std::vector<TextCategorySpec> registry = {
+        {"tech", {"desc", "detail", "effects"}},  // name = techs.jsonc 的 id
+        {"buff", {"template"}},                   // name = BuffType 枚举名（kBuffTypeTable）
+        {"unit", {"displayName"}},                // name = ArmyType 名 + 保留名 all
+        // 预留（文本系统扩展 §6）：行为/规则/界面的运行期词汇表尚未落地，先只校验 category 与
+        // tag，名字域待对应系统（行为列表 / 规则系统 / ui 抽取）实现后收紧。
+        {"behavior", {"template"}},
+        {"rule", {"template"}},
+        {"ui", {"text"}},
+    };
+    return registry;
 }
-// 已知 type 名 → out，返回 true；未知返回 false（由调用方警告并跳过，避免静默误配）。
-bool buffTypeFromName(const std::string& s, BuffType& out) {
-    if (s == "UnitCostMult") { out = BuffType::UnitCostMult; return true; }
-    if (s == "UnitSpeedAdd") { out = BuffType::UnitSpeedAdd; return true; }
-    if (s == "SeaChanceMult") { out = BuffType::SeaChanceMult; return true; }
-    if (s == "BounceChanceMult") { out = BuffType::BounceChanceMult; return true; }
-    if (s == "EconomyGainAdd") { out = BuffType::EconomyGainAdd; return true; }
-    if (s == "ExplosionRadiusAdd") { out = BuffType::ExplosionRadiusAdd; return true; }
-    if (s == "BombExplosionRadiusAdd") { out = BuffType::BombExplosionRadiusAdd; return true; }
-    if (s == "MineExplosionRadiusAdd") { out = BuffType::MineExplosionRadiusAdd; return true; }
-    if (s == "LaserDurationAdd") { out = BuffType::LaserDurationAdd; return true; }
-    if (s == "LaserLengthAdd") { out = BuffType::LaserLengthAdd; return true; }
-    if (s == "LaserWidthAdd") { out = BuffType::LaserWidthAdd; return true; }
-    if (s == "LaserExtraBeams") { out = BuffType::LaserExtraBeams; return true; }
-    if (s == "MineTimeoutAdd") { out = BuffType::MineTimeoutAdd; return true; }
-    if (s == "FreeArmyChanceMult") { out = BuffType::FreeArmyChanceMult; return true; }
-    if (s == "FreeArmyChance") { out = BuffType::FreeArmyChance; return true; }
-    if (s == "UnitActionRateAdd") { out = BuffType::UnitActionRateAdd; return true; }
-    if (s == "ProjectileCountExtra") { out = BuffType::ProjectileCountExtra; return true; }
-    if (s == "TechGainAdd") { out = BuffType::TechGainAdd; return true; }
-    if (s == "UnitNoEnemyConquer") { out = BuffType::UnitNoEnemyConquer; return true; }
-    return false;
+
+const TextCategorySpec* textCategorySpec(const std::string& category) {
+    for (const auto& spec : textCategoryRegistry())
+        if (category == spec.category) return &spec;
+    return nullptr;
+}
+
+// 该 category 下 name 是否来自其唯一名字来源（tech id / BuffType / ArmyType + 保留名 all）；
+// 预留类别（behavior/rule/ui）名字域待定，一律放行。孤儿文案（无对应实体）在这里被拦下。
+bool textNameKnown(const std::string& category, const std::string& name,
+                   const std::vector<std::string>& techIds) {
+    if (category == "tech") return std::find(techIds.begin(), techIds.end(), name) != techIds.end();
+    if (category == "buff") {
+        BuffType type;
+        return buffTypeFromName(name, type);
+    }
+    if (category == "unit")
+        // 保留名 all = param=-1（全兵种）时 {unit} 的默认显示名，见 .docs/文本系统扩展.md §4。
+        return name == "all" || unitIndex(name) >= 0;
+    return true;
 }
 
 void parseBuffDefs(const Json& owner, const char* key, std::vector<BuffDef>& out) {
@@ -1014,8 +1038,49 @@ void initDefaultCity(Config::City& c) {
 }
 
 // 内置默认势力表（0..8，下标即 id），与翻新计划 §2.7/§2.8 一致。
-void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {
+// 内置武器 profile 表（id 与 ArmyType 同名同序）。数值与 P9 时代 Config::Unit 的射弹字段
+// 逐位一致（规格 §5.4 第一步：纯重构、行为不变）；units.csv/jsonc 只保留 weapon 引用列。
+void initDefaultWeaponsImpl(std::vector<Config::Weapon>& v) {
     v.clear();
+    v.resize(static_cast<std::size_t>(kArmyTypeCount));
+    const auto set = [&v](int i, Config::Weapon w) { v[static_cast<std::size_t>(i)] = std::move(w); };
+    // 非发射兵种：空 profile（periodic = none）。
+    for (int i = 0; i < kArmyTypeCount; ++i) {
+        Config::Weapon w;
+        w.id = unitName(i);
+        set(i, std::move(w));
+    }
+    {
+        Config::Weapon w;
+        w.id = unitName(static_cast<int>(ArmyType::pistol));
+        w.periodic = PeriodicAction::firePistol;
+        w.periodTicks = 120;
+        w.bulletSpeed = 0.5;
+        w.bulletSpeedJitter = 0.0;
+        w.bulletCount = 1;
+        w.bulletLifespanTicks = 90;
+        w.bulletSize = 0.3;
+        w.bulletSpreadPIFrac = 0.0;
+        w.bulletSpreadJitterFrac = 0.3;
+        set(static_cast<int>(ArmyType::pistol), std::move(w));
+    }
+    {
+        Config::Weapon w;
+        w.id = unitName(static_cast<int>(ArmyType::shotgun));
+        w.periodic = PeriodicAction::fireShotgun;
+        w.periodTicks = 180;
+        w.bulletSpeed = 1.0 / 3.0;
+        w.bulletSpeedJitter = 0.2 / 3.0;
+        w.bulletCount = 3;
+        w.bulletLifespanTicks = 60;
+        w.bulletSize = 0.3;
+        w.bulletSpreadPIFrac = 2.0 / 9.0;
+        w.bulletSpreadJitterFrac = 0.3;
+        set(static_cast<int>(ArmyType::shotgun), std::move(w));
+    }
+}
+
+void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
     v.resize(static_cast<std::size_t>(kFactionTotal));
 
     auto& neutral = v[0];
@@ -1098,6 +1163,64 @@ void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {
 
 }  // namespace
 
+// ---- 统一文本表查询（data/texts.csv，2026-10）----
+// 唯一入口：科技 desc/detail、buff 文案模板、兵种显示名都经此取文案。线性扫描（n ~ 百条）。
+const Config::TextEntry* Config::textEntry(const std::string& key) const {
+    for (const auto& entry : texts)
+        if (entry.key == key) return &entry;
+    return nullptr;
+}
+
+const std::string* Config::text(const std::string& key) const {
+    const TextEntry* entry = textEntry(key);
+    return entry ? &entry->text : nullptr;
+}
+
+std::string Config::unitDisplayName(int unitType) const {
+    if (unitType >= 0 && unitType < kArmyTypeCount) {
+        const std::string key = "unit." + unitName(unitType) + ".displayName";
+        if (const std::string* value = text(key)) return *value;
+    }
+    return unitName(unitType);
+}
+
+std::string Config::unitAllDisplayName() const {
+    const std::string* value = text("unit.all.displayName");
+    return value ? *value : std::string();
+}
+
+// 带 scope 的文本查找：level>0 时先试级专用 key，再回退通用 key（文本系统扩展 §2）。
+std::string Config::techText(const std::string& techId, const char* tag, int level) const {
+    if (level > 0) {
+        const std::string scoped =
+            "tech." + techId + "." + tag + "." + std::to_string(level);
+        if (const std::string* value = text(scoped)) return *value;
+    }
+    const std::string* value = text("tech." + techId + "." + tag);
+    return value ? *value : std::string();
+}
+
+std::string Config::techDesc(const std::string& techId, int level) const {
+    return techText(techId, "desc", level);
+}
+
+std::string Config::techDetail(const std::string& techId, int level) const {
+    return techText(techId, "detail", level);
+}
+
+std::optional<std::string> Config::techEffects(const std::string& techId, int level,
+                                               const TextVars& vars) const {
+    const TextEntry* entry = nullptr;
+    if (level > 0)
+        entry = textEntry("tech." + techId + ".effects." + std::to_string(level));
+    if (entry == nullptr) entry = textEntry("tech." + techId + ".effects");
+    if (entry == nullptr) return std::nullopt;
+    std::string error;
+    std::string rendered = renderTemplate(entry->text, vars, *this, &error);
+    if (!error.empty()) spdlog::warn("texts key '{}': {}", entry->key, error);
+    return rendered;
+}
+
 // ---- 键名校验（2026-08 工程改进）----
 // 缺键回退默认是设计，但**打错的键名**同样静默回退——平衡性全在 config.jsonc，
 // 一个 typo 就是"改了没生效"且毫无提示。以下在解析后整树校验：
@@ -1120,10 +1243,17 @@ void validateConfigKeys(const Json& root) {
     using V = std::vector<std::string>;
     // 顶层。
     warnUnknownKeys(root,
-                    {"map", "army", "sea", "terrain", "units", "factions", "effect",
+                    {"map", "army", "sea", "terrain", "units", "weapons", "factions", "effect",
                      "projectile", "economy", "city", "capital", "sim", "render",
-                     "ui", "tech", "river", "allyGate"},
+                     "ui", "tech", "river", "allyGate", "texts"},
                     "<root>");
+    // texts：统一文本表条目（数组，2026-10）。
+    if (root.contains("texts") && root["texts"].is_array()) {
+        int ti = 0;
+        for (const auto& entry : root["texts"])
+            warnUnknownKeys(entry, {"key", "category", "tag", "scope", "format", "text"},
+                            "texts[" + std::to_string(ti++) + "]");
+    }
     // 对象取值辅助（不存在/非对象 → 空对象，warnUnknownKeys 自动跳过）。
     auto obj = [&root](const char* name) -> const Json& {
         static const Json kEmpty = Json::object();
@@ -1222,13 +1352,13 @@ void validateConfigKeys(const Json& root) {
     const V kUnitKeys = {"type",          "cost",              "speedMult",
                          "sizeMult",      "bounceMult",        "visualRadius",
                          "mountainEnterMult", "mountainNoSlow", "deathEffect",
-                         "periodic",      "periodTicks",       "bulletSpeed",
-                         "bulletSpeedJitter", "bulletCount",   "bulletLifespanTicks",
-                         "bulletSize",    "bulletSpreadPIFrac", "bulletSpreadJitterFrac",
-                         "riverCrossMult"};
+                         "weapon",        "riverCrossMult"};
+    const V kWeaponKeys = {"id", "periodic", "periodTicks", "bulletSpeed",
+                           "bulletSpeedJitter", "bulletCount", "bulletLifespanTicks",
+                           "bulletSize", "bulletSpreadPIFrac", "bulletSpreadJitterFrac"};
     const V kFactionKeys = {"id", "name", "description", "nameColors", "color", "secondary",
                             "unitPreference", "buffs"};
-    const V kTechKeys = {"id", "name", "desc", "levels", "preferenceUnits"};
+    const V kTechKeys = {"id", "name", "levels", "preferenceUnits"};
     const V kLevelKeys = {"type", "param", "magnitude"};
     auto arrayOf = [&root](const char* name) -> const Json& {
         static const Json kEmpty = Json::array();
@@ -1237,6 +1367,9 @@ void validateConfigKeys(const Json& root) {
     int idx = 0;
     for (const auto& u : arrayOf("units"))
         warnUnknownKeys(u, kUnitKeys, "units[" + std::to_string(idx++) + "]");
+    idx = 0;
+    for (const auto& w : arrayOf("weapons"))
+        warnUnknownKeys(w, kWeaponKeys, "weapons[" + std::to_string(idx++) + "]");
     idx = 0;
     for (const auto& f : arrayOf("factions")) {
         warnUnknownKeys(f, kFactionKeys, "factions[" + std::to_string(idx++) + "]");
@@ -1322,9 +1455,9 @@ void warnMissingKeys(const Json& obj, std::initializer_list<const char*> require
 // These are the stable scalar portions of each JSONC file. Sparse arrays such
 // as faction preferences intentionally remain optional and keep their defaults.
 void warnMissingConfigKeys(const Json& root) {
-    warnMissingKeys(root, {"map", "army", "sea", "terrain", "units", "factions", "effect",
-                           "projectile", "economy", "city", "capital", "sim", "render", "ui",
-                           "tech", "river", "allyGate"}, "<root>");
+    warnMissingKeys(root, {"map", "army", "sea", "terrain", "weapons", "units", "factions",
+                           "effect", "projectile", "economy", "city", "capital", "sim", "render",
+                           "ui", "tech", "river", "allyGate", "texts"}, "<root>");
     const auto object = [&root](const char* key) -> const Json& {
         static const Json empty = Json::object();
         return root.contains(key) && root[key].is_object() ? root[key] : empty;
@@ -1386,6 +1519,11 @@ void warnMissingConfigKeys(const Json& root) {
                     "river.gen");
     warnMissingKeys(object("tech"), {"thresholdBase", "thresholdStep", "pointsPerCityLevel",
                                       "preferencePerLevel", "playerCandidateCount", "techs"}, "tech");
+    if (root.contains("weapons") && root["weapons"].is_array()) {
+        int i = 0;
+        for (const auto& weapon : root["weapons"])
+            warnMissingKeys(weapon, {"id"}, "weapons[" + std::to_string(i++) + "]");
+    }
     if (root.contains("units") && root["units"].is_array()) {
         int i = 0;
         for (const auto& unit : root["units"])
@@ -1405,6 +1543,9 @@ void warnMissingConfigKeys(const Json& root) {
 // 默认构造：内置全部密铺等级/形状表（P1.2 起 square/hex/tri/半正/Laves 统一），
 // 保证裸 City{} 即可用（Map::cityConfig_、单测直接构造等；Config 自身成员亦由本构造填充）。
 Config::City::City() { initDefaultCity(*this); }
+
+// 默认构造：内置武器 profile 表（id 与 ArmyType 同名同序）就位，裸 Config{} 即可用。
+Config::Config() { initWeapons(weapons); }
 
 Config loadConfigText(const std::string& jsonText, bool* loaded) {
     if (loaded) *loaded = false;
@@ -1510,6 +1651,37 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
             getNum(gateJson, "alarmThreshold", cfg.allyGate.alarmThreshold);
     }
 
+    // ---- weapons（武器 profile 表；buildings 规格 §5.4）----
+    // 记录表（连接键 id）：枪械/炮塔共用。**先于 units 解析**——兵种的 weapon 引用只校验
+    // "id 是否存在"，故 weapons 必须先就位（顺序依赖，勿调换）。
+    if (root.contains("weapons") && root["weapons"].is_array()) {
+        for (const auto& wj : root["weapons"]) {
+            if (!wj.is_object()) continue;
+            const std::string id = getStr(wj, "id", "");
+            if (id.empty()) {
+                spdlog::warn("config weapons: entry without 'id' ignored");
+                continue;
+            }
+            int wi = cfg.weaponIndex(id);
+            if (wi < 0) {
+                cfg.weapons.push_back(Config::Weapon{});
+                wi = static_cast<int>(cfg.weapons.size()) - 1;
+                cfg.weapons[static_cast<size_t>(wi)].id = id;
+            }
+            auto& w = cfg.weapons[static_cast<size_t>(wi)];
+            w.periodic = periodicFromName(getStr(wj, "periodic", periodicName(w.periodic)));
+            w.periodTicks = getInt(wj, "periodTicks", w.periodTicks);
+            w.bulletSpeed = getNum(wj, "bulletSpeed", w.bulletSpeed);
+            w.bulletSpeedJitter = getNum(wj, "bulletSpeedJitter", w.bulletSpeedJitter);
+            w.bulletCount = getInt(wj, "bulletCount", w.bulletCount);
+            w.bulletLifespanTicks = getInt(wj, "bulletLifespanTicks", w.bulletLifespanTicks);
+            w.bulletSize = getNum(wj, "bulletSize", w.bulletSize);
+            w.bulletSpreadPIFrac = getNum(wj, "bulletSpreadPIFrac", w.bulletSpreadPIFrac);
+            w.bulletSpreadJitterFrac =
+                getNum(wj, "bulletSpreadJitterFrac", w.bulletSpreadJitterFrac);
+        }
+    }
+
     // ---- units ----
     if (root.contains("units") && root["units"].is_array()) {
         for (const auto& unitJson : root["units"]) {
@@ -1528,29 +1700,11 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
                 getNum(unitJson, "riverCrossMult", cfg.units[idx].riverCrossMult);
             cfg.units[idx].mountainNoSlow =
                 getBool(unitJson, "mountainNoSlow", cfg.units[idx].mountainNoSlow);
-            // P9 行为：死亡特效 / 周期动作 / 间隔（缺键保持默认）。
+            // 行为：死亡特效（缺键保持默认）。周期动作/射弹属性来自 cfg.weapon(weapon)。
             cfg.units[idx].deathEffect =
                 deathEffectFromName(getStr(unitJson, "deathEffect",
                                            deathEffectName(cfg.units[idx].deathEffect)));
-            cfg.units[idx].periodic =
-                periodicFromName(getStr(unitJson, "periodic",
-                                        periodicName(cfg.units[idx].periodic)));
-            cfg.units[idx].periodTicks = getInt(unitJson, "periodTicks", cfg.units[idx].periodTicks);
-            // P9 射弹参数（发射兵用；缺键保持默认）。
-            cfg.units[idx].bulletSpeed =
-                getNum(unitJson, "bulletSpeed", cfg.units[idx].bulletSpeed);
-            cfg.units[idx].bulletSpeedJitter =
-                getNum(unitJson, "bulletSpeedJitter", cfg.units[idx].bulletSpeedJitter);
-            cfg.units[idx].bulletCount =
-                getInt(unitJson, "bulletCount", cfg.units[idx].bulletCount);
-            cfg.units[idx].bulletLifespanTicks =
-                getInt(unitJson, "bulletLifespanTicks", cfg.units[idx].bulletLifespanTicks);
-            cfg.units[idx].bulletSize =
-                getNum(unitJson, "bulletSize", cfg.units[idx].bulletSize);
-            cfg.units[idx].bulletSpreadPIFrac =
-                getNum(unitJson, "bulletSpreadPIFrac", cfg.units[idx].bulletSpreadPIFrac);
-            cfg.units[idx].bulletSpreadJitterFrac =
-                getNum(unitJson, "bulletSpreadJitterFrac", cfg.units[idx].bulletSpreadJitterFrac);
+            cfg.units[idx].weapon = getStr(unitJson, "weapon", cfg.units[idx].weapon);
         }
     }
 
@@ -1845,6 +1999,26 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
         cfg.ui.messageMaxShown = getInt(uiJson, "messageMaxShown", cfg.ui.messageMaxShown);
     }
 
+    // ---- texts（统一文本表：data/texts.csv，2026-10）----
+    // 科技 desc/detail、buff 文案模板、兵种显示名统一从本表按 key 取。
+    if (root.contains("texts") && root["texts"].is_array()) {
+        for (const auto& tj : root["texts"]) {
+            if (!tj.is_object()) continue;
+            Config::TextEntry entry;
+            entry.key = getStr(tj, "key", "");
+            entry.category = getStr(tj, "category", "");
+            entry.tag = getStr(tj, "tag", "");
+            entry.scope = getStr(tj, "scope", "");
+            entry.format = getStr(tj, "format", "");
+            entry.text = getStr(tj, "text", "");
+            if (entry.key.empty()) {
+                spdlog::warn("config texts: entry without 'key' ignored");
+                continue;
+            }
+            cfg.texts.push_back(std::move(entry));
+        }
+    }
+
     // ---- tech（P8 科技系统：阈值门槛 + 科技表，数据驱动）----
     if (root.contains("tech") && root["tech"].is_object()) {
         const auto& techJson = root["tech"];
@@ -1862,7 +2036,7 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
                 Config::Tech::TechDef def;
                 def.id = getStr(tj, "id", "");
                 def.name = getStr(tj, "name", def.id);
-                def.desc = getStr(tj, "desc", "");
+                // 描述性文案不缓存：展示端按 id 调 techDesc/techDetail 从 texts 取。
                 parseBuffGroups(tj, "levels", def.levels);
                 if (tj.contains("preferenceUnits") && tj["preferenceUnits"].is_array()) {
                     for (const auto& u : tj["preferenceUnits"]) {
@@ -1900,6 +2074,13 @@ Config Config::loadFromJson(const std::string& jsonText) {
 }
 
 Config Config::loadFromFile(const std::string& path) {
+    return loadFromFile(path, kFallbackConfigPath);
+}
+
+Config Config::loadFromFile(const std::string& path, const std::string& fallbackPath) {
+    // 回退分片与回退核心配置必须同目录（A/B 各自成套，不跨目录混用）。
+    const std::string fallbackDir =
+        std::filesystem::path(fallbackPath).parent_path().string();
     const auto builtInDefaults = [] {
         Config cfg;
         initDefaultFactionsImpl(cfg.factions);
@@ -1909,17 +2090,19 @@ Config Config::loadFromFile(const std::string& path) {
         Json merged;
         if (!readJsonFile(candidate, merged, "config")) return {builtInDefaults(), false};
 
-        // A/B 都只保留核心/模拟配置；同目录的四个片段按固定顺序覆盖对应顶层段。
-        // 导出时 B 及 B 的四个片段均从 A 的对应文件复制生成。
+        // A/B 都只保留核心/模拟配置；同目录的六个片段按固定顺序覆盖对应顶层段。
+        // 导出时 B 及 B 的六个片段均从 A 的对应文件复制生成。
         const std::filesystem::path parent = std::filesystem::path(candidate).parent_path();
         const auto fragmentPath = [&parent](const char* name) {
             return (parent / name).string();
         };
-        const std::array<std::pair<const char*, const char*>, 4> fragments = {{
+        const std::array<std::pair<const char*, const char*>, 6> fragments = {{
             {"render", "render.jsonc"},
             {"tech", "techs.jsonc"},
             {"factions", "factions.jsonc"},
+            {"weapons", "weapons.jsonc"},
             {"units", "units.jsonc"},
+            {"texts", "texts.jsonc"},
         }};
         for (const auto& [section, file] : fragments) {
             Json fragment;
@@ -1927,7 +2110,7 @@ Config Config::loadFromFile(const std::string& path) {
             bool usedDefaultFragment = false;
             if (!readJsonFile(fragmentName, fragment, "config fragment")) {
                 const std::string defaultFragment =
-                    (std::filesystem::path(kConfigDefaultDir) / file).string();
+                    (std::filesystem::path(fallbackDir) / file).string();
                 if (defaultFragment == fragmentName
                     || !readJsonFile(defaultFragment, fragment, "default config fragment"))
                     continue;
@@ -1938,7 +2121,7 @@ Config Config::loadFromFile(const std::string& path) {
             // CSV 侧车（units/factions/tech）：CSV 提供必填单值列，jsonc 提供独有/可选字段。
             // CSV 与 jsonc 取自同一来源目录（A 或 B），避免把两份配置混在一起。
             const std::filesystem::path fragmentDir =
-                usedDefaultFragment ? std::filesystem::path(kConfigDefaultDir) : parent;
+                usedDefaultFragment ? std::filesystem::path(fallbackDir) : parent;
             applyCsvSidecarForSection(section, fragment, fragmentDir, false, nullptr);
             if (!fragment.contains(section)) {
                 spdlog::warn("config fragment '{}' has no '{}' section; ignored", fragmentName, section);
@@ -1963,10 +2146,10 @@ Config Config::loadFromFile(const std::string& path) {
 
     auto result = loadCandidate(path);
     if (result.second) return std::move(result.first);
-    if (path != kFallbackConfigPath) {
+    if (!fallbackPath.empty() && path != fallbackPath) {
         spdlog::warn("config file '{}' is invalid; trying release fallback '{}'", path,
-                     kFallbackConfigPath);
-        result = loadCandidate(kFallbackConfigPath);
+                     fallbackPath);
+        result = loadCandidate(fallbackPath);
         if (result.second) return std::move(result.first);
     }
     spdlog::warn("no valid external config available; using built-in defaults");
@@ -1981,11 +2164,13 @@ bool Config::validateFile(const std::string& path, std::string* err) {
     }
 
     const std::filesystem::path parent = std::filesystem::path(path).parent_path();
-    const std::array<std::pair<const char*, const char*>, 4> fragments = {{
+    const std::array<std::pair<const char*, const char*>, 6> fragments = {{
         {"render", "render.jsonc"},
         {"tech", "techs.jsonc"},
         {"factions", "factions.jsonc"},
+        {"weapons", "weapons.jsonc"},
         {"units", "units.jsonc"},
+        {"texts", "texts.jsonc"},
     }};
     for (const auto& [section, file] : fragments) {
         const std::string fragmentPath = (parent / file).string();
@@ -2106,19 +2291,29 @@ bool Config::validate(std::string* err) const {
         || !positive(allyGate.alarmThreshold))
         return fail("allyGate numeric range invalid");
 
+    // 武器 profile 表：id 非空且唯一；周期动作的参数域同旧兵种射弹字段。
+    if (weapons.empty()) return fail("weapons table is empty");
+    for (size_t i = 0; i < weapons.size(); ++i) {
+        const auto& w = weapons[static_cast<size_t>(i)];
+        if (w.id.empty()) return fail("weapon id must not be empty");
+        for (size_t j = i + 1; j < weapons.size(); ++j)
+            if (weapons[j].id == w.id) return fail("duplicate weapon id '" + w.id + "'");
+        if (w.periodTicks < 0 || !nonNegative(w.bulletSpeed) || !nonNegative(w.bulletSpeedJitter)
+            || w.bulletCount <= 0 || w.bulletLifespanTicks < 0 || !positive(w.bulletSize)
+            || !nonNegative(w.bulletSpreadPIFrac) || !nonNegative(w.bulletSpreadJitterFrac))
+            return fail("weapon '" + w.id + "' numeric range invalid");
+        if (w.periodic != PeriodicAction::none && w.periodTicks <= 0)
+            return fail("periodic weapon '" + w.id + "' must have positive periodTicks");
+        if (w.periodic != PeriodicAction::none && w.bulletLifespanTicks <= 0)
+            return fail("periodic weapon '" + w.id + "' must have positive bullet lifespan");
+    }
     for (const auto& u : units) {
         if (!positive(u.cost) || !positive(u.speedMult) || !positive(u.sizeMult)
             || !nonNegative(u.bounceMult) || !positive(u.visualRadius)
-            || !nonNegative(u.mountainEnterMult) || u.periodTicks < 0
-            || !nonNegative(u.bulletSpeed) || !nonNegative(u.bulletSpeedJitter)
-            || u.bulletCount <= 0 || u.bulletLifespanTicks < 0 || !positive(u.bulletSize)
-            || !nonNegative(u.bulletSpreadPIFrac) || !nonNegative(u.bulletSpreadJitterFrac)
-            || !nonNegative(u.riverCrossMult))
+            || !nonNegative(u.mountainEnterMult) || !nonNegative(u.riverCrossMult))
             return fail("unit numeric range invalid");
-        if (u.periodic != PeriodicAction::none && u.periodTicks <= 0)
-            return fail("periodic unit must have positive periodTicks");
-        if (u.periodic != PeriodicAction::none && u.bulletLifespanTicks <= 0)
-            return fail("periodic unit must have positive bullet lifespan");
+        if (!u.weapon.empty() && weaponIndex(u.weapon) < 0)
+            return fail("unit weapon profile '" + u.weapon + "' is not defined in weapons");
     }
 
     if (factions.size() < 2 || factions.size() > static_cast<size_t>(kMaxFactionCount))
@@ -2249,12 +2444,45 @@ bool Config::validate(std::string* err) const {
         || !nonNegative(tech.pointsPerCityLevel) || !nonNegative(tech.preferencePerLevel)
         || tech.playerCandidateCount <= 0)
         return fail("tech numeric range invalid");
+    // 统一文本表（2026-10）：第一遍只做行内自洽——key 唯一，且是 category.<名字>.<tag>[.<scope>]
+    // 三段或四段（category/tag/scope 列与 key 各段互相对得上），文本非空；
+    // 第二遍读完后做 §4 双向校验。文本表缺省（程序化/内联 JSON）时按需检查自动跳过。
+    std::vector<std::string> textKeys;
+    std::vector<std::string> textNames;  // 与 texts 同序的 key 第 2 段（§4 名字来源校验用）
+    for (const auto& entry : texts) {
+        if (entry.key.empty() || entry.category.empty() || entry.tag.empty() || entry.text.empty())
+            return fail("texts entry is incomplete (key/category/tag/text required)");
+        if (std::find(textKeys.begin(), textKeys.end(), entry.key) != textKeys.end())
+            return fail("texts keys must be unique: " + entry.key);
+        textKeys.push_back(entry.key);
+        // 按 '.' 切段：3 段 = 无 scope（通用），4 段 = 带 scope（科技级别号）。
+        std::vector<std::string> segs;
+        for (size_t begin = 0; begin <= entry.key.size();) {
+            const size_t dot = entry.key.find('.', begin);
+            const size_t end = dot == std::string::npos ? entry.key.size() : dot;
+            segs.push_back(entry.key.substr(begin, end - begin));
+            if (dot == std::string::npos) break;
+            begin = dot + 1;
+        }
+        if (segs.size() != 3 && segs.size() != 4)
+            return fail("texts key '" + entry.key + "' must be category.<name>.<tag>[.<scope>]");
+        if (segs[0] != entry.category || segs[1].empty() || segs[2] != entry.tag)
+            return fail("texts key '" + entry.key + "' must be category.<name>.<tag>[.<scope>]");
+        const std::string keyScope = segs.size() == 4 ? segs[3] : std::string();
+        if (keyScope != entry.scope)
+            return fail("texts key '" + entry.key + "' and column 'scope' disagree");
+        if (segs.size() == 4 && keyScope.empty())
+            return fail("texts key '" + entry.key + "' has an empty scope segment");
+        textNames.push_back(segs[1]);
+    }
     std::vector<std::string> techIds;
     for (const auto& def : tech.techs) {
         if (def.id.empty() || def.levels.empty()
             || std::find(techIds.begin(), techIds.end(), def.id) != techIds.end())
             return fail("tech ids must be non-empty and unique");
         techIds.push_back(def.id);
+        if (text("tech." + def.id + ".desc") == nullptr)
+            return fail("tech '" + def.id + "' has no texts key tech." + def.id + ".desc");
         for (const auto& level : def.levels) {
             if (level.empty()) return fail("tech level must have at least one effect");
             for (const auto& effect : level) {
@@ -2264,10 +2492,76 @@ bool Config::validate(std::string* err) const {
                 if (effect.type == BuffType::FreeArmyChance
                     && (effect.param < 0 || effect.magnitude < 0.0 || effect.magnitude > 1.0))
                     return fail("tech free army chance is invalid");
+                const std::string templateKey = "buff." + buffTypeName(effect.type) + ".template";
+                if (text(templateKey) == nullptr)
+                    return fail("tech '" + def.id + "' has no texts key " + templateKey);
             }
         }
         for (int unit : def.preferenceUnits)
             if (unit < 0 || unit >= kArmyTypeCount) return fail("tech preference unit invalid");
+    }
+    // §4 双向校验（2026-10）：category 必须在注册表里、tag 必须属于该 category、name 必须来自
+    // 该 category 的唯一名字来源（tech id / BuffType / ArmyType）。孤儿文案——删了科技却留下
+    // `tech.<旧id>.desc`、把 BuffType 名字写错——在这里失败，而不是静默通过。
+    for (size_t i = 0; i < texts.size(); ++i) {
+        const auto& entry = texts[i];
+        const TextCategorySpec* spec = textCategorySpec(entry.category);
+        if (spec == nullptr)
+            return fail("texts key '" + entry.key + "' has unknown category '" + entry.category + "'");
+        if (std::find(spec->tags.begin(), spec->tags.end(), entry.tag) == spec->tags.end())
+            return fail("texts key '" + entry.key + "' has unknown tag '" + entry.tag
+                        + "' for category '" + entry.category + "'");
+        if (!textNameKnown(entry.category, textNames[i], techIds))
+            return fail("texts key '" + entry.key + "' is orphan: no " + entry.category + " named '"
+                        + textNames[i] + "'");
+        // scope（§2）：只有科技有"级"概念；取值必须是 1..该科技级数。
+        if (!entry.scope.empty()) {
+            if (entry.category != "tech")
+                return fail("texts key '" + entry.key + "' uses scope but category '"
+                            + entry.category + "' has no scope domain");
+            const bool numeric =
+                std::all_of(entry.scope.begin(), entry.scope.end(),
+                            [](unsigned char c) { return std::isdigit(c) != 0; });
+            if (!numeric)
+                return fail("texts key '" + entry.key + "' has non-numeric scope '"
+                            + entry.scope + "'");
+            const int index = tech.techIndex(textNames[i]);
+            const int maxLevel =
+                index >= 0 ? static_cast<int>(tech.techs[static_cast<size_t>(index)].levels.size())
+                           : 0;
+            const int scope = std::atoi(entry.scope.c_str());
+            if (scope <= 0 || scope > maxLevel)
+                return fail("texts key '" + entry.key + "' scope " + entry.scope
+                            + " is outside tech level range 1.." + std::to_string(maxLevel));
+        }
+        // 数值格式（§3）：format 列只对 buff 行有意义；原语必须存在；`none` 不能再带 `{value}`。
+        if (!entry.format.empty()) {
+            if (entry.category != "buff") {
+                spdlog::warn("texts key '{}': 'format' only applies to category=buff; ignored",
+                             entry.key);
+            } else {
+                if (!formatSpecKnown(entry.format))
+                    return fail("texts key '" + entry.key + "' has unknown format spec '"
+                                + entry.format + "'");
+                if (entry.format == "none" && entry.text.find("{value}") != std::string::npos)
+                    return fail("texts key '" + entry.key
+                                + "' uses format 'none' but template has {value}");
+            }
+        }
+        // 模板类条目（buff template / tech effects）做静态校验：括号配对 + 行内 spec 合法。
+        // desc/detail 是给人读的普通句子，不做模板校验（正文里的花括号按字面处理）。
+        if (entry.tag == "template" || entry.tag == "effects") {
+            std::string templateError;
+            if (!templateValid(entry.text, &templateError))
+                return fail("texts key '" + entry.key + "': " + templateError);
+        }
+    }
+    // 提供文本表时兵种显示名必须齐全（统计面板 + buff 模板 {unit} 共用）。
+    if (!texts.empty()) {
+        for (int t = 0; t < kArmyTypeCount; ++t) {
+            const std::string key = "unit." + unitName(t) + ".displayName";
+            if (text(key) == nullptr) return fail("texts missing key " + key);
+        }
     }
 
     for (const auto& [tiling, levels] : render.city.iconFitScale) {
@@ -2338,6 +2632,21 @@ std::string Config::toJson() const {
                      {"tolerancePerCell", allyGate.tolerancePerCell},
                      {"alarmThreshold", allyGate.alarmThreshold}};
 
+    // 武器 profile 表（与 units 的 weapon 引用对称；键与 loadConfigText 的 weapons 解析一致）。
+    j["weapons"] = Json::array();
+    for (const auto& w : weapons) {
+        j["weapons"].push_back({{"id", w.id},
+                                {"periodic", periodicName(w.periodic)},
+                                {"periodTicks", w.periodTicks},
+                                {"bulletSpeed", w.bulletSpeed},
+                                {"bulletSpeedJitter", w.bulletSpeedJitter},
+                                {"bulletCount", w.bulletCount},
+                                {"bulletLifespanTicks", w.bulletLifespanTicks},
+                                {"bulletSize", w.bulletSize},
+                                {"bulletSpreadPIFrac", w.bulletSpreadPIFrac},
+                                {"bulletSpreadJitterFrac", w.bulletSpreadJitterFrac}});
+    }
+
     j["units"] = Json::array();
     for (int i = 0; i < kArmyTypeCount; ++i) {
         j["units"].push_back({{"type", unitName(i)},
@@ -2349,15 +2658,7 @@ std::string Config::toJson() const {
                               {"mountainEnterMult", units[static_cast<size_t>(i)].mountainEnterMult},
                               {"mountainNoSlow", units[static_cast<size_t>(i)].mountainNoSlow},
                               {"deathEffect", deathEffectName(units[static_cast<size_t>(i)].deathEffect)},
-                              {"periodic", periodicName(units[static_cast<size_t>(i)].periodic)},
-                              {"periodTicks", units[static_cast<size_t>(i)].periodTicks},
-                              {"bulletSpeed", units[static_cast<size_t>(i)].bulletSpeed},
-                              {"bulletSpeedJitter", units[static_cast<size_t>(i)].bulletSpeedJitter},
-                              {"bulletCount", units[static_cast<size_t>(i)].bulletCount},
-                              {"bulletLifespanTicks", units[static_cast<size_t>(i)].bulletLifespanTicks},
-                              {"bulletSize", units[static_cast<size_t>(i)].bulletSize},
-                              {"bulletSpreadPIFrac", units[static_cast<size_t>(i)].bulletSpreadPIFrac},
-                              {"bulletSpreadJitterFrac", units[static_cast<size_t>(i)].bulletSpreadJitterFrac},
+                              {"weapon", units[static_cast<size_t>(i)].weapon},
                               {"riverCrossMult", units[static_cast<size_t>(i)].riverCrossMult}});
     }
 
@@ -2532,7 +2833,6 @@ std::string Config::toJson() const {
         Json tj;
         tj["id"] = t.id;
         tj["name"] = t.name;
-        tj["desc"] = t.desc;
         Json levelsJ = Json::array();
         for (const auto& level : t.levels) {
             Json groupJ = Json::array();
@@ -2550,6 +2850,18 @@ std::string Config::toJson() const {
         techsJ.push_back(std::move(tj));
     }
     j["tech"]["techs"] = std::move(techsJ);
+
+    // 统一文本表（data/texts.csv）：随存档序列化，loadFromJson 侧按 key 重建科技 desc/detail。
+    Json textsJ = Json::array();
+    for (const auto& entry : texts) {
+        textsJ.push_back({{"key", entry.key},
+                          {"category", entry.category},
+                          {"tag", entry.tag},
+                          {"scope", entry.scope},
+                          {"format", entry.format},
+                          {"text", entry.text}});
+    }
+    j["texts"] = std::move(textsJ);
 
     return j.dump(2);
 }
@@ -2609,5 +2921,8 @@ std::array<int, 3> Config::factionSpawnArrowColor(int id) const {
 // 公开入口（M5）：只填充内置默认势力表，不构造完整 Config，避免触发 data/city_shapes.jsonc
 // 等磁盘 I/O。供 Simulation 的默认势力兜底复用。
 void initDefaultFactions(std::vector<Config::Faction>& v) { initDefaultFactionsImpl(v); }
+
+// 公开入口：只填充内置武器 profile 表（不构造完整 Config、不触碰磁盘）。
+void Config::initWeapons(std::vector<Config::Weapon>& v) { initDefaultWeaponsImpl(v); }
 
 }  // namespace lw

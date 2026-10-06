@@ -10,6 +10,22 @@
 
 namespace {
 
+// 测试在系统临时目录搭一份最小配置：core config.jsonc 用 "{}"，只覆盖被测分片，避免依赖
+// data/ 下随时会调值的具体数值（缺失的分片/段按内置默认值；开发树不保留 data/default/）。
+bool writeTextFile(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out.is_open()) return false;
+    out << text;
+    return out.good();
+}
+
+std::filesystem::path makeTempConfigDir(const std::string& name) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / name;
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
 TEST(Config, Defaults) {
     const lw::Config cfg = lw::Config::loadFromJson("{}");
     EXPECT_EQ(cfg.map.width, 105);
@@ -73,24 +89,27 @@ TEST(Config, Defaults) {
     EXPECT_EQ(cfg.units[6].cost, 80.0);       // 手枪成本 80
     EXPECT_EQ(cfg.units[6].speedMult, 0.5);   // 速度 0.5×
     EXPECT_EQ(cfg.units[6].sizeMult, 1.3);    // 碰撞半径 1.3×
-    EXPECT_EQ(cfg.units[6].periodic, lw::PeriodicAction::firePistol);
-    EXPECT_EQ(cfg.units[6].periodTicks, 120);
-    EXPECT_EQ(cfg.units[6].bulletSpeed, 0.5);
-    EXPECT_EQ(cfg.units[6].bulletLifespanTicks, 90);
+    // 武器 profile（规格 §5.4）：周期动作与射弹属性在 cfg.weapons，兵种只引用 id。
+    EXPECT_EQ(cfg.units[6].weapon, "pistol");
+    EXPECT_EQ(cfg.unitWeapon(6).periodic, lw::PeriodicAction::firePistol);
+    EXPECT_EQ(cfg.unitWeapon(6).periodTicks, 120);
+    EXPECT_EQ(cfg.unitWeapon(6).bulletSpeed, 0.5);
+    EXPECT_EQ(cfg.unitWeapon(6).bulletLifespanTicks, 90);
     EXPECT_EQ(cfg.units[7].cost, 120.0);      // 霰弹成本 120
     EXPECT_EQ(cfg.units[7].speedMult, 0.5);
     EXPECT_EQ(cfg.units[7].sizeMult, 1.3);
-    EXPECT_EQ(cfg.units[7].periodic, lw::PeriodicAction::fireShotgun);
-    EXPECT_EQ(cfg.units[7].periodTicks, 180);
-    EXPECT_NEAR(cfg.units[7].bulletSpeed, 1.0 / 3.0, 1e-12);
+    EXPECT_EQ(cfg.units[7].weapon, "shotgun");
+    EXPECT_EQ(cfg.unitWeapon(7).periodic, lw::PeriodicAction::fireShotgun);
+    EXPECT_EQ(cfg.unitWeapon(7).periodTicks, 180);
+    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpeed, 1.0 / 3.0, 1e-12);
     // 2026-08 细节改进：速度方差收窄到基准值 0.8~1.2 倍（±20%，原 ±50% = 0.5/3）。
-    EXPECT_NEAR(cfg.units[7].bulletSpeedJitter, 0.2 / 3.0, 1e-12);
-    EXPECT_EQ(cfg.units[7].bulletCount, 3);
-    EXPECT_EQ(cfg.units[7].bulletLifespanTicks, 60);
+    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpeedJitter, 0.2 / 3.0, 1e-12);
+    EXPECT_EQ(cfg.unitWeapon(7).bulletCount, 3);
+    EXPECT_EQ(cfg.unitWeapon(7).bulletLifespanTicks, 60);
     // P9（2026-08-07）散射：霰弹全角 40°（=2π/9，π 分数），单颗抖动 = 半角的 0.3。
-    EXPECT_EQ(cfg.units[6].bulletSpreadPIFrac, 0.0);  // 手枪单发无散射
-    EXPECT_NEAR(cfg.units[7].bulletSpreadPIFrac, 2.0 / 9.0, 1e-12);
-    EXPECT_NEAR(cfg.units[7].bulletSpreadJitterFrac, 0.3, 1e-12);
+    EXPECT_EQ(cfg.unitWeapon(6).bulletSpreadPIFrac, 0.0);  // 手枪单发无散射
+    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpreadPIFrac, 2.0 / 9.0, 1e-12);
+    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpreadJitterFrac, 0.3, 1e-12);
     EXPECT_EQ(cfg.projectile.drawSize, 32);  // 子弹 sprite 边长（逻辑屏幕像素）
     EXPECT_EQ(cfg.projectile.mountainLifespanPenalty, 2);
     // P14 经济重构：朴素逐 tick 收入键（占位默认）；旧魔法公式键已删除。
@@ -376,14 +395,14 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GT(cfg.economy.perLandIncome, 0.0);
     EXPECT_GT(cfg.economy.cityBaseMult, 0.0);
     EXPECT_GE(cfg.capital.relocationDelayTicks, 0.0);
-    EXPECT_GT(cfg.units[6].periodTicks, 0);
-    EXPECT_GT(cfg.units[6].bulletSpeed, 0.0);
-    EXPECT_GT(cfg.units[6].bulletLifespanTicks, 0);
-    EXPECT_GT(cfg.units[7].periodTicks, 0);
-    EXPECT_GT(cfg.units[7].bulletSpeed, 0.0);
-    EXPECT_GE(cfg.units[7].bulletSpeedJitter, 0.0);
-    EXPECT_GT(cfg.units[7].bulletLifespanTicks, 0);
-    EXPECT_GT(cfg.units[7].bulletSpreadPIFrac, 0.0);
+    EXPECT_GT(cfg.unitWeapon(6).periodTicks, 0);
+    EXPECT_GT(cfg.unitWeapon(6).bulletSpeed, 0.0);
+    EXPECT_GT(cfg.unitWeapon(6).bulletLifespanTicks, 0);
+    EXPECT_GT(cfg.unitWeapon(7).periodTicks, 0);
+    EXPECT_GT(cfg.unitWeapon(7).bulletSpeed, 0.0);
+    EXPECT_GE(cfg.unitWeapon(7).bulletSpeedJitter, 0.0);
+    EXPECT_GT(cfg.unitWeapon(7).bulletLifespanTicks, 0);
+    EXPECT_GT(cfg.unitWeapon(7).bulletSpreadPIFrac, 0.0);
     EXPECT_GT(cfg.render.city.spawnArrow.areaDivisor, 0.0);
     EXPECT_GT(cfg.sea.goSeaIncrease, 0.0);
     EXPECT_GT(cfg.sea.goSeaChanceDenominator, 0.0);
@@ -423,25 +442,28 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GE(cfg.units[0].riverCrossMult, 0.0);                      // units.jsonc 可选键
 }
 
-TEST(Config, MissingFileFallsBackToDefaults) {
+TEST(Config, MissingFileFallsBackToBuiltInDefaults) {
+    // 开发树**不保留** data/default/（发行回退副本由打包脚本生成，见 .docs/导出发行版.md），
+    // 所以缺文件时直接落到 src/core/Config.h 的内置默认值。
     const lw::Config cfg = lw::Config::loadFromFile("data/no_such_config.jsonc");
     EXPECT_EQ(cfg.map.width, 105);
-    // 文件级回退优先使用 data/default/config.jsonc，B 与对应片段副本合并。
-    EXPECT_EQ(cfg.factions.size(), 10u);
-    EXPECT_DOUBLE_EQ(cfg.army.baseSpeed, 0.15);
+    EXPECT_EQ(cfg.factions.size(), 9u);          // 内置默认势力 0..8
+    EXPECT_DOUBLE_EQ(cfg.army.baseSpeed, 0.3);   // 内置默认（data/config.jsonc 是 0.15）
 }
 
-TEST(Config, InvalidFileFallsBackToReleaseConfig) {
-    const std::string path = lwtest::testArtifactPath("invalid_config.jsonc");
-    {
-        std::ofstream out(path);
-        ASSERT_TRUE(out.is_open());
-        out << "{\"map\": {";
-    }
-    const lw::Config cfg = lw::Config::loadFromFile(path);
-    std::remove(path.c_str());
-    EXPECT_DOUBLE_EQ(cfg.army.baseSpeed, 0.15);
-    EXPECT_EQ(cfg.factions.size(), 10u);
+// A/B 回退机制本身（发行包用 B=data/default/）：用显式回退路径在临时目录里验证，不依赖仓库文件。
+TEST(Config, InvalidFileFallsBackToExplicitFallbackConfig) {
+    const std::filesystem::path dirA = makeTempConfigDir("landwar_test_fallback_a");
+    const std::filesystem::path dirB = makeTempConfigDir("landwar_test_fallback_b");
+    ASSERT_TRUE(writeTextFile(dirA / "config.jsonc", "{\"map\": {"));
+    ASSERT_TRUE(writeTextFile(dirB / "config.jsonc", "{\"army\": {\"baseSpeed\": 0.42}}"));
+    ASSERT_TRUE(writeTextFile(dirB / "techs.jsonc", "{ \"tech\": { } }"));
+    const lw::Config cfg =
+        lw::Config::loadFromFile((dirA / "config.jsonc").string(), (dirB / "config.jsonc").string());
+    std::filesystem::remove_all(dirA);
+    std::filesystem::remove_all(dirB);
+    EXPECT_DOUBLE_EQ(cfg.army.baseSpeed, 0.42);  // 来自回退配置而不是内置 0.3
+    EXPECT_EQ(cfg.map.width, 105);
 }
 
 TEST(Config, InvalidNumericValuesFallBackToDefaults) {
@@ -570,6 +592,117 @@ TEST(Config, ValidateRejectsBadRiverGradientAndJitter) {
     }
 }
 
+// §4 双向校验（2026-10）：category/tag 必须在注册表里，名字必须来自该 category 的唯一名字
+// 来源（tech id / BuffType / ArmyType）。孤儿文案必须失败，而不是像以前那样静默通过。
+TEST(Config, TextsRegistryRejectsOrphansAndUnknownCategoryTag) {
+    // 便捷登记：format 留空（本轮只测类别/角色/名字来源）。
+    const auto add = [](lw::Config& cfg, const char* key, const char* category, const char* tag,
+                        const char* text) {
+        cfg.texts.push_back(lw::Config::TextEntry{key, category, tag, "", "", text});
+    };
+    std::string err;
+    {
+        // 删掉/改名科技后残留的旧文案 → 孤儿。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "tech.delisted.desc", "tech", "desc", "孤儿");
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("tech.delisted.desc"), std::string::npos) << err;
+    }
+    {
+        // category 打错（不在注册表里）。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "tehc.throttle_normal.desc", "tehc", "desc", "类别 typo");
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("tehc"), std::string::npos) << err;
+    }
+    {
+        // tag 与 category 不匹配（buff 只有 template）。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "buff.UnitCostMult.displayName", "buff", "displayName", "角色 typo");
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("displayName"), std::string::npos) << err;
+    }
+    {
+        // buff 名字必须来自 BuffType 枚举（不是任意字符串）。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "buff.UnitCostMulti.template", "buff", "template", "BuffType 名写错");
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("UnitCostMulti"), std::string::npos) << err;
+    }
+    {
+        // unit 名字必须来自 ArmyType（+ 保留名 all）。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "unit.dragon.displayName", "unit", "displayName", "没有这个兵种");
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("unit.dragon.displayName"), std::string::npos) << err;
+    }
+    {
+        // 合法：保留名 unit.all 已在数据里；预留类别 behavior 先只校验 tag（名字域待行为系统落地）。
+        lw::Config cfg = lwtest::loadCfg();
+        EXPECT_NE(cfg.textEntry("unit.all.displayName"), nullptr);
+        add(cfg, "behavior.spawnUnit.template", "behavior", "template", "生成 {unit}");
+        EXPECT_TRUE(cfg.validate(&err)) << err;
+    }
+    {
+        // 四段 key（scope 尚未实现）不能绕过三段规则。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "tech.throttle_normal.detail.1", "tech", "detail", "一级说明");
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("tech.throttle_normal.detail.1"), std::string::npos) << err;
+    }
+    {
+        // 未预留的 category（拼写相近的 ui 变体）同样被拒。
+        lw::Config cfg = lwtest::loadCfg();
+        add(cfg, "uis.hint.text", "uis", "text", "界面语");
+        EXPECT_FALSE(cfg.validate(&err));
+    }
+    // §3 数值格式：用"改写已有行"的方式测（同一 key 不能重复登记）。
+    const auto set = [](lw::Config& cfg, const char* key, const char* format, const char* text) {
+        for (auto& entry : cfg.texts)
+            if (entry.key == key) {
+                entry.format = format;
+                entry.text = text;
+                return true;
+            }
+        return false;
+    };
+    {
+        // format 原语必须在封闭集合内。
+        lw::Config cfg = lwtest::loadCfg();
+        ASSERT_TRUE(set(cfg, "buff.UnitCostMult.template", "noSuchSpec", "{unit}造价 {value}"));
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("noSuchSpec"), std::string::npos) << err;
+    }
+    {
+        // `format=none` 不能再带 `{value}`（特性句无数值）。
+        lw::Config cfg = lwtest::loadCfg();
+        ASSERT_TRUE(set(cfg, "buff.UnitNoEnemyConquer.template", "none",
+                        "{unit}无法征服敌方领地 {value}"));
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("none"), std::string::npos) << err;
+    }
+    {
+        // 行内 `{value:spec}` 的 spec 同样被校验。
+        lw::Config cfg = lwtest::loadCfg();
+        ASSERT_TRUE(set(cfg, "buff.UnitCostMult.template", "", "{unit}造价 {value:noSuchSpec}"));
+        EXPECT_FALSE(cfg.validate(&err));
+        EXPECT_NE(err.find("noSuchSpec"), std::string::npos) << err;
+    }
+    {
+        // 行内 spec 合法：可覆盖行级默认。
+        lw::Config cfg = lwtest::loadCfg();
+        ASSERT_TRUE(set(cfg, "buff.UnitCostMult.template", "multPercent",
+                        "{unit}造价 {value:multFactor}"));
+        EXPECT_TRUE(cfg.validate(&err)) << err;
+    }
+    {
+        // format 列只对 buff 有意义：tech 行写了只告警、不影响校验通过。
+        lw::Config cfg = lwtest::loadCfg();
+        ASSERT_TRUE(set(cfg, "tech.dense_defense.desc", "addPercent", "放弃征服敌方陆格以换取低价"));
+        EXPECT_TRUE(cfg.validate(&err)) << err;
+    }
+}
+
 TEST(Config, NewTilingCitySetsRoundTrip) {
     // 2026-08-16：city.tilings.<tilingName> 段（半正/Laves 形状表）JSON 往返无损。
     // 2026-08-26：ShapeCell 去 orient（运行时从不读取）；掩码序列化改 anchorBases 数组。
@@ -643,21 +776,6 @@ TEST(Config, CityShapesFileProvidesSquareHexTri) {
 
 
 // ---- CSV+JSONC 侧车（2026-09）----
-// 测试在系统临时目录搭一份最小配置：core config.jsonc 用 "{}"（其余分片缺失时回退
-// data/default/），只覆盖被测分片，避免依赖 data/ 下随时会调值的具体数值。
-bool writeTextFile(const std::filesystem::path& path, const std::string& text) {
-    std::ofstream out(path, std::ios::binary);
-    if (!out.is_open()) return false;
-    out << text;
-    return out.good();
-}
-
-std::filesystem::path makeTempConfigDir(const std::string& name) {
-    const std::filesystem::path dir = std::filesystem::temp_directory_path() / name;
-    std::filesystem::remove_all(dir);
-    std::filesystem::create_directories(dir);
-    return dir;
-}
 
 TEST(Config, CsvSidecarMergesColumnsAndJsoncOverlay) {
     const std::filesystem::path dir = makeTempConfigDir("landwar_test_csv_units");
@@ -670,7 +788,7 @@ TEST(Config, CsvSidecarMergesColumnsAndJsoncOverlay) {
     // laser：jsonc 覆盖 CSV 的 cost，并补充独有字段；normal 只由 CSV 供数。
     ASSERT_TRUE(writeTextFile(dir / "units.jsonc",
                               "{ \"units\": [ { \"type\": \"laser\", \"cost\": 333, "
-                              "\"bulletCount\": 9, \"mountainEnterMult\": 2 } ] }"));
+                              "\"riverCrossMult\": 9, \"mountainEnterMult\": 2 } ] }"));
     const lw::Config cfg = lw::Config::loadFromFile((dir / "config.jsonc").string());
     std::filesystem::remove_all(dir);
 
@@ -682,7 +800,7 @@ TEST(Config, CsvSidecarMergesColumnsAndJsoncOverlay) {
     EXPECT_DOUBLE_EQ(cfg.units[static_cast<size_t>(laser)].cost, 333.0);    // jsonc 覆盖优先
     EXPECT_DOUBLE_EQ(cfg.units[static_cast<size_t>(laser)].speedMult, 0.6); // 其余仍来自 CSV
     EXPECT_DOUBLE_EQ(cfg.units[static_cast<size_t>(laser)].mountainEnterMult, 2.0);
-    EXPECT_EQ(cfg.units[static_cast<size_t>(laser)].bulletCount, 9);
+    EXPECT_DOUBLE_EQ(cfg.units[static_cast<size_t>(laser)].riverCrossMult, 9.0);  // jsonc 补充独有字段
     EXPECT_DOUBLE_EQ(cfg.units[static_cast<size_t>(vanguard)].cost, 3.97);  // CSV 未列出 → 内置默认
 }
 
@@ -724,6 +842,40 @@ TEST(Config, ValidateFileRequiresCsvSidecar) {
     EXPECT_FALSE(lw::Config::validateFile((dir / "config.jsonc").string(), &error));
     EXPECT_NE(error.find("units.csv"), std::string::npos) << error;
     std::filesystem::remove_all(dir);
+}
+
+// §7 CSV 引号：长文案含 ASCII 逗号 / 双引号 / 换行时必须用双引号包裹（`""` 转义双引号），
+// 否则会被拆列/截断；未加引号的逗号行按"列数不符"丢弃（不是静默截断）。
+// 规则权威见 .docs/配置说明.md「CSV 格式」。
+TEST(Config, TextsCsvQuotingPreservesCommaQuoteAndNewline) {
+    const std::filesystem::path dir = makeTempConfigDir("landwar_test_texts_csv_quoting");
+    ASSERT_TRUE(writeTextFile(dir / "config.jsonc", "{}"));
+    // 裁空科技表，这份最小配置就只需 8 个兵种显示名即可通过校验。
+    ASSERT_TRUE(writeTextFile(dir / "techs.jsonc", "{ \"tech\": { } }"));
+    ASSERT_TRUE(writeTextFile(dir / "texts.jsonc", "{ }"));
+    const std::string csv =
+        std::string("\xEF\xBB\xBF") +  // BOM 顺带覆盖
+        "# texts.csv\n"
+        "key,category,tag,format,text\n"
+        "unit.normal.displayName,unit,displayName,,\"普通兵,甲\"\n"       // 含逗号
+        "unit.vanguard.displayName,unit,displayName,,\"先锋\"\"A\"\"兵\"\n"  // 含双引号（"" 转义）
+        "unit.pioneer.displayName,unit,displayName,,\"开拓兵\n第二行\"\n"     // 含换行
+        "unit.laser.displayName,unit,displayName,,激光兵\n"
+        "unit.bomb.displayName,unit,displayName,,爆炸兵\n"
+        "unit.mine.displayName,unit,displayName,,地雷兵\n"
+        "unit.pistol.displayName,unit,displayName,,手枪兵\n"
+        "unit.shotgun.displayName,unit,displayName,,霰弹兵\n"
+        "ui.tip.text,ui,text,,未加引号的逗号,会被丢弃\n";  // 6 列 → 整行丢弃并告警
+    ASSERT_TRUE(writeTextFile(dir / "texts.csv", csv));
+    const lw::Config cfg = lw::Config::loadFromFile((dir / "config.jsonc").string());
+    std::filesystem::remove_all(dir);
+
+    EXPECT_EQ(cfg.unitDisplayName(static_cast<int>(lw::ArmyType::normal)), "普通兵,甲");
+    EXPECT_EQ(cfg.unitDisplayName(static_cast<int>(lw::ArmyType::vanguard)), "先锋\"A\"兵");
+    EXPECT_EQ(cfg.unitDisplayName(static_cast<int>(lw::ArmyType::pioneer)), "开拓兵\n第二行");
+    EXPECT_EQ(cfg.unitDisplayName(static_cast<int>(lw::ArmyType::shotgun)), "霰弹兵");
+    // 未引号的多列行被丢弃：不会被截成 "未加引号的逗号" 悄悄生效。
+    EXPECT_EQ(cfg.text("ui.tip.text"), nullptr);
 }
 
 TEST(Config, FactionCsvParsesBomCommentsAndQuotedFields) {

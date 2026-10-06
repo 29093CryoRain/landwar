@@ -68,8 +68,8 @@ Copy-RequiredFile "CHANGELOG.md"
 Copy-RequiredFile "地图编辑器说明.md"
 
 $configFiles = @(
-    "config.jsonc", "render.jsonc", "techs.jsonc", "factions.jsonc", "units.jsonc",
-    "techs.csv", "factions.csv", "units.csv",
+    "config.jsonc", "render.jsonc", "techs.jsonc", "factions.jsonc", "weapons.jsonc", "units.jsonc",
+    "texts.jsonc", "techs.csv", "factions.csv", "weapons.csv", "units.csv", "texts.csv",
     "city_shapes.jsonc", "city_icon_fits.jsonc"
 )
 foreach ($file in $configFiles) {
@@ -86,7 +86,8 @@ foreach ($file in $configFiles) {
 New-Item -ItemType Directory -Path (Join-Path $OutputDir "data\maps") -Force | Out-Null
 $schemaFiles = @(
     "config.schema.json", "render.schema.json", "techs.schema.json", "factions.schema.json",
-    "units.schema.json", "city_shapes.schema.json", "city_icon_fits.schema.json"
+    "weapons.schema.json", "units.schema.json", "texts.schema.json", "city_shapes.schema.json",
+    "city_icon_fits.schema.json"
 )
 foreach ($file in $schemaFiles) {
     Copy-RequiredFile (Join-Path "data" (Join-Path "schema" $file))

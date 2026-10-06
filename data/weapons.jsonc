@@ -1,0 +1,8 @@
+// 武器 profile 配置：必填单值列（id/periodic/periodTicks/bullet*）已外置到 weapons.csv，
+// 本文件只作为该分片的存在标记与可选覆盖层（weapons.csv 的稀疏补充）；
+// 记录按 "id" 与 weapons.csv 的行对应，逐字段覆盖 CSV 基记录。
+// 删除本文件等价于退回 Config.h 内置默认武器表（开发期两者数值一致）。
+// 导出时本文件与 weapons.csv 一并复制到发行包 default/。
+{
+  "weapons": []
+}

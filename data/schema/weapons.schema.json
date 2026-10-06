@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Landwar weapons.jsonc",
+  "description": "稀疏 JSONC 覆盖层：weapons.csv 保存每个武器 profile 的必填单值列（id/periodic/periodTicks/bullet*），本文件只写可选覆盖字段，按 id 与 CSV 行对应；合并后才是完整武器表。兵种经 units 的 weapon 列引用本表，建筑（炮塔）引用同一张表。",
+  "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["weapons"],
+  "properties": {
+    "weapons": {"type": "array", "items": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["id"], "properties": {
+      "id": {"type": "string", "minLength": 1},
+      "periodic": {"type": "string", "enum": ["none", "pistol", "shotgun"]},
+      "periodTicks": {"type": "integer", "minimum": 0},
+      "bulletSpeed": {"type": "number", "minimum": 0},
+      "bulletSpeedJitter": {"type": "number", "minimum": 0},
+      "bulletCount": {"type": "integer", "exclusiveMinimum": 0},
+      "bulletLifespanTicks": {"type": "integer", "minimum": 0},
+      "bulletSize": {"type": "number", "exclusiveMinimum": 0},
+      "bulletSpreadPIFrac": {"type": "number", "minimum": 0},
+      "bulletSpreadJitterFrac": {"type": "number", "minimum": 0}
+    }}}
+  }
+}

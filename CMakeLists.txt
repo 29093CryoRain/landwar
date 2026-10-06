@@ -87,7 +87,10 @@ add_library(landwar_core STATIC
     src/core/Options.cpp
     src/core/Paths.cpp
     src/core/Random.cpp
+    src/core/RichText.cpp
     src/core/Simulation.cpp
+    src/core/TextFormat.cpp
+    src/core/TextRender.cpp
     src/world/Faction.cpp
     src/world/MapDefinition.cpp
     src/world/Map.cpp
@@ -205,7 +208,8 @@ add_executable(landwar
     src/ui/panels/MessagePanel.cpp
     src/ui/panels/PanelManager.cpp
     src/ui/panels/StatsPanel.cpp
-    src/ui/panels/TechPanel.cpp)
+    src/ui/panels/TechPanel.cpp
+    src/ui/panels/TechText.cpp)
 target_include_directories(landwar PRIVATE src)
 target_link_libraries(landwar PRIVATE
     landwar_core
@@ -238,6 +242,7 @@ add_executable(landwar_tests
     tests/TestUtil.h
     tests/test_army.cpp
     tests/test_baseline.cpp
+    tests/test_baseline_report.cpp
     tests/test_buff.cpp
     tests/test_camera.cpp
     tests/test_capital.cpp
@@ -273,6 +278,7 @@ add_executable(landwar_tests
     tests/test_snapshot.cpp
     tests/test_stats.cpp
     tests/test_tech.cpp
+    tests/test_text.cpp
     tests/test_tiling.cpp
     tests/test_tiling_table.cpp
     tests/test_tint.cpp)

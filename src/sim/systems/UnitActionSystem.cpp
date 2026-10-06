@@ -25,7 +25,8 @@ void fire(Simulation& sim, MoveContext& ctx, entt::entity e, PeriodicAction acti
     const auto& pos = reg.get<comp::Position>(e);
     const auto& fid = reg.get<comp::FactionId>(e);
     const auto& ut = reg.get<comp::UnitType>(e);
-    const auto& udef = ctx.config.units[static_cast<size_t>(static_cast<int>(ut.type))];
+    // 武器 profile（buildings 规格 §5.4）：周期动作的射弹属性唯一来源。
+    const auto& weapon = ctx.config.unitWeapon(static_cast<int>(ut.type));
     // P8 弹幕：额外子弹数（mods.projectileCountExtra[兵种]；基线 0 → 行为不变）。
     const int extra =
         ctx.factions[static_cast<size_t>(fid.value)].mods.projectileCountExtra[static_cast<size_t>(
@@ -35,7 +36,7 @@ void fire(Simulation& sim, MoveContext& ctx, entt::entity e, PeriodicAction acti
             // 向正前方：兵当前朝向（0 RNG；反弹会改朝向，语义自洽）。
             const double angle = reg.get<comp::Velocity>(e).angle;
             SpawnSystem::spawnProjectile(sim, pos.x, pos.y, fid.value, ut.type, angle,
-                                         udef.bulletSpeed);
+                                         weapon.bulletSpeed);
             break;
         }
         case PeriodicAction::fireShotgun: {
@@ -44,15 +45,15 @@ void fire(Simulation& sim, MoveContext& ctx, entt::entity e, PeriodicAction acti
             // 抖动 ≤ 半角（frac≤1）→ 最外两颗必分居朝向两侧，不可能全偏一侧（轻度规避堆叠）。
             // 每颗 2 次 RNG：角度抖动 rng.range(-jitter,jitter) 后速度 rng.range(...)（顺序固定）。
             const double center = reg.get<comp::Velocity>(e).angle;
-            const double half = kPi * udef.bulletSpreadPIFrac / 2.0;
-            const int n = udef.bulletCount + extra;  // P8 弹幕：额外子弹
+            const double half = kPi * weapon.bulletSpreadPIFrac / 2.0;
+            const int n = weapon.bulletCount + extra;  // P8 弹幕：额外子弹
             for (int i = 0; i < n; ++i) {
                 double nominal = center;
                 if (n > 1) nominal = center - half + (2.0 * half) * i / (n - 1);
-                const double jitter = udef.bulletSpreadJitterFrac * half;
+                const double jitter = weapon.bulletSpreadJitterFrac * half;
                 const double angle = nominal + ctx.rng.range(-jitter, jitter);
-                const double speed = ctx.rng.range(udef.bulletSpeed - udef.bulletSpeedJitter,
-                                                   udef.bulletSpeed + udef.bulletSpeedJitter);
+                const double speed = ctx.rng.range(weapon.bulletSpeed - weapon.bulletSpeedJitter,
+                                                   weapon.bulletSpeed + weapon.bulletSpeedJitter);
                 SpawnSystem::spawnProjectile(sim, pos.x, pos.y, fid.value, ut.type, angle, speed);
             }
             break;

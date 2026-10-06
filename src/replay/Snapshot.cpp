@@ -751,11 +751,13 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
             reg.emplace<comp::MountainState>(e, ej.at("inMountain").get<bool>());
             reg.emplace<comp::MoveCarry>(e, comp::MoveCarry{ej.at("moveCarry").get<double>()});
             reg.emplace<comp::AllyGate>(e, comp::AllyGate{ej.at("allyGate").get<double>()});
-            // P9 行为：静态字段从兵种定义重填（与 spawnArmy 一致），仅 counter 从快照恢复。
+            // P9 行为：静态字段从兵种定义 + 武器 profile 重填（与 spawnArmy 一致），
+            // 仅 counter 从快照恢复。
             const int armyType = ej.at("type").get<int>();
             const auto& udef = sim.config_.units[static_cast<size_t>(armyType)];
-            reg.emplace<comp::Behavior>(e, comp::Behavior{udef.deathEffect, udef.periodic,
-                                                          udef.periodTicks,
+            const auto& weapon = sim.config().unitWeapon(armyType);
+            reg.emplace<comp::Behavior>(e, comp::Behavior{udef.deathEffect, weapon.periodic,
+                                                          weapon.periodTicks,
                                                            ej.at("periodCounter").get<int>()});
             if (ej.at("dead").get<bool>()) reg.emplace<comp::Dead>(e);
         } else {  // 特效
