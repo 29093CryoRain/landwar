@@ -3,54 +3,365 @@
   "title": "Landwar render.jsonc",
   "type": "object",
   "additionalProperties": false,
-  "patternProperties": {"^_": {}},
-  "required": ["render"],
+  "patternProperties": {
+    "^_": {}
+  },
+  "required": [
+    "render"
+  ],
   "properties": {
     "render": {
       "type": "object",
       "additionalProperties": false,
-      "patternProperties": {"^_": {}},
-      "required": ["windowWidth", "windowHeight", "armyDrawSize", "tile", "mountain", "city", "capital", "player"],
+      "patternProperties": {
+        "^_": {}
+      },
+      "required": [
+        "windowWidth",
+        "windowHeight",
+        "armyDrawSize",
+        "tile",
+        "mountain",
+        "city",
+        "capital",
+        "player",
+        "river",
+        "building"
+      ],
       "properties": {
-        "windowWidth": {"type": "integer", "exclusiveMinimum": 0},
-        "windowHeight": {"type": "integer", "exclusiveMinimum": 0},
-        "armyDrawSize": {"type": "integer", "exclusiveMinimum": 0},
+        "windowWidth": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "windowHeight": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "armyDrawSize": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
         "tile": {
-          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
-          "required": ["primary", "secondary", "white", "variation"],
-          "properties": {"primary": {"type": "number", "minimum": 0}, "secondary": {"type": "number", "minimum": 0}, "white": {"type": "number", "minimum": 0}, "variation": {"type": "number", "minimum": 0}}
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "primary",
+            "secondary",
+            "white",
+            "variation"
+          ],
+          "properties": {
+            "primary": {
+              "type": "number",
+              "minimum": 0
+            },
+            "secondary": {
+              "type": "number",
+              "minimum": 0
+            },
+            "white": {
+              "type": "number",
+              "minimum": 0
+            },
+            "variation": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
         },
         "mountain": {
-          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
-          "required": ["sourceWidth", "sourceHeight", "strokeWidthPx", "areaReference", "segments", "colorDarken"],
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "sourceWidth",
+            "sourceHeight",
+            "strokeWidthPx",
+            "areaReference",
+            "segments",
+            "colorDarken"
+          ],
           "properties": {
-            "sourceWidth": {"type": "integer", "exclusiveMinimum": 0}, "sourceHeight": {"type": "integer", "exclusiveMinimum": 0},
-            "strokeWidthPx": {"type": "number", "exclusiveMinimum": 0}, "areaReference": {"type": "number", "exclusiveMinimum": 0},
-            "segments": {"type": "array", "items": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}}},
-            "colorDarken": {"type": "number", "minimum": 0, "maximum": 1}
+            "sourceWidth": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "sourceHeight": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "strokeWidthPx": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "areaReference": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "segments": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "items": {
+                  "type": "number"
+                }
+              }
+            },
+            "colorDarken": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
           }
         },
         "city": {
-          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
-          "required": ["lineMinCellPx", "lineThickness", "lineDarken", "iconDarken", "mix", "spawnArrow"],
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "lineMinCellPx",
+            "lineThickness",
+            "lineDarken",
+            "iconDarken",
+            "mix",
+            "spawnArrow"
+          ],
           "properties": {
-            "lineMinCellPx": {"type": "number", "exclusiveMinimum": 0}, "lineThickness": {"type": "number", "exclusiveMinimum": 0}, "lineDarken": {"type": "number", "minimum": 0, "maximum": 1}, "iconDarken": {"type": "number", "minimum": 0, "maximum": 1},
-            "mix": {"$ref": "#/$defs/rgbMix"}, "spawnArrow": {"$ref": "#/$defs/arrowMix"}
+            "lineMinCellPx": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "lineThickness": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "lineDarken": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "iconDarken": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "mix": {
+              "$ref": "#/$defs/rgbMix"
+            },
+            "spawnArrow": {
+              "$ref": "#/$defs/arrowMix"
+            }
           }
         },
         "capital": {
-          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["minIconSizePx", "lineThickness", "designatedAlpha"],
-          "properties": {"minIconSizePx": {"type": "integer", "exclusiveMinimum": 0}, "lineThickness": {"type": "number", "exclusiveMinimum": 0}, "designatedAlpha": {"type": "number", "minimum": 0, "maximum": 1}}
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "minIconSizePx",
+            "lineThickness",
+            "designatedAlpha"
+          ],
+          "properties": {
+            "minIconSizePx": {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            "lineThickness": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "designatedAlpha": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
         },
         "player": {
-          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["hoverCityRadius", "markerAlpha", "markerRotateSpeed", "markerRingMargin", "markerArrowGap"],
-          "properties": {"hoverCityRadius": {"type": "number", "exclusiveMinimum": 0}, "markerAlpha": {"type": "number", "minimum": 0, "maximum": 1}, "markerRotateSpeed": {"type": "number"}, "markerRingMargin": {"type": "number", "minimum": 0}, "markerArrowGap": {"type": "number", "minimum": 0}}
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "hoverCityRadius",
+            "markerAlpha",
+            "markerRotateSpeed",
+            "markerRingMargin",
+            "markerArrowGap"
+          ],
+          "properties": {
+            "hoverCityRadius": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "markerAlpha": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "markerRotateSpeed": {
+              "type": "number"
+            },
+            "markerRingMargin": {
+              "type": "number",
+              "minimum": 0
+            },
+            "markerArrowGap": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "building": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "ghostAlpha",
+            "dir"
+          ],
+          "properties": {
+            "ghostAlpha": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "dir": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "river": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^_": {}
+          },
+          "required": [
+            "widthU",
+            "color",
+            "minPx",
+            "minCellPx"
+          ],
+          "properties": {
+            "widthU": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "color": {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              ],
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "minPx": {
+              "type": "number",
+              "minimum": 0
+            },
+            "minCellPx": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
         }
       }
     }
   },
   "$defs": {
-    "rgbMix": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["primary", "secondary", "black"], "properties": {"primary": {"type": "number", "minimum": 0, "maximum": 1}, "secondary": {"type": "number", "minimum": 0, "maximum": 1}, "black": {"type": "number", "minimum": 0, "maximum": 1}}},
-    "arrowMix": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["primary", "secondary", "black", "areaDivisor"], "properties": {"primary": {"type": "number", "minimum": 0, "maximum": 1}, "secondary": {"type": "number", "minimum": 0, "maximum": 1}, "black": {"type": "number", "minimum": 0, "maximum": 1}, "areaDivisor": {"type": "number", "exclusiveMinimum": 0}}}
+    "rgbMix": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": {}
+      },
+      "required": [
+        "primary",
+        "secondary",
+        "black"
+      ],
+      "properties": {
+        "primary": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "secondary": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "black": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "arrowMix": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^_": {}
+      },
+      "required": [
+        "primary",
+        "secondary",
+        "black",
+        "areaDivisor"
+      ],
+      "properties": {
+        "primary": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "secondary": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "black": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "areaDivisor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
   }
 }

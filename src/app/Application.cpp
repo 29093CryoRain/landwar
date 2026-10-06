@@ -286,7 +286,22 @@ void Application::renderFrame() {
         std::vector<int> ghostCells, ghostTypes;
         std::vector<char> invalidFlags;
         collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags);
-        buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags);
+        // 方向箭头（规格 §6.5）：已建成的需方向建筑画朝向；方向拖拽阶段为每个已选格
+        // 各画一个指向同一鼠标点的箭头（实时更新）。
+        std::vector<render::BuildingRenderer::ArrowRequest> arrows;
+        const auto& map = sim_.map();
+        for (int id = 0; id < map.buildingCount(); ++id) {
+            const Building& b = map.building(id);
+            if (b.id < 0) continue;
+            if (!sim_.config().buildingDef(b.type).needsFacing) continue;
+            arrows.push_back({b.cellIndex, b.facingRad, b.ownerId});
+        }
+        if (directionDragging_) {
+            for (int cell : pendingPlaceCells_)
+                arrows.push_back({cell, directionRad_, playerFactionId()});
+        }
+        buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags,
+                               arrows);
     }
     armyRenderer_->draw(sim_);  // （2026-08 废除环绕：仅主位置单绘制）
     projectileRenderer_->draw(sim_);  // P9：子弹（兵上、特效下）

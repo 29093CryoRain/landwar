@@ -43,21 +43,33 @@ public:
         int dstW = 0, dstH = 0;
         int sizeIndex = 0;   // TintCache LOD 档（须与 dstW 一起用，防放大发糊）
     };
+    // 方向箭头（需方向建筑：炮塔/转向塔）。规格 §6.5/§7：**地图内只画方向箭头**，
+    // 数值与文本信息进主面板"点选"区块（项目无世界内文本渲染）。
+    // 方向拖拽阶段（多格选择）为每格各画一个指向同一鼠标点的箭头 → 一次传多条。
+    struct ArrowRequest {
+        int cellIndex = -1;
+        double angleRad = 0.0;
+        int colorIndex = 0;  // 势力色下标（= Building.ownerId；幽灵 = 玩家势力）
+    };
     struct Frame {
         std::vector<Sprite> sprites;       // 已建成建筑
         std::vector<Sprite> ghosts;        // 半透明（预放置幽灵 + 队列中未建成的规划项）
         std::vector<Sprite> invalidMarks;  // ❌ 覆盖图（不可建造的幽灵位置）
+        std::vector<Sprite> arrows;        // 方向箭头（type 复用为 colorIndex，见 drawFrame）
     };
     // 计算当前相机/配置下的绘制命令。
     // ghostCells/ghostTypes：额外半透明项（玩家预放置幽灵；长度须一致）。
     // invalidFlags：与 ghostCells 等长；true → 该幽灵额外叠 ❌。
+    // arrows：方向箭头（已建成建筑的朝向 + 预放置方向拖拽）。
     Frame compute(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
                   const std::vector<int>& ghostTypes = {},
-                  const std::vector<char>& invalidFlags = {}) const;
+                  const std::vector<char>& invalidFlags = {},
+                  const std::vector<ArrowRequest>& arrows = {}) const;
 
     void draw(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
               const std::vector<int>& ghostTypes = {},
-              const std::vector<char>& invalidFlags = {});
+              const std::vector<char>& invalidFlags = {},
+              const std::vector<ArrowRequest>& arrows = {});
     void drawFrame(const Frame& frame, const Config& cfg);
 
     void release();

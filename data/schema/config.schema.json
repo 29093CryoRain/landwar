@@ -2,11 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://landwar.local/config.schema.json",
   "title": "Landwar config.jsonc",
-  "description": "Schema for the core config.jsonc file. The render, techs, factions and units fragments have their own schemas; runtime validation remains authoritative for cross-field rules.",
+  "description": "Schema for the core config.jsonc file. The render, techs, factions, units and texts fragments have their own schemas; runtime validation remains authoritative for cross-field rules.",
   "type": "object",
   "additionalProperties": false,
   "patternProperties": {"^_": {}},
-  "required": ["map", "army", "sea", "terrain", "effect", "projectile", "economy", "city", "capital", "sim", "ui"],
+  "required": ["map", "army", "sea", "terrain", "effect", "projectile", "economy", "city", "capital", "sim", "ui", "weapons", "buildings"],
   "$defs": {
     "positive": {"type": "number", "exclusiveMinimum": 0},
     "nonNegative": {"type": "number", "minimum": 0},
@@ -16,6 +16,18 @@
       "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
       "required": ["blockSize", "panelWidth", "capitalMinDistance", "cityMountainWeight", "forceCoastRangeMultiplier", "forceCoastStrengthMultiplier", "tiling"],
       "properties": {
+    "weapons": {"type": "array", "items": {"$ref": "#/$defs/weapon"}},
+    "buildings": {"type": "array", "items": {"$ref": "#/$defs/building"}},
+    "buildingsCfg": {
+      "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
+      "required": ["queueLimit", "placementSampleCount", "facingSampleCount", "directionSimDistance"],
+      "properties": {
+        "queueLimit": {"type": "integer", "exclusiveMinimum": 0},
+        "placementSampleCount": {"type": "integer", "exclusiveMinimum": 0},
+        "facingSampleCount": {"type": "integer", "exclusiveMinimum": 0},
+        "directionSimDistance": {"type": "integer", "exclusiveMinimum": 0}
+      }
+    },
         "blockSize": {"type": "integer", "exclusiveMinimum": 0}, "panelWidth": {"type": "integer", "minimum": 0}, "capitalMinDistance": {"type": "integer", "minimum": 0},
         "cityMountainWeight": {"$ref": "#/$defs/nonNegative"}, "forceCoastRangeMultiplier": {"$ref": "#/$defs/nonNegative"}, "forceCoastStrengthMultiplier": {"$ref": "#/$defs/nonNegative"},
         "tiling": {"type": "string", "enum": ["square", "hex", "tri", "arch_33336", "arch_33434", "arch_3464", "arch_3636", "arch_31212", "arch_4612", "arch_488", "laves_3636", "laves_31212", "laves_4612", "laves_488", "laves_33434", "laves_33336", "laves_3464"]}
@@ -36,6 +48,31 @@
     "allyGate": {
       "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["leakPerCell", "tolerancePerCell", "alarmThreshold"],
       "properties": {"leakPerCell": {"$ref": "#/$defs/nonNegative"}, "tolerancePerCell": {"$ref": "#/$defs/nonNegative"}, "alarmThreshold": {"$ref": "#/$defs/positive"}}
+    },
+    "weapon": {
+      "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["id"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "periodic": {"type": "string", "enum": ["none", "pistol", "shotgun", "turret"]},
+        "periodTicks": {"type": "integer", "minimum": 0},
+        "bulletSpeed": {"$ref": "#/$defs/nonNegative"}, "bulletSpeedJitter": {"$ref": "#/$defs/nonNegative"},
+        "bulletCount": {"type": "integer", "exclusiveMinimum": 0},
+        "bulletLifespanTicks": {"type": "integer", "minimum": 0},
+        "bulletSize": {"$ref": "#/$defs/positive"},
+        "bulletSpreadPIFrac": {"$ref": "#/$defs/nonNegative"}, "bulletSpreadJitterFrac": {"$ref": "#/$defs/nonNegative"}
+      }
+    },
+    "building": {
+      "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "enum": ["turret", "harbor", "turn_tower", "ammo_depot"]},
+        "cost": {"$ref": "#/$defs/nonNegative"}, "scale": {"$ref": "#/$defs/positive"}, "yOffset": {"type": "number"},
+        "aiEnabled": {"type": "boolean"}, "aiPreference": {"type": "number"},
+        "needsFacing": {"type": "boolean"}, "requiresCoastal": {"type": "boolean"}, "turnToFacing": {"type": "boolean"},
+        "weapon": {"type": "string"},
+        "onDestroy": {"type": "array", "items": {"type": "string", "enum": ["none", "bomb", "laser", "mine"]}},
+        "placement": {"type": "string"}
+      }
     },
     "unit": {
       "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["type"],

@@ -18,6 +18,8 @@ namespace {
 // 层级/贴图常量。
 constexpr int kTerrainTexSize = 128;  // 与 CityRenderer 同档（城市/山/建筑共用 128/64/32/16）
 constexpr const char* kInvalidName = "invalid";
+// 方向箭头长度（世界单位 U；1 格 = 1.0 U，故 0.9 U 略短于一格，不压到邻格）。
+constexpr double kArrowLenCells = 0.9;
 
 std::string buildingPath(const std::string& dir, const std::string& name) {
     return dir + "/" + name + ".png";
@@ -71,7 +73,8 @@ int BuildingRenderer::iconHeight(int buildingType) const {
 BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& cfg,
                                                   const std::vector<int>& ghostCells,
                                                   const std::vector<int>& ghostTypes,
-                                                  const std::vector<char>& invalidFlags) const {
+                                                  const std::vector<char>& invalidFlags,
+                                                  const std::vector<ArrowRequest>& arrows) const {
     Frame frame;
     const double cellPx = cam_.cellPx();
     const auto pushSprite = [&](std::vector<Sprite>& out, int type, int owner, int cellIndex) {
@@ -103,6 +106,24 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
         out.push_back(s);
     };
 
+    // 方向箭头（炮塔/转向塔）：从格中心指向 angleRad，长度 1 格的一小段（世界量 → 随缩放）。
+    // 用 Sprite 承载（type = colorIndex、sizeIndex = 箭头方向量化无关 → 直接存角度进 dstW/dstH
+    // 会丢精度，故这里把角度放进 sizeIndex 之外的字段：见 drawFrame 的 angle 约定）。
+    for (const ArrowRequest& req : arrows) {
+        if (req.cellIndex < 0 || req.cellIndex >= map.cellCount()) continue;
+        double wx = 0.0, wy = 0.0;
+        map.cellCenter(req.cellIndex, wx, wy);
+        if (!isVisibleOnScreen(cam_, wx, wy, kArrowLenCells)) continue;
+        Sprite s;
+        s.type = -2;  // 哨兵：方向箭头（区别于 -1 = ❌ 覆盖图）
+        s.colorIndex = req.colorIndex;
+        s.cx = static_cast<int>(std::lround(cam_.toScreenX(wx)));
+        s.cy = static_cast<int>(std::lround(cam_.toScreenY(wy)));
+        s.dstW = static_cast<int>(std::lround(kArrowLenCells * cellPx));  // 箭头长度（px）
+        s.dstH = static_cast<int>(std::lround(req.angleRad * 10000.0));   // 角度（0.0001 rad 量化）
+        s.sizeIndex = 0;
+        frame.arrows.push_back(s);
+    }
     // 已建成建筑（注册表顺序 = 建造顺序；跳过墓碑）。
     for (int id = 0; id < map.buildingCount(); ++id) {
         const Building& b = map.building(id);
@@ -144,8 +165,9 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
 void BuildingRenderer::draw(const Map& map, const Config& cfg,
                             const std::vector<int>& ghostCells,
                             const std::vector<int>& ghostTypes,
-                            const std::vector<char>& invalidFlags) {
-    drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags), cfg);
+                            const std::vector<char>& invalidFlags,
+                            const std::vector<ArrowRequest>& arrows) {
+    drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows), cfg);
 }
 
 void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
@@ -173,6 +195,37 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
     for (const Sprite& s : frame.sprites) blit(s, /*ghost=*/false);
     for (const Sprite& s : frame.ghosts) blit(s, /*ghost=*/true);
     for (const Sprite& s : frame.invalidMarks) blit(s, /*ghost=*/true);
+    // 方向箭头：实心三角形（尖端朝 angleRad 方向），颜色 = 势力色 × 0.8（与玩家指示同口径）。
+    for (const Sprite& s : frame.arrows) {
+        if (s.dstW <= 2) continue;
+        const double angle = static_cast<double>(s.dstH) / 10000.0;
+        const double len = static_cast<double>(s.dstW);
+        const double halfW = len * 0.35;
+        const double cx = static_cast<double>(s.cx), cy = static_cast<double>(s.cy);
+        const double dx = std::cos(angle), dy = std::sin(angle);
+        const double px = -dy, py = dx;  // 垂线
+        // 尖端在格中心 + len/2 处，尾端在中心 - len/2 处（箭头以格中心为轴）。
+        // 箭头形状：尖端（格中心 + len/2）+ 两个倒钩角（-len/10 处、±halfW）+ 尾凹（-len/2）。
+        const double tipX = cx + dx * len * 0.5, tipY = cy + dy * len * 0.5;
+        const double barbX = cx - dx * len * 0.1, barbY = cy - dy * len * 0.1;
+        const double tailX = cx - dx * len * 0.5, tailY = cy - dy * len * 0.5;
+        const std::array<int, 3> base =
+            s.colorIndex >= 0 && s.colorIndex < static_cast<int>(colors_.size())
+                ? scaledColor(colors_[static_cast<size_t>(s.colorIndex)], 0.8)
+                : std::array<int, 3>{255, 255, 255};
+        const SDL_Color col{static_cast<Uint8>(base[0]), static_cast<Uint8>(base[1]),
+                            static_cast<Uint8>(base[2]), 235};
+        const SDL_Vertex verts[4] = {
+            {{static_cast<float>(tipX), static_cast<float>(tipY)}, col, {0.0f, 0.0f}},
+            {{static_cast<float>(barbX + px * halfW), static_cast<float>(barbY + py * halfW)}, col,
+             {0.0f, 0.0f}},
+            {{static_cast<float>(tailX), static_cast<float>(tailY)}, col, {0.0f, 0.0f}},
+            {{static_cast<float>(barbX - px * halfW), static_cast<float>(barbY - py * halfW)}, col,
+             {0.0f, 0.0f}},
+        };
+        const int idx[6] = {0, 1, 2, 0, 2, 3};
+        SDL_RenderGeometry(ren_, nullptr, verts, 4, idx, 6);
+    }
 }
 
 void BuildingRenderer::release() {

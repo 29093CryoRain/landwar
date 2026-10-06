@@ -68,8 +68,9 @@ Copy-RequiredFile "CHANGELOG.md"
 Copy-RequiredFile "地图编辑器说明.md"
 
 $configFiles = @(
-    "config.jsonc", "render.jsonc", "techs.jsonc", "factions.jsonc", "weapons.jsonc", "units.jsonc",
-    "texts.jsonc", "techs.csv", "factions.csv", "weapons.csv", "units.csv", "texts.csv",
+    "config.jsonc", "render.jsonc", "techs.jsonc", "factions.jsonc", "weapons.jsonc",
+    "buildings.jsonc", "units.jsonc", "texts.jsonc",
+    "techs.csv", "factions.csv", "weapons.csv", "buildings.csv", "units.csv", "texts.csv",
     "city_shapes.jsonc", "city_icon_fits.jsonc"
 )
 foreach ($file in $configFiles) {
@@ -86,8 +87,8 @@ foreach ($file in $configFiles) {
 New-Item -ItemType Directory -Path (Join-Path $OutputDir "data\maps") -Force | Out-Null
 $schemaFiles = @(
     "config.schema.json", "render.schema.json", "techs.schema.json", "factions.schema.json",
-    "weapons.schema.json", "units.schema.json", "texts.schema.json", "city_shapes.schema.json",
-    "city_icon_fits.schema.json"
+    "weapons.schema.json", "buildings.schema.json", "units.schema.json", "texts.schema.json",
+    "city_shapes.schema.json", "city_icon_fits.schema.json"
 )
 foreach ($file in $schemaFiles) {
     Copy-RequiredFile (Join-Path "data" (Join-Path "schema" $file))
@@ -97,10 +98,13 @@ $imageFiles = @("army_base.png", "ring.png", "arrow.png", "arrow2.png")
 foreach ($file in $imageFiles) {
     Copy-RequiredFile (Join-Path "data" $file)
 }
-Get-ChildItem -LiteralPath (Join-Path $data "tower") -Filter "*.png" -File | ForEach-Object {
-    $destination = Join-Path $OutputDir (Join-Path "data" (Join-Path "tower" $_.Name))
-    New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
-    Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
+# 贴图子目录整体复制（tower/ = 城市等级塔与首都；building/ = 建筑与 ❌ 覆盖图）。
+foreach ($sub in @("tower", "building")) {
+    Get-ChildItem -LiteralPath (Join-Path $data $sub) -Filter "*.png" -File | ForEach-Object {
+        $destination = Join-Path $OutputDir (Join-Path "data" (Join-Path $sub $_.Name))
+        New-Item -ItemType Directory -Path (Split-Path -Parent $destination) -Force | Out-Null
+        Copy-Item -LiteralPath $_.FullName -Destination $destination -Force
+    }
 }
 
 $launcher = "@echo off`r`nchcp 65001 >nul`r`ncd /d `"%~dp0`"`r`n`"%~dp0landwar.exe`"`r`n"
