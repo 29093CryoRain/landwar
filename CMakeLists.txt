@@ -247,6 +247,7 @@ add_executable(landwar_tests
     tests/test_baseline.cpp
     tests/test_baseline_report.cpp
     tests/test_building.cpp
+    tests/test_building_render.cpp
     tests/test_buff.cpp
     tests/test_camera.cpp
     tests/test_capital.cpp

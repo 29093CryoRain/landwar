@@ -28,6 +28,9 @@ public:
 
     // 烘焙每类型的势力色贴图（cfg.factions 下标即势力 id，含中立 0）。可重复调用（F5/F7）。
     void bake(const Config& cfg);
+    // 纯几何单测钩子：直接指定某类型的源图尺寸（模拟 bake 记录的 srcW/srcH）。
+    void setSourceSizeForTest(int buildingType, int srcW, int srcH);
+    void setInvalidSourceSizeForTest(int srcW, int srcH);
     void reloadColors(const Config& cfg) { bake(cfg); }
     // 面板图标：玩家势力色下的某建筑类型贴图（未加载 → nullptr）。供主面板建筑行用。
     SDL_Texture* iconTexture(int buildingType, int factionId) const;
@@ -42,6 +45,9 @@ public:
         int cx = 0, cy = 0;  // 屏幕中心（像素，= 格中心 + yOffset 后的投影）
         int dstW = 0, dstH = 0;
         int sizeIndex = 0;   // TintCache LOD 档（须与 dstW 一起用，防放大发糊）
+        // 方向箭头（type == -2）专用：朝向弧度（其余绘制项为 0）。不留量化精度损失——
+        // 已建成建筑的箭头必须精确复现 Building::facingRad（规格 §7）。
+        double angleRad = 0.0;
     };
     // 方向箭头（需方向建筑：炮塔/转向塔）。规格 §6.5/§7：**地图内只画方向箭头**，
     // 数值与文本信息进主面板"点选"区块（项目无世界内文本渲染）。

@@ -54,6 +54,17 @@ void BuildingRenderer::bake(const Config& cfg) {
     invalidH_ = invalid_.height();
 }
 
+void BuildingRenderer::setSourceSizeForTest(int buildingType, int srcW, int srcH) {
+    if (buildingType < 0 || buildingType >= kBuildingTypeCount) return;
+    srcW_[static_cast<size_t>(buildingType)] = srcW;
+    srcH_[static_cast<size_t>(buildingType)] = srcH;
+}
+
+void BuildingRenderer::setInvalidSourceSizeForTest(int srcW, int srcH) {
+    invalidW_ = srcW;
+    invalidH_ = srcH;
+}
+
 SDL_Texture* BuildingRenderer::iconTexture(int buildingType, int factionId) const {
     if (buildingType < 0 || buildingType >= kBuildingTypeCount) return nullptr;
     if (factionId < 0 || factionId >= static_cast<int>(colors_.size())) return nullptr;
@@ -120,7 +131,8 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
         s.cx = static_cast<int>(std::lround(cam_.toScreenX(wx)));
         s.cy = static_cast<int>(std::lround(cam_.toScreenY(wy)));
         s.dstW = static_cast<int>(std::lround(kArrowLenCells * cellPx));  // 箭头长度（px）
-        s.dstH = static_cast<int>(std::lround(req.angleRad * 10000.0));   // 角度（0.0001 rad 量化）
+        s.dstH = s.dstW;                                                   // 未用（保留同宽便于调试）
+        s.angleRad = req.angleRad;
         s.sizeIndex = 0;
         frame.arrows.push_back(s);
     }
@@ -198,7 +210,7 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
     // 方向箭头：实心三角形（尖端朝 angleRad 方向），颜色 = 势力色 × 0.8（与玩家指示同口径）。
     for (const Sprite& s : frame.arrows) {
         if (s.dstW <= 2) continue;
-        const double angle = static_cast<double>(s.dstH) / 10000.0;
+        const double angle = s.angleRad;
         const double len = static_cast<double>(s.dstW);
         const double halfW = len * 0.35;
         const double cx = static_cast<double>(s.cx), cy = static_cast<double>(s.cy);
