@@ -517,6 +517,18 @@ bool applyCsvSidecarForSection(const std::string& section, Json& fragment,
                    {"bounceMult", "bounceMult", CsvCell::Number},
                    {"visualRadius", "visualRadius", CsvCell::Number},
                    {"weapon", "weapon", CsvCell::String}};
+    } else if (section == "buildings") {
+        // 建筑（规格 §5.1）：CSV 提供 type 与全部单值列，jsonc 覆盖行为参数。
+        // aiEnabled 在 CSV 里是 true/false 文本 → 用 String 列承载，解析时按 "true" 判真。
+        csvFile = "buildings.csv";
+        joinKey = "type";
+        arrayKey = "";
+        columns = {{"type", "type", CsvCell::String},
+                   {"cost", "cost", CsvCell::Number},
+                   {"scale", "scale", CsvCell::Number},
+                   {"yOffset", "yOffset", CsvCell::Number},
+                   {"aiEnabled", "aiEnabled", CsvCell::String},
+                   {"aiPreference", "aiPreference", CsvCell::Number}};
     } else if (section == "weapons") {
         // 武器 profile（buildings 规格 §5.4）：CSV 提供 id 与全部单值列，jsonc 为空覆盖层。
         csvFile = "weapons.csv";
@@ -636,22 +648,8 @@ std::string unitName(int idx) {
     }
 }
 
-// P9 行为枚举字符串映射（config JSON ↔ 枚举）。未知值回退默认（none）。
-std::string deathEffectName(DeathEffect de) {
-    switch (de) {
-        case DeathEffect::laser: return "laser";
-        case DeathEffect::bomb: return "bomb";
-        case DeathEffect::mine: return "mine";
-        case DeathEffect::none: return "none";
-    }
-    return "none";
-}
-DeathEffect deathEffectFromName(const std::string& s) {
-    if (s == "laser") return DeathEffect::laser;
-    if (s == "bomb") return DeathEffect::bomb;
-    if (s == "mine") return DeathEffect::mine;
-    return DeathEffect::none;
-}
+// 死亡特效名 ↔ 枚举的唯一映射在 core/GameDefs.h（建筑 onDestroy 与 units.deathEffect 共用）。
+// 周期动作名 ↔ 枚举（武器 profile 与 units 共用）。
 std::string periodicName(PeriodicAction p) {
     switch (p) {
         case PeriodicAction::firePistol: return "pistol";
@@ -682,6 +680,7 @@ const std::vector<TextCategorySpec>& textCategoryRegistry() {
         {"tech", {"desc", "detail", "effects"}},  // name = techs.jsonc 的 id
         {"buff", {"template"}},                   // name = BuffType 枚举名（kBuffTypeTable）
         {"unit", {"displayName"}},                // name = ArmyType 名 + 保留名 all
+        {"building", {"displayName", "desc", "detail"}},  // name = BuildingType 配置名
         // 预留（文本系统扩展 §6）：行为/规则/界面的运行期词汇表尚未落地，先只校验 category 与
         // tag，名字域待对应系统（行为列表 / 规则系统 / ui 抽取）实现后收紧。
         {"behavior", {"template"}},
@@ -709,6 +708,10 @@ bool textNameKnown(const std::string& category, const std::string& name,
     if (category == "unit")
         // 保留名 all = param=-1（全兵种）时 {unit} 的默认显示名，见 .docs/文本系统扩展.md §4。
         return name == "all" || unitIndex(name) >= 0;
+    if (category == "building") {
+        BuildingType t{};
+        return buildingTypeFromName(name, t);
+    }
     return true;
 }
 
@@ -1243,9 +1246,9 @@ void validateConfigKeys(const Json& root) {
     using V = std::vector<std::string>;
     // 顶层。
     warnUnknownKeys(root,
-                    {"map", "army", "sea", "terrain", "units", "weapons", "factions", "effect",
-                     "projectile", "economy", "city", "capital", "sim", "render",
-                     "ui", "tech", "river", "allyGate", "texts"},
+                    {"map", "army", "sea", "terrain", "units", "weapons", "buildings",
+                     "buildingsCfg", "factions", "effect", "projectile", "economy", "city",
+                     "capital", "sim", "render", "ui", "tech", "river", "allyGate", "texts"},
                     "<root>");
     // texts：统一文本表条目（数组，2026-10）。
     if (root.contains("texts") && root["texts"].is_array()) {
@@ -1305,7 +1308,7 @@ void validateConfigKeys(const Json& root) {
     const Json& ren = obj("render");
     warnUnknownKeys(ren,
                      {"windowWidth", "windowHeight", "armyDrawSize", "city", "capital", "tile",
-                      "mountain", "player", "river"},
+                      "mountain", "player", "river", "building"},
                     "render");
     warnUnknownKeys(child(ren, "mountain"),
                     {"sourceWidth", "sourceHeight", "strokeWidthPx", "areaReference", "colorDarken",
@@ -1332,6 +1335,7 @@ void validateConfigKeys(const Json& root) {
                     "render.player");
     warnUnknownKeys(child(ren, "river"), {"widthU", "color", "minPx", "minCellPx"},
                      "render.river");
+    warnUnknownKeys(child(ren, "building"), {"ghostAlpha", "dir"}, "render.building");
     warnUnknownKeys(child(obj("river"), "gen"),
                     {"gradientWeight", "flowDownhill", "mouthWeight", "gmin", "gmax",
                      "gradientSmoothScale", "mountainSourceWeight", "maxStepsPerRiver", "sourceRetryPerRiver"},
@@ -1356,6 +1360,9 @@ void validateConfigKeys(const Json& root) {
     const V kWeaponKeys = {"id", "periodic", "periodTicks", "bulletSpeed",
                            "bulletSpeedJitter", "bulletCount", "bulletLifespanTicks",
                            "bulletSize", "bulletSpreadPIFrac", "bulletSpreadJitterFrac"};
+    const V kBuildingKeys = {"type", "cost", "scale", "yOffset", "aiEnabled", "aiPreference",
+                             "needsFacing", "requiresCoastal", "turnToFacing", "weapon",
+                             "onDestroy", "placement"};
     const V kFactionKeys = {"id", "name", "description", "nameColors", "color", "secondary",
                             "unitPreference", "buffs"};
     const V kTechKeys = {"id", "name", "levels", "preferenceUnits"};
@@ -1370,6 +1377,13 @@ void validateConfigKeys(const Json& root) {
     idx = 0;
     for (const auto& w : arrayOf("weapons"))
         warnUnknownKeys(w, kWeaponKeys, "weapons[" + std::to_string(idx++) + "]");
+    idx = 0;
+    for (const auto& b : arrayOf("buildings"))
+        warnUnknownKeys(b, kBuildingKeys, "buildings[" + std::to_string(idx++) + "]");
+    warnUnknownKeys(obj("buildingsCfg"),
+                    {"queueLimit", "placementSampleCount", "facingSampleCount",
+                     "directionSimDistance"},
+                    "buildingsCfg");
     idx = 0;
     for (const auto& f : arrayOf("factions")) {
         warnUnknownKeys(f, kFactionKeys, "factions[" + std::to_string(idx++) + "]");
@@ -1455,9 +1469,9 @@ void warnMissingKeys(const Json& obj, std::initializer_list<const char*> require
 // These are the stable scalar portions of each JSONC file. Sparse arrays such
 // as faction preferences intentionally remain optional and keep their defaults.
 void warnMissingConfigKeys(const Json& root) {
-    warnMissingKeys(root, {"map", "army", "sea", "terrain", "weapons", "units", "factions",
-                           "effect", "projectile", "economy", "city", "capital", "sim", "render",
-                           "ui", "tech", "river", "allyGate", "texts"}, "<root>");
+    warnMissingKeys(root, {"map", "army", "sea", "terrain", "weapons", "buildings", "units",
+                           "factions", "effect", "projectile", "economy", "city", "capital",
+                           "sim", "render", "ui", "tech", "river", "allyGate", "texts"}, "<root>");
     const auto object = [&root](const char* key) -> const Json& {
         static const Json empty = Json::object();
         return root.contains(key) && root[key].is_object() ? root[key] : empty;
@@ -1523,6 +1537,11 @@ void warnMissingConfigKeys(const Json& root) {
         int i = 0;
         for (const auto& weapon : root["weapons"])
             warnMissingKeys(weapon, {"id"}, "weapons[" + std::to_string(i++) + "]");
+    }
+    if (root.contains("buildings") && root["buildings"].is_array()) {
+        int i = 0;
+        for (const auto& b : root["buildings"])
+            warnMissingKeys(b, {"type"}, "buildings[" + std::to_string(i++) + "]");
     }
     if (root.contains("units") && root["units"].is_array()) {
         int i = 0;
@@ -1649,6 +1668,75 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
             getNum(gateJson, "tolerancePerCell", cfg.allyGate.tolerancePerCell);
         cfg.allyGate.alarmThreshold =
             getNum(gateJson, "alarmThreshold", cfg.allyGate.alarmThreshold);
+    }
+
+    // ---- buildings（建筑定义 + 建筑专属标量；建筑系统规格 §5）----
+    // 记录表（连接键 type）：**先于 units/weapons 的消费方**解析（建筑的 weapon 引用在后面校验）。
+    if (root.contains("buildings") && root["buildings"].is_array()) {
+        for (const auto& bj : root["buildings"]) {
+            if (!bj.is_object()) continue;
+            BuildingType type{};
+            if (!buildingTypeFromName(getStr(bj, "type", ""), type)) {
+                spdlog::warn("config buildings: unknown type '{}' ignored", getStr(bj, "type", ""));
+                continue;
+            }
+            auto& def = cfg.buildings[static_cast<size_t>(static_cast<int>(type))];
+            def.type = type;
+            def.cost = getNum(bj, "cost", def.cost);
+            def.scale = getNum(bj, "scale", def.scale);
+            def.yOffset = getNum(bj, "yOffset", def.yOffset);
+            // aiEnabled：CSV 是字符串 "true"/"false"，jsonc/内置也是同一形态；容错数字 0/1。
+            if (bj.contains("aiEnabled")) {
+                const Json& v = bj["aiEnabled"];
+                if (v.is_boolean()) def.aiEnabled = v.get<bool>() ? 1 : 0;
+                else if (v.is_number()) def.aiEnabled = v.get<double>() != 0.0 ? 1 : 0;
+                else if (v.is_string()) {
+                    const std::string t = v.get<std::string>();
+                    def.aiEnabled = (t == "true" || t == "1") ? 1 : 0;
+                }
+            }
+            def.aiPreference = getNum(bj, "aiPreference", def.aiPreference);
+            def.needsFacing = getBool(bj, "needsFacing", def.needsFacing);
+            def.requiresCoastal = getBool(bj, "requiresCoastal", def.requiresCoastal);
+            def.turnToFacing = getBool(bj, "turnToFacing", def.turnToFacing);
+            def.weapon = getStr(bj, "weapon", def.weapon);
+            if (bj.contains("onDestroy") && bj["onDestroy"].is_array()) {
+                def.onDestroy.clear();
+                for (const auto& e : bj["onDestroy"]) {
+                    if (!e.is_string()) continue;
+                    const DeathEffect de = deathEffectFromName(e.get<std::string>());
+                    if (de == DeathEffect::none) {
+                        spdlog::warn("config buildings: '{}' onDestroy entry '{}' is unknown/ignored",
+                                     buildingTypeName(type), e.get<std::string>());
+                        continue;
+                    }
+                    def.onDestroy.push_back(de);
+                }
+            }
+            const std::string placementName = getStr(bj, "placement", "");
+            if (!placementName.empty()) {
+                PlacementStrategy strategy{};
+                if (!placementStrategyFromName(placementName, strategy)) {
+                    // 未知策略 id：**记入错误集合**（规格 §5.2：不静默回退），validate 直接失败。
+                    cfg.buildingsCfg.unknownPlacements.push_back(
+                        buildingTypeName(type) + ":" + placementName);
+                } else {
+                    def.placement = strategy;
+                }
+            }
+        }
+    }
+    // 建筑专属标量（buildings 段的同级键；与定义数组同名会让出的键放这里）。
+    if (root.contains("buildingsCfg") && root["buildingsCfg"].is_object()) {
+        const auto& bc = root["buildingsCfg"];
+        cfg.buildingsCfg.queueLimit =
+            getInt(bc, "queueLimit", cfg.buildingsCfg.queueLimit);
+        cfg.buildingsCfg.placementSampleCount =
+            getInt(bc, "placementSampleCount", cfg.buildingsCfg.placementSampleCount);
+        cfg.buildingsCfg.facingSampleCount =
+            getInt(bc, "facingSampleCount", cfg.buildingsCfg.facingSampleCount);
+        cfg.buildingsCfg.directionSimDistance =
+            getInt(bc, "directionSimDistance", cfg.buildingsCfg.directionSimDistance);
     }
 
     // ---- weapons（武器 profile 表；buildings 规格 §5.4）----
@@ -2096,11 +2184,12 @@ Config Config::loadFromFile(const std::string& path, const std::string& fallback
         const auto fragmentPath = [&parent](const char* name) {
             return (parent / name).string();
         };
-        const std::array<std::pair<const char*, const char*>, 6> fragments = {{
+        const std::array<std::pair<const char*, const char*>, 7> fragments = {{
             {"render", "render.jsonc"},
             {"tech", "techs.jsonc"},
             {"factions", "factions.jsonc"},
             {"weapons", "weapons.jsonc"},
+            {"buildings", "buildings.jsonc"},
             {"units", "units.jsonc"},
             {"texts", "texts.jsonc"},
         }};
@@ -2164,11 +2253,12 @@ bool Config::validateFile(const std::string& path, std::string* err) {
     }
 
     const std::filesystem::path parent = std::filesystem::path(path).parent_path();
-    const std::array<std::pair<const char*, const char*>, 6> fragments = {{
+    const std::array<std::pair<const char*, const char*>, 7> fragments = {{
         {"render", "render.jsonc"},
         {"tech", "techs.jsonc"},
         {"factions", "factions.jsonc"},
         {"weapons", "weapons.jsonc"},
+        {"buildings", "buildings.jsonc"},
         {"units", "units.jsonc"},
         {"texts", "texts.jsonc"},
     }};
@@ -2291,6 +2381,28 @@ bool Config::validate(std::string* err) const {
         || !positive(allyGate.alarmThreshold))
         return fail("allyGate numeric range invalid");
 
+    // 建筑定义（规格 §5）：未知 placement id 直接失败（不静默回退）；数值域与引用校验。
+    if (!buildingsCfg.unknownPlacements.empty())
+        return fail("unknown building placement strategy '" + buildingsCfg.unknownPlacements.front()
+                    + "'");
+    if (buildingsCfg.queueLimit <= 0 || buildingsCfg.placementSampleCount <= 0
+        || buildingsCfg.facingSampleCount <= 0 || buildingsCfg.directionSimDistance <= 0)
+        return fail("buildingsCfg numeric range invalid");
+    for (int t = 0; t < kBuildingTypeCount; ++t) {
+        const Building& def = buildings[static_cast<size_t>(t)];
+        const std::string name = buildingTypeName(static_cast<BuildingType>(t));
+        if (def.type != static_cast<BuildingType>(t))
+            return fail("building '" + name + "' type field mismatches its index");
+        if (!nonNegative(def.cost) || !positive(def.scale) || !finite(def.yOffset)
+            || def.aiEnabled < 0 || def.aiEnabled > 1 || !finite(def.aiPreference))
+            return fail("building '" + name + "' numeric range invalid");
+        if (!def.weapon.empty() && weaponIndex(def.weapon) < 0)
+            return fail("building '" + name + "' weapon profile '" + def.weapon
+                        + "' is not defined in weapons");
+        // 需方向的建筑必须有放置策略可依；无策略且开启 AI 时无意义（配置错误早暴露）。
+        if (def.aiEnabled != 0 && def.placement == PlacementStrategy::none)
+            return fail("building '" + name + "' has aiEnabled but no placement strategy");
+    }
     // 武器 profile 表：id 非空且唯一；周期动作的参数域同旧兵种射弹字段。
     if (weapons.empty()) return fail("weapons table is empty");
     for (size_t i = 0; i < weapons.size(); ++i) {
@@ -2413,6 +2525,8 @@ bool Config::validate(std::string* err) const {
         render.river.color[0] < 0 || render.river.color[0] > 255 || render.river.color[1] < 0 ||
         render.river.color[1] > 255 || render.river.color[2] < 0 || render.river.color[2] > 255)
         return fail("render.river numeric range invalid");
+    if (!unitInterval(render.building.ghostAlpha) || render.building.dir.empty())
+        return fail("render.building numeric range invalid");
 
     const auto validateSet = [&](const City::TilingSet& set, const char* name) {
         if (set.levels.empty() || set.shapeLevelIndex.size() != set.shapes.size())
@@ -2631,6 +2745,30 @@ std::string Config::toJson() const {
     j["allyGate"] = {{"leakPerCell", allyGate.leakPerCell},
                      {"tolerancePerCell", allyGate.tolerancePerCell},
                      {"alarmThreshold", allyGate.alarmThreshold}};
+
+    // 建筑定义（与 loadConfigText 的 buildings 解析对称）。
+    j["buildings"] = Json::array();
+    for (int t = 0; t < kBuildingTypeCount; ++t) {
+        const Building& def = buildings[static_cast<size_t>(t)];
+        Json onDestroy = Json::array();
+        for (DeathEffect de : def.onDestroy) onDestroy.push_back(deathEffectName(de));
+        j["buildings"].push_back({{"type", buildingTypeName(static_cast<BuildingType>(t))},
+                                  {"cost", def.cost},
+                                  {"scale", def.scale},
+                                  {"yOffset", def.yOffset},
+                                  {"aiEnabled", def.aiEnabled != 0},
+                                  {"aiPreference", def.aiPreference},
+                                  {"needsFacing", def.needsFacing},
+                                  {"requiresCoastal", def.requiresCoastal},
+                                  {"turnToFacing", def.turnToFacing},
+                                  {"weapon", def.weapon},
+                                  {"onDestroy", std::move(onDestroy)},
+                                  {"placement", placementStrategyName(def.placement)}});
+    }
+    j["buildingsCfg"] = {{"queueLimit", buildingsCfg.queueLimit},
+                         {"placementSampleCount", buildingsCfg.placementSampleCount},
+                         {"facingSampleCount", buildingsCfg.facingSampleCount},
+                         {"directionSimDistance", buildingsCfg.directionSimDistance}};
 
     // 武器 profile 表（与 units 的 weapon 引用对称；键与 loadConfigText 的 weapons 解析一致）。
     j["weapons"] = Json::array();

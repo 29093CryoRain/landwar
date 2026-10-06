@@ -61,7 +61,10 @@ void solveBomb(CombatEffectContext& ctx, entt::entity e, std::vector<entt::entit
                     double ccx, ccy;
                     g.cellCenter(idx, ccx, ccy);
                     if (math::distance(ccx, ccy, pos.x, pos.y) < radius)
-                        conquerAtIndex(ctx.move, idx, fid.value, creator.unitType);
+                        conquerAtIndex(ctx.move, idx, fid.value, creator.unitType,
+                                       /*originIndex=*/-1,
+                                       /*sourceCategory=*/creator.sourceCategory,
+                                       /*attackerPosValid=*/true, creator.x, creator.y);
                 }
             }
         }
@@ -73,7 +76,7 @@ void solveBomb(CombatEffectContext& ctx, entt::entity e, std::vector<entt::entit
                 continue;  // 同势力 / 盟友不杀伤
             const auto& armyPos = reg.get<comp::Position>(a);
             markDead(ctx.move, a, armyPos.x, armyPos.y, creator.x, creator.y, creator.factionId,
-                     creator.unitType);  // P11：击杀 credit=创建者
+                     creator.unitType, creator.sourceCategory);  // P11：击杀 credit=创建者
         }
     }
     if (elapsedTicks > cfg.effect.bomb.lifetimeTicks) toDestroy.push_back(e);  // 消亡
@@ -210,7 +213,7 @@ void solveLaser(CombatEffectContext& ctx, entt::entity e, std::vector<entt::enti
             math::pointDistanceFromSegment(armyPos.x, armyPos.y, pos.x, pos.y, angle, length);
         if (dist <= reg.get<comp::Collider>(a).radius + killWidth) {
             markDead(ctx.move, a, armyPos.x, armyPos.y, creator.x, creator.y, creator.factionId,
-                     creator.unitType);  // P11：击杀 credit=创建者
+                     creator.unitType, creator.sourceCategory);  // P11：击杀 credit=创建者
         }
     }
 
@@ -219,7 +222,11 @@ void solveLaser(CombatEffectContext& ctx, entt::entity e, std::vector<entt::enti
     const double extendLimit = lstLength + laserCfg.extendPerTick;
     if (length < extendLimit) {
         if (goalCellIdx >= 0)
-            conquerAtIndex(ctx.move, goalCellIdx, fid.value, creator.unitType);  // P11：credit=创建者
+            // P11：credit=创建者；建筑 §3：攻占者位置 = 创建者位置（待拆记录/弹药库效果方向）。
+            conquerAtIndex(ctx.move, goalCellIdx, fid.value, creator.unitType,
+                           /*originIndex=*/-1,
+                           /*sourceCategory=*/creator.sourceCategory,
+                           /*attackerPosValid=*/true, creator.x, creator.y);
         finalLength = length;
     } else {
         finalLength = extendLimit;

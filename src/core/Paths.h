@@ -24,7 +24,8 @@ constexpr const char* kGeneratedMapDir = "userdata/maps";  // 随机地图生成
 constexpr const char* kScreenshotDir = "userdata/screenshots";  // 截图
 
 // ---- 默认文件路径（散落各处的字面量收敛到此，避免改一处漏一处）----
-// A 是 data/ 下可编辑主配置；B 是 data/default/ 下随发行版提供的只读备用配置。
+// A 是 data/ 下可编辑主配置；B 是 data/default/ 下的只读备用配置——**仓库不保留**，
+// 由 tools/package_release.ps1 在发布打包时从 A 生成到发行包；开发时缺 B 即用代码内置默认值。
 inline const std::string kDefaultConfigPath = "data/config.jsonc";
 inline const std::string kDefaultEditorMapPath = "data/maps/edited.landmap";
 inline const std::string kFallbackConfigPath = "data/default/config.jsonc";
@@ -34,10 +35,14 @@ inline const std::string kConfigSchemaDir = "data/schema";
 // 2026-09 起 units/factions/techs 三个"记录表"分片采用 CSV+JSONC 混合：
 //   units.csv / factions.csv / techs.csv 保存必填单值列，同名 .jsonc 是稀疏覆盖层；
 //   两者必须同目录成对出现（A=data/ 与 B=data/default/ 各一份）。
+// 2026-10 起统一文本表 texts.csv/texts.jsonc 走同一侧车机制（texts.jsonc 仅作存在标记，
+// 文案全部在 texts.csv）。
 inline const std::string kRenderConfigPath = "data/render.jsonc";
 inline const std::string kTechConfigPath = "data/techs.jsonc";
 inline const std::string kFactionsConfigPath = "data/factions.jsonc";
 inline const std::string kUnitsConfigPath = "data/units.jsonc";
+// 建筑贴图目录（建筑系统规格 §7：每类型一张 <type>.png + invalid.png；正式贴图替换同名文件即可）。
+inline const std::string kBuildingAssetDir = "data/building";
 // 全部密铺城市等级/形状表（2026-08-26 起外置；P1.2 含 square/hex/tri；tools/gen_city_shapes_json.py 生成）。
 inline const std::string kCityShapesPath = "data/city_shapes.jsonc";
 // 城市贴图预计算缩放/竖直平移表（2026-08-26 自 config.jsonc render.city 外置；由

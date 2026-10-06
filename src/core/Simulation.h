@@ -54,11 +54,26 @@ struct GameEvent {
 // cityX/cityY 为城市【几何中心】世界坐标（可为 .5 等小数；2026-08-07 用户要求选取坐标落在
 // 产兵城中央——产兵本身就在中心，选取也须以中心比对；旧版存锚点格 baseX/baseY，中心与
 // 锚点混淆）。比较用容差（中心匹配），不用 ==。
+// 选择类别（建筑系统 §6.1）：兵种选择与建筑选择**互斥**（同一时刻最多选其中一种），
+// 擦除是一种模式（不是 BuildingType）。active/factionId/cityX/cityY 原样保留
+// （ProductionAI 与 Application 仍在读）。
+enum class SelectKind : int {
+    none = 0,      // 未选（= 不产兵）
+    unit = 1,      // 选兵种（index = ArmyType）
+    building = 2,  // 选建筑（index = BuildingType）
+    erase = 3,     // 擦除模式（index 无意义）
+};
+
 struct PlayerIntent {
     bool active = false;         // 本局是否有玩家操控
     int factionId = 0;           // 玩家操控的势力 id
-    int selectedType = -1;       // 选定兵种（ArmyType 枚举值）；-1 = 未选
+    SelectKind kind = SelectKind::none;  // 当前选择类别（兵种/建筑/擦除互斥）
+    int index = -1;              // kind == unit → ArmyType；kind == building → BuildingType
     double cityX = -1.0, cityY = -1.0;  // 选定产兵城中心（世界坐标）；<0 = 未选
+    // 兼容读取：kind==unit 时的兵种下标（旧 selectedType 语义）；否则 -1。
+    int selectedType() const {
+        return kind == SelectKind::unit ? index : -1;
+    }
 };
 
 class Snapshot;  // replay/Snapshot.h：存档/读档需替换全部内部状态（Phase 6）
@@ -67,10 +82,12 @@ class Snapshot;  // replay/Snapshot.h：存档/读档需替换全部内部状态
 // 阶段名与顺序对应 tick() 内的调用顺序（见 Simulation.cpp tick）。
 enum class SimStage : int {
     Movement = 0,   // MovementSystem::update
+    BuildingReconcile,  // BuildingReconcileSystem::update（消费拆除记录；见建筑规格 §3）
     PendingSpawn,   // processPendingSpawns
-    UnitAction,     // UnitActionSystem::update
+    UnitAction,     // UnitActionSystem::update（兵的周期发射 + 炮塔周期射击）
     Projectile,     // ProjectileSystem::update
     Economy,        // EconomySystem::update
+    Building,       // BuildingSystem::update（队首结算 + AI 决策入队）
     Production,     // ProductionSystem::update
     CombatEffect,   // CombatEffectSystem::update
     Death,          // DeathSystem::flush
@@ -145,12 +162,24 @@ public:
     // 玩家产兵意图（P2）：外部输入，不进快照；headless/回放无意图 → 玩家势力不产兵。
     void setPlayerIntent(const PlayerIntent& intent) { playerIntent_ = intent; }
     const PlayerIntent& playerIntent() const { return playerIntent_; }
+    // ---- 建筑事项队列（建筑系统 §4；显式 API，与每帧重灌的 PlayerIntent 区分）----
+    // 玩家入队是**改变模拟状态的显式调用**（进快照）；PlayerIntent 只表达"当前选中什么"。
+    // 校验按规格 §4.2 在**入队时**判定：非法 → 返回 false（不静默丢弃）；队列满 → 告警 + false。
+    // 擦除的优先级在 UI 层：点击的格在队列中有建造项 → 直接删除该项（走 eraseQueuedOrder）。
+    bool enqueueBuildOrder(int factionId, const BuildOrder& order);
+    // 擦除队列中的建造项（不入队、不涉及费用、不退款）。返回是否真的删了一项。
+    bool eraseQueuedOrder(int factionId, int cellIndex);
+    // 待拆建筑记录（SimStage::BuildingReconcile 消费；见 world/Faction.h 的 PendingDemolition）。
+    std::vector<PendingDemolition>& pendingDemolitions() { return pendingDemolitions_; }
+    const std::vector<PendingDemolition>& pendingDemolitions() const { return pendingDemolitions_; }
     Rng& rng() { return *rng_; }
     const Rng& rng() const { return *rng_; }
     // 测试钩子：替换 RNG 实现（如 MockRng 固定 chance 分支）。
     void setRng(std::unique_ptr<Rng> rng) { rng_ = std::move(rng); }
     // 测试钩子：直接设定逻辑帧计数（经济公式单测等用；Phase 6 读档恢复时间时也会用到）。
     void setTickCount(std::uint64_t n) { tickCount_ = n; }
+    // 测试钩子：可写配置（单测要造"下海概率为 0"这类极端条件；正式代码只读 config()）。
+    Config& configForTest() { return config_; }
 
     Map& map() { return map_; }
     const Map& map() const { return map_; }
@@ -232,6 +261,8 @@ private:
     std::vector<int> selectedFactionIds_;  // 本局选入势力，顺序与选项/回合索引一致
     std::vector<int> turnOrder_;  // 选入势力列表下标的排列（原版 faction_solve_order）
     std::vector<PendingSpawn> pendingSpawns_;  // 势力8 免费兵待办（tick 末落地）
+    // 建筑系统 §3：格易主时只记录待拆建筑，由 SimStage::BuildingReconcile 消费（幂等）。
+    std::vector<PendingDemolition> pendingDemolitions_;
     std::vector<DeathEvent> deaths_;
     entt::registry registry_;
     SpatialHash spatialHash_;

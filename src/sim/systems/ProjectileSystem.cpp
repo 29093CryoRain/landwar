@@ -36,9 +36,11 @@ bool hitEnemyAt(MoveContext& ctx, entt::entity bullet, const comp::Position& pos
         const auto& aPos = ctx.registry.get<comp::Position>(a);
         const auto& aCol = ctx.registry.get<comp::Collider>(a);
         if (math::distance(aPos.x, aPos.y, pos.x, pos.y) < col.radius + aCol.radius) {
-            // P11：敌兵被子弹击杀 → credit 发射兵 (faction, type)；子弹自身消亡无击杀 credit。
+            // P11：敌兵被子弹击杀 → credit 发射者 (faction, type)；子弹自身消亡无击杀 credit。
+            // 建筑 §9：sourceCategory 区分发射者是兵还是建筑（炮塔子弹 credit 回建筑类别）。
             const int bulletType = static_cast<int>(ctx.registry.get<comp::UnitType>(bullet).type);
-            markDead(ctx, a, aPos.x, aPos.y, pos.x, pos.y, fid.value, bulletType);
+            const int category = ctx.registry.get<comp::Projectile>(bullet).sourceCategory;
+            markDead(ctx, a, aPos.x, aPos.y, pos.x, pos.y, fid.value, bulletType, category);
             markDead(ctx, bullet, pos.x, pos.y, aPos.x, aPos.y);
             return true;
         }

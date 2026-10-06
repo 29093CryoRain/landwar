@@ -15,7 +15,7 @@ namespace {
 // P11：Creator.unitType 记录死者兵种 → 特效击杀/占领 credit 链回该 (faction, unitType)。
 void spawnDeathEffects(Simulation& sim, const DeathEvent& d) {
     const auto& cfg = sim.config();
-    const comp::Creator creator{d.x, d.y, d.factionId, static_cast<int>(d.type)};
+    const comp::Creator creator{d.x, d.y, d.factionId, static_cast<int>(d.type), kCreditFromUnit};
     // P9 行为抽象：死亡特效来自 comp::Behavior（spawnArmy 由 config 填入）。
     // try_get 防手动建实体（无 Behavior）——回退 config 定义，行为与迁移前硬编码映射一致。
     const auto* bh = sim.registry().try_get<comp::Behavior>(d.entity);

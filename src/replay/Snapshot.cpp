@@ -25,7 +25,7 @@ namespace lw {
 namespace {
 using Json = nlohmann::json;
 
-constexpr int kSnapshotVersion = 15;  // v15：兵组件 allyGate（盟友边界闸门统计量）
+constexpr int kSnapshotVersion = 16;  // v16：建筑注册表 + 每势力建筑事项队列（建筑系统 §4.1）
                                       // v14：盟友 allianceId；v11：三种规则密铺统一使用周期块索引
                                       // v12：map.rivers（河流系统 §5.3）
                                       // v13：兵组件 moveCarry（过河停顿结转，二期反馈）
@@ -183,7 +183,7 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
     if (!objectMember(config, "map", "config.map") || !config.contains("units")
         || !config["units"].is_array() || !config.contains("factions")
         || !config["factions"].is_array())
-        return false;
+        return fail("config shape mismatch");
     const size_t factionCount = config["factions"].size();
     if (factionCount < 2 || factionCount > static_cast<size_t>(kMaxFactionCount))
         return fail("invalid faction count");
@@ -191,7 +191,8 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
     if (!integerMember(map, "width", "map.width") || !integerMember(map, "height", "map.height")
         || map["width"].get<int>() <= 0 || map["height"].get<int>() <= 0)
         return fail("invalid map dimensions");
-    for (const auto& key : {"capitalsX", "capitalsY", "capitalsB", "cells", "cities", "rivers"})
+    for (const auto& key :
+         {"capitalsX", "capitalsY", "capitalsB", "cells", "cities", "rivers", "buildings"})
         if (!arrayMember(map, key, (std::string("map.") + key).c_str())) return false;
     if (map["capitalsX"].size() != map["capitalsY"].size()
         || map["capitalsX"].size() != map["capitalsB"].size())
@@ -200,9 +201,20 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
         for (const auto& value : map[key])
             if (!value.is_number_integer()) return fail(std::string("bad ") + key);
     for (const auto& cell : map["cells"]) {
-        if (!cell.is_array() || cell.size() != 4 || !cell[0].is_number_integer()
-            || !cell[1].is_boolean() || !cell[2].is_boolean() || !cell[3].is_number_integer())
+        // 建筑 §2：格记录带 buildingId（v16 起为 5 元组）。
+        if (!cell.is_array() || cell.size() != 5 || !cell[0].is_number_integer()
+            || !cell[1].is_boolean() || !cell[2].is_boolean() || !cell[3].is_number_integer()
+            || !cell[4].is_number_integer())
             return fail("bad map cell");
+    }
+    // 建筑注册表：{id,type,owner,cell,facing,counter}。
+    for (const auto& b : map["buildings"]) {
+        if (!b.is_array() || b.size() != 6) return fail("bad building record");
+        for (int i = 0; i < 6; ++i)
+            if (!b[static_cast<size_t>(i)].is_number()) return fail("bad building record value");
+        if (!b[0].is_number_integer() || !b[1].is_number_integer() || !b[2].is_number_integer()
+            || !b[3].is_number_integer() || !b[5].is_number_integer())
+            return fail("bad building record integer");
     }
     for (const auto& city : map["cities"]) {
         if (!city.is_array() || city.size() != 12) return fail("bad city record");
@@ -237,7 +249,9 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
                                 "numArmyProduced", "economy", "economyRate", "techRate",
                                 "maxCityLevel", "freeArmyChance", "spawnAngle", "spawnAngleSet",
                                 "capital", "armyCost", "producedCost",
-                                "unitPreference", "cityIds", "tech"}) {
+                                "unitPreference", "cityIds", "tech",
+                                "buildingCount", "buildingCost", "buildingProducedCost",
+                                "buildingPreference", "buildQueue"}) {
             if (!faction.contains(key)) return fail(std::string("missing faction.") + key);
         }
         if (!faction["id"].is_number_integer()
@@ -262,6 +276,23 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
         for (const auto& key : {"armyCost", "producedCost", "unitPreference"})
             for (const auto& value : faction[key])
                 if (!value.is_number()) return fail(std::string("bad faction ") + key);
+        // 建筑 §4.1：队列/建筑数/建筑造价数组（长度 = 建筑类型数；队列项 = 4 元组）。
+        if (!faction["buildQueue"].is_array() || !faction["buildingCount"].is_number_integer())
+            return fail("bad faction buildQueue");
+        for (const auto& order : faction["buildQueue"]) {
+            if (!order.is_array() || order.size() != 4) return fail("bad build order record");
+            for (size_t i = 0; i < order.size(); ++i)
+                if (i != 3 && !order[i].is_number_integer())
+                    return fail("bad build order integer");
+            if (!order[3].is_number()) return fail("bad build order facing");
+        }
+        for (const auto& key : {"buildingCost", "buildingProducedCost", "buildingPreference"}) {
+            const Json& arr = faction[key];
+            if (!arr.is_array() || arr.size() != static_cast<size_t>(kBuildingTypeCount))
+                return fail(std::string("bad faction ") + key);
+            for (const auto& value : arr)
+                if (!value.is_number()) return fail(std::string("bad ") + key + " value");
+        }
         const Json& capital = faction["capital"];
         for (const auto& key : {"capitalCityId", "designatedCityId", "lostTick", "immediateRelocate"})
             if (!capital.contains(key)) return fail(std::string("missing capital.") + key);
@@ -346,7 +377,19 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
     if (!arrayMember(stats, "perFactionUnit", "stats.perFactionUnit")
         || stats["perFactionUnit"].size() != factionCount
         || !unsignedMember(stats, "cutoffTick", "stats.cutoffTick"))
-        return false;
+        return fail("stats shape mismatch");
+    if (!arrayMember(stats, "perFactionBuilding", "stats.perFactionBuilding")
+        || stats["perFactionBuilding"].size() != factionCount)
+        return fail("stats building shape mismatch");
+    for (const auto& faction : stats["perFactionBuilding"]) {
+        if (!faction.is_array() || faction.size() != static_cast<size_t>(kBuildingTypeCount))
+            return fail("bad stats building shape");
+        for (const auto& entry : faction) {
+            if (!entry.is_array() || entry.size() != 3) return fail("bad stats building value");
+            for (const auto& value : entry)
+                if (!value.is_number_integer()) return fail("bad stats building value");
+        }
+    }
     for (const auto& faction : stats["perFactionUnit"]) {
         if (!faction.is_array() || faction.size() != kArmyTypeCount) return fail("bad stats shape");
         for (const auto& value : faction)
@@ -381,6 +424,17 @@ std::string Snapshot::serialize(const Simulation& sim) {
         root["allianceIds"].push_back(sim.faction(fid).allianceId);
 
     // P11：统计（perFactionUnit + cutoffTick；汇总为派生，读档 recompute 重建）。
+    root["stats"]["perFactionBuilding"] = Json::array();
+    // 与 perFactionUnit 同形：长度 = **本局势力数**（不是数组容量 kMaxFactionCount）。
+    for (int fid = 0; fid < sim.factionCount(); ++fid) {
+        Json fj = Json::array();
+        for (int bt = 0; bt < kBuildingTypeCount; ++bt) {
+            const auto& s =
+                sim.stats().perFactionBuilding[static_cast<size_t>(fid)][static_cast<size_t>(bt)];
+            fj.push_back({s.kills, s.lands, s.produced});
+        }
+        root["stats"]["perFactionBuilding"].push_back(std::move(fj));
+    }
     root["stats"]["perFactionUnit"] = Json::array();
     for (int fid = 0; fid < sim.factionCount(); ++fid) {
         Json fj = Json::array();
@@ -424,8 +478,14 @@ std::string Snapshot::serialize(const Simulation& sim) {
     root["map"]["cells"] = Json::array();
     for (int idx = 0; idx < map.cellCount(); ++idx) {
         const MapCell& c = map.atIndex(idx);
-        root["map"]["cells"].push_back({c.belongi, c.land, c.mountain, c.cityId});
+        // 建筑 §2：格记录带 buildingId（与建筑注册表双簿记）。
+        root["map"]["cells"].push_back({c.belongi, c.land, c.mountain, c.cityId, c.buildingId});
     }
+    // 建筑注册表（建筑 §2）：id 不回收 → 墓碑（id<0）也要序列化以保持下标稳定。
+    root["map"]["buildings"] = Json::array();
+    for (const Building& b : map.buildings())
+        root["map"]["buildings"].push_back(
+            {b.id, static_cast<int>(b.type), b.ownerId, b.cellIndex, b.facingRad, b.actionCounter});
     // 河流系统 §5.3：河（规范 (cell,edge) 升序）。旧档不兼容（严格版本匹配）。
     root["map"]["rivers"] = Json::array();
     for (const MapEdgeRef& ref : map.riverEdges())
@@ -465,6 +525,21 @@ std::string Snapshot::serialize(const Simulation& sim) {
         }
         fj["cityIds"] = Json::array();  // P13：城市 id 列表（Map 注册表下标）
         for (int cid : f.cityIds) fj["cityIds"].push_back(cid);
+        // 建筑 §4.1：建筑队列（**必填**键）与建筑数、建筑造价累计（AI 公平调度堆排序键）。
+        fj["buildingCount"] = f.buildingCount;
+        fj["buildingCost"] = Json::array();
+        fj["buildingProducedCost"] = Json::array();
+        fj["buildingPreference"] = Json::array();
+        for (int i = 0; i < kBuildingTypeCount; ++i) {
+            fj["buildingCost"].push_back(f.buildingCost[static_cast<size_t>(i)]);
+            fj["buildingProducedCost"].push_back(f.buildingProducedCost[static_cast<size_t>(i)]);
+            fj["buildingPreference"].push_back(f.buildingPreference[static_cast<size_t>(i)]);
+        }
+        fj["buildQueue"] = Json::array();
+        for (const BuildOrder& order : f.buildQueue)
+            fj["buildQueue"].push_back({static_cast<int>(order.kind),
+                                        static_cast<int>(order.type), order.cellIndex,
+                                        order.facingRad});
         // P8：科技状态（buffs 不入快照，读档由 techBuffs(cfg, levels) 重建）。
         fj["tech"] = {{"points", f.tech.points},
                       {"threshold", f.tech.threshold},
@@ -626,6 +701,19 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
         out.land = c[1].get<bool>();
         out.mountain = c[2].get<bool>();
         out.cityId = c[3].get<int>();
+        out.buildingId = c[4].get<int>();
+    }
+    // 建筑 §2：注册表整体重建（下标即 id，含墓碑 id<0 → 下标稳定性逐位保留）。
+    m.buildings_.clear();
+    for (const auto& bj : mj.at("buildings")) {
+        Building b;
+        b.id = bj[0].get<int>();
+        b.type = static_cast<BuildingType>(bj[1].get<int>());
+        b.ownerId = bj[2].get<int>();
+        b.cellIndex = bj[3].get<int>();
+        b.facingRad = bj[4].get<double>();
+        b.actionCounter = bj[5].get<int>();
+        m.buildings_.push_back(b);
     }
     // 河流系统 §5.3：河（cells 已就绪 → 用与 Map 相同的合法性检查重建边要素索引）。
     {
@@ -678,6 +766,25 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
         f.cityIds.clear();
         for (const auto& cid : fj.at("cityIds")) f.cityIds.push_back(cid.get<int>());
         f.cityCount = static_cast<int>(f.cityIds.size());  // 与 cityIds 一致（防分叉）
+        // 建筑 §4.1：队列 + 建筑数 + 建筑造价累计（AI 排序键）。
+        f.buildingCount = fj.at("buildingCount").get<int>();
+        const auto& bc = fj.at("buildingCost");
+        const auto& bpc = fj.at("buildingProducedCost");
+        const auto& bp = fj.at("buildingPreference");
+        for (int i = 0; i < kBuildingTypeCount; ++i) {
+            f.buildingCost[static_cast<size_t>(i)] = bc[i].get<double>();
+            f.buildingProducedCost[static_cast<size_t>(i)] = bpc[i].get<double>();
+            f.buildingPreference[static_cast<size_t>(i)] = bp[i].get<double>();
+        }
+        f.buildQueue.clear();
+        for (const auto& order : fj.at("buildQueue")) {
+            BuildOrder o;
+            o.kind = static_cast<BuildOrder::Kind>(order[0].get<int>());
+            o.type = static_cast<BuildingType>(order[1].get<int>());
+            o.cellIndex = order[2].get<int>();
+            o.facingRad = order[3].get<double>();
+            f.buildQueue.push_back(o);
+        }
         // P8：科技状态。
         f.tech = TechState{};
         const auto& tech = fj.at("tech");
@@ -791,6 +898,19 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
             s.kills = v[0].get<int>();
             s.lands = v[1].get<int>();
             s.produced = v[2].get<int>();
+        }
+    }
+    {
+        int fid = 0;
+        for (const auto& fj : st.at("perFactionBuilding")) {
+            for (int bt = 0; bt < kBuildingTypeCount; ++bt) {
+                auto& s = sim.stats_.perFactionBuilding[static_cast<size_t>(fid)]
+                                                      [static_cast<size_t>(bt)];
+                s.kills = fj[static_cast<size_t>(bt)][0].get<int>();
+                s.lands = fj[static_cast<size_t>(bt)][1].get<int>();
+                s.produced = fj[static_cast<size_t>(bt)][2].get<int>();
+            }
+            ++fid;
         }
     }
     sim.stats_.cutoffTick = st.at("cutoffTick").get<std::uint64_t>();

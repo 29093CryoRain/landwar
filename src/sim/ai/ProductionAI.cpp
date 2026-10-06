@@ -71,12 +71,14 @@ public:
         if (!faction.alive) return std::nullopt;
         const PlayerIntent& intent = sim.playerIntent();
         if (!intent.active || intent.factionId != factionId) return std::nullopt;
-        if (intent.selectedType < 0 || intent.selectedType >= kArmyTypeCount) return std::nullopt;
+        // 建筑系统 §6.1：选择类别互斥 —— 只有 kind==unit 才产兵（选建筑/擦除时不产兵）。
+        if (intent.kind != SelectKind::unit) return std::nullopt;
+        const int unitType = intent.index;
+        if (unitType < 0 || unitType >= kArmyTypeCount) return std::nullopt;
         if (intent.cityX < 0.0 || intent.cityY < 0.0) return std::nullopt;
         // P7：玩家产兵扣费走有效造价（= 定义 baseCost × 增益乘数；P11 改版后各势力同价）。
-        const double price =
-            faction.armyCost[static_cast<size_t>(intent.selectedType)]
-            * faction.mods.costMult[static_cast<size_t>(intent.selectedType)];
+        const double price = faction.armyCost[static_cast<size_t>(unitType)]
+                             * faction.mods.costMult[static_cast<size_t>(unitType)];
         if (faction.economy < price) return std::nullopt;
         // 解析城市 → 下标（removeCity 会 swap+pop，不能持有悬垂下标）。
         // 城市已易主/消失 → 不产（Application 会每帧清空意图，这里是防御）。
@@ -87,7 +89,7 @@ public:
                 static_cast<size_t>(faction.cityIds[static_cast<size_t>(j)]));
             if (std::fabs(city.centerX() - intent.cityX) < 1e-6 &&
                 std::fabs(city.centerY() - intent.cityY) < 1e-6) {
-                return ProduceRequest{intent.selectedType, j};
+                return ProduceRequest{unitType, j};
             }
         }
         return std::nullopt;

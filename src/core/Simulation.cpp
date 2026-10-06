@@ -2,12 +2,13 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
+
 #include <numeric>
 #include <string>
 
 #include <spdlog/spdlog.h>
 
+#include "sim/systems/BuildingRules.h"
 #include "sim/systems/CapitalSystem.h"
 #include "sim/systems/DeathSystem.h"
 #include "sim/systems/EconomySystem.h"
@@ -254,8 +255,57 @@ void Simulation::conquerIndex(int index, int factionId, bool freeArmyEnabled) {
     }
     ConquerContext ctx{map_,     factions_,          *rng_, pendingSpawns_,
                        freeArmyEnabled, tickCount_,  /*originIndex=*/-1,
-                       /*attackerUnitType=*/-1};
+                       /*attackerUnitType=*/-1,
+                       /*pendingDemolitions=*/&pendingDemolitions_,
+                       /*sourceCategory=*/kCreditFromUnit,
+                       /*attackerX=*/0.0,
+                       /*attackerY=*/0.0,
+                       /*attackerPosValid=*/false};
     factions_[static_cast<size_t>(factionId)].conquerIndex(ctx, index);
+}
+
+// 建筑事项入队（规格 §4.2）：**入队时**即判定格子合法性；失败拒绝入队（不静默丢弃）。
+// 队列满 → 告警 + false（不静默丢弃）。全程不消耗 Rng（入队只改自身状态）。
+bool Simulation::enqueueBuildOrder(int factionId, const BuildOrder& order) {
+    if (factionId <= 0 || factionId >= factionCount()) {
+        spdlog::error("enqueueBuildOrder: factionId {} out of range [1,{})", factionId,
+                      factionCount());
+        return false;
+    }
+    Faction& faction = factions_[static_cast<size_t>(factionId)];
+    if (!faction.alive) return false;
+    if (static_cast<int>(faction.buildQueue.size()) >= config_.buildingsCfg.queueLimit) {
+        spdlog::warn("enqueueBuildOrder: faction {} build queue is full ({} items); order rejected",
+                     factionId, faction.buildQueue.size());
+        return false;
+    }
+    if (order.kind == BuildOrder::Kind::Build) {
+        if (!BuildingRules::canEnqueue(*this, factionId, order.type, order.cellIndex)) {
+            spdlog::debug("enqueueBuildOrder rejected: faction {} building {} cell {}", factionId,
+                          static_cast<int>(order.type), order.cellIndex);
+            return false;
+        }
+    } else {
+        if (!BuildingRules::canEnqueueErase(*this, factionId, order.cellIndex)) {
+            spdlog::debug("enqueueBuildOrder (erase) rejected: faction {} cell {}", factionId,
+                          order.cellIndex);
+            return false;
+        }
+    }
+    faction.buildQueue.push_back(order);
+    return true;
+}
+
+// 擦除队列中的**建造项**（规格 §4.3/§6.6）：直接删除该项，不入队、不涉及费用、不退款。
+bool Simulation::eraseQueuedOrder(int factionId, int cellIndex) {
+    if (factionId <= 0 || factionId >= factionCount()) return false;
+    Faction& faction = factions_[static_cast<size_t>(factionId)];
+    for (auto it = faction.buildQueue.begin(); it != faction.buildQueue.end(); ++it) {
+        if (it->cellIndex != cellIndex) continue;
+        faction.buildQueue.erase(it);
+        return true;
+    }
+    return false;
 }
 
 void Simulation::processPendingSpawns() {
@@ -284,13 +334,19 @@ void Simulation::tick() {
         ++p.calls;
     };
     stage(SimStage::Movement, [&] { MovementSystem::update(*this); });
+    // 建筑系统 §3：移动/战斗产生的易主记录在这里对账（消费拆除记录 → onDestroy 效果）。
+    stage(SimStage::BuildingReconcile, [&] { BuildingReconcileSystem::update(*this); });
     stage(SimStage::PendingSpawn, [&] { processPendingSpawns(); });
-    stage(SimStage::UnitAction, [&] { UnitActionSystem::update(*this); });   // P9：周期发射（霰弹消耗 RNG；手枪 0）
+    stage(SimStage::UnitAction, [&] { UnitActionSystem::update(*this); });   // P9：周期发射 + 炮塔射击
     stage(SimStage::Projectile, [&] { ProjectileSystem::update(*this); });   // P9：子弹移动/命中/占领/超时
     stage(SimStage::Economy, [&] { EconomySystem::update(*this); });
+    // 建筑 §3/§4.3：队首结算（扣费 + 建造）→ AI 决策入队；顺序在经济之后、产兵之前。
+    stage(SimStage::Building, [&] { BuildingSystem::update(*this); });
     stage(SimStage::Production, [&] { ProductionSystem::update(*this); });
     stage(SimStage::CombatEffect, [&] { CombatEffectSystem::update(*this); });
     stage(SimStage::Death, [&] { DeathSystem::flush(*this); });
+    // 建筑 §3：第二阶段对账 —— 处理 CombatEffect 阶段（爆炸/激光）新产生的易主。
+    stage(SimStage::BuildingReconcile, [&] { BuildingReconcileSystem::update(*this); });
     stage(SimStage::Capital, [&] { CapitalSystem::update(*this); });  // P15：迁都状态机（纯逻辑、无 RNG；先于灭亡检测，顺序固定）
     stage(SimStage::Tech, [&] { TechSystem::update(*this); });     // P8：科技（点累积 + 阈值科研；AI 消耗 RNG，确定性）
     const auto t_book = profiler_.enabled ? Clock::now() : Clock::time_point{};
@@ -357,8 +413,11 @@ void Simulation::detectAnnihilationAndUnification() {
     for (int id : selectedFactionIds_) {
         Faction& f = factions_[static_cast<size_t>(id)];
         if (!f.alive) continue;
-        if (f.cityCount == 0 && countArmies(id) == 0 && countEffects(id) == 0) {
+        // 建筑系统 §9：灭亡判定加一条 buildingCountOf == 0（只剩建筑的势力视为存活）。
+        if (f.cityCount == 0 && f.buildingCount == 0 && countArmies(id) == 0
+            && countEffects(id) == 0) {
             f.alive = false;
+            f.buildQueue.clear();  // 建筑 §4.3：势力灭亡 → 清空事项队列
             GameEvent annihilated;
             annihilated.kind = GameEventKind::FactionAnnihilated;
             annihilated.factionId = id;

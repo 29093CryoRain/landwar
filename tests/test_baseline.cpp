@@ -5,14 +5,14 @@
 //
 // 更新流程（行为有意变更时）：
 //   1. 重跑本测试取新 hash；
-//   2. 改下方期望值，并在 .docs/开发计划.md §0 基线记录同步注明原因。
+//   2. 改下方期望值，并在提交信息中说明原因（流程见 `.docs/工程规范.md` §3）。
 //
 // 注意：本测试跑 2500 tick × 3 密铺，是全套单测较慢的组，属预期。
 //
 // 2026-08-17（调试期）：`Map::sampleCityLevel` 暂改**均匀分布**（幂律在 levels[0]≠1 时概率
 // 异常，用户指示先确认密铺系统正常、日后再恢复）→ 城市等级分布改变 → 方/六/三基线 hash
 // 全部漂移。**两个 Determinism 测试暂时禁用（DISABLED_ 前缀）**：等用户下令恢复幂律并
-// 确认密铺系统后，重跑 CLI 取新 hash 更新本文件与 .docs/开发计划.md §0。
+// 确认密铺系统后，重跑 CLI 取新 hash 更新本文件。
 // 2026-08-24：Config 新增 render.tile.variation（双色密铺分档，纯渲染）→ config 序列化
 // 改变 → 方/六/三基线 hash 全部漂移（sim 行为不变：square land 1758/hex 2291/tri 3131）。
 // 2026-08-24：Laves4612 新增 L6 矩形城市变体（同级多种形状）→ config 序列化改变 + 若地图出现
@@ -78,6 +78,16 @@ std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
                 << v.angle << ',' << sp.value << ';';
         }
     }
+    // 建筑系统 §9：追加建筑段（cell,type,owner,facing；**朝向必须计入**）。
+    // **建筑数为 0 时不追加该段**（输出逐字节不变）→ "AI 全关"阶段基线期望值无需改动。
+    if (map.buildingCount() > 0) {
+        oss << "B;";
+        for (const lw::Building& b : map.buildings()) {
+            if (b.id < 0) continue;  // 墓碑（id 不回收策略）
+            oss << b.cellIndex << ',' << static_cast<int>(b.type) << ',' << b.ownerId << ','
+                << b.facingRad << ';';
+        }
+    }
     return lw::fnv1a64(oss.str());
 }
 
@@ -85,7 +95,7 @@ std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
 // 一张按用户长宽 120×120 请求的随机图（hex/tri 经比例映射后分别为 117×140、80×90），
 // 陆地占比 0.5、强制边缘为海、山密度 0.1、城密度 0.015，主种子 42（全默认 AI），跑 2500 tick
 // → semanticBaselineHash。
-// 更新流程（行为有意变更时）：改下方 hash 期望值，并在 .docs/开发计划.md §0 基线记录同步注明原因。
+// 更新流程（行为有意变更时）：改下方 hash 期望值，并在提交信息中说明原因（流程见 `.docs/工程规范.md` §3）。
 std::uint64_t runRandomBaseline(lw::TilingType t, int ticks = 2500) {
     lw::Config cfg = lwtest::loadCfg();
     cfg.map.tiling = lw::tilingName(t);

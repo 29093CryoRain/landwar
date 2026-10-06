@@ -38,6 +38,20 @@ struct City {
     double centerY() const { return centerY_; }
 };
 
+// 建筑（建筑系统规格 §2）：一格一个，**不是 ECS 实体**（带 Collider 会被当成兵，
+// 快照实体格式也只支持兵/子弹/特效）。唯一权威存储 = Map 的 buildings_ 注册表 +
+// MapCell::buildingId 反查；id 与 cityId 同策略：**不回收**（索引稳定、快照简单）。
+struct Building {
+    int id = -1;            // 注册表下标（buildingId）
+    BuildingType type = BuildingType::turret;
+    int ownerId = 0;        // 归属势力 id
+    int cellIndex = -1;     // 所在地图格下标
+    double facingRad = 0.0; // 朝向（仅炮塔/转向塔有意义；无方向建筑恒 0）
+    // 周期动作计数（炮塔射速；语义同 comp::Behavior::counter：每次周期阶段自增，到周期发射后归零）。
+    // 存注册表里 → 随快照的 buildings 段自动往返，无需额外实体/字段。
+    int actionCounter = 0;
+};
+
 // 单个网格单元（原版 Map 类）。
 struct MapCell {
     int belongi = 0;    // 归属势力 id，0 = 中立
@@ -48,6 +62,9 @@ struct MapCell {
     bool cityAllowed = false;
     // P13：所属城市 id（Map 注册表下标）；-1 = 非城市基建地块。取代旧 bool city。
     int cityId = -1;
+    // 建筑系统：该格建筑 id（Map 注册表下标）；-1 = 无建筑。与 buildings_ 双簿记，
+    // 不变量 buildingAt(b.cellIndex) == b.id（addBuilding 加 assert）。
+    int buildingId = -1;
 };
 
 // 通用边要素位掩码（河流系统 §5.2/R9）：河是第一个使用者；铁路/城墙/桥/防线可加位。
@@ -158,6 +175,35 @@ public:
     // Populate exact city records for an in-memory random map.
     void populateRandomCities(Rng& rng, double cityDensity, double mountainWeight = 0.3);
 
+    // ---- 建筑注册表（建筑系统规格 §2）----
+    // 建筑一格一个；不改变格归属；不产生经济、不占 landCount。
+    int buildingCount() const { return static_cast<int>(buildings_.size()); }
+    const std::vector<Building>& buildings() const { return buildings_; }
+    const Building& building(int id) const { return buildings_[static_cast<size_t>(id)]; }
+    Building& building(int id) { return buildings_[static_cast<size_t>(id)]; }
+    // 该格建筑 id；无建筑/越界 → -1。
+    int buildingAt(int cellIndex) const {
+        if (cellIndex < 0 || cellIndex >= cellCount()) return -1;
+        return cells_[static_cast<size_t>(cellIndex)].buildingId;
+    }
+    // 该格建筑；无 → nullptr。
+    const Building* buildingPtrAt(int cellIndex) const {
+        const int id = buildingAt(cellIndex);
+        return id >= 0 ? &buildings_[static_cast<size_t>(id)] : nullptr;
+    }
+    // 某势力建筑数（灭亡判定用；含全部类型）。
+    int buildingCountOf(int factionId) const {
+        int n = 0;
+        for (const Building& b : buildings_)
+            if (b.id >= 0 && b.ownerId == factionId) ++n;
+        return n;
+    }
+    // 注册新建筑（调用方先做放置校验）。id 不回收。
+    int addBuilding(BuildingType type, int ownerId, int cellIndex, double facingRad);
+    // 移除建筑：清空格子反查 + 从注册表删除。**index 稳定**策略下不真删（否则后续 id 漂移）——
+    // 改为标记 id=-1 的墓碑：注册表下标保持不变，遍历时跳过 id<0。
+    void removeBuilding(int id);
+
     // ---- 边要素：河流（§5.2，R9）----
     // 热路径：每次跨格一次 edgeKey（O(1)）+ 有序表 binary_search（河数几百 → ≤10 次比较）。
     bool hasEdgeFeature(int cell, int k, EdgeFeature feature) const;
@@ -194,6 +240,7 @@ private:
     std::vector<int> capitalY_;
     std::vector<int> capitalB_;   // 首都基础格序号
     std::vector<City> cities_;  // 城市注册表（P13）
+    std::vector<Building> buildings_;  // 建筑注册表（建筑系统 §2；id 不回收，删除留墓碑 id=-1）
     // 边要素（§5.2）：first = 规范边键，second = EdgeFeature 位掩码；按 key 升序。
     std::vector<std::pair<std::uint64_t, std::uint8_t>> edgeFeatures_;
     // 河流边的规范 (cell,edge)，按 (cell,edge) 升序（渲染/编辑器遍历用；与 edgeFeatures_ 同步构建）。

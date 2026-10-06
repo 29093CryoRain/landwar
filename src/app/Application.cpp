@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
@@ -16,9 +17,9 @@
 #include "core/GameDefs.h"
 #include "core/FixedTimestep.h"
 #include "core/Paths.h"
-#include "sim/Buff.h"  // buffValueText（科研弹窗数值文案）
 #include "sim/ai/ProductionAI.h"
 #include "sim/components.h"
+#include "sim/systems/BuildingRules.h"
 #include "ui/ImGuiSetup.h"
 #include "ui/Menu.h"
 #include "ui/UiScale.h"
@@ -26,6 +27,7 @@
 #include "ui/panels/LeaderboardPanel.h"  // 3.7：排行榜独立面板
 #include "ui/panels/StatsPanel.h"  // P11：统计面板注册
 #include "ui/panels/TechPanel.h"   // P8：科技面板注册
+#include "ui/panels/TechText.h"    // 效果行唯一入口（弹窗与面板共用，颜色一致）
 #include "world/MapGenerator.h"
 
 namespace lw {
@@ -63,6 +65,7 @@ Application::~Application() {
     armyRenderer_.reset();
     effectRenderer_.reset();
     cityMarker_.reset();  // 纹理是渲染器创建的，必须先于渲染器销毁
+    buildingRenderer_.reset();  // 建筑贴图（TintCache）同理
     sheet_.release();
     if (imguiReady_) {
         ui::shutdownImGui();
@@ -169,6 +172,8 @@ bool Application::init() {
         ren_, sheet_, camera_, uiConfig_.projectile.drawSize);
     cityMarker_ = std::make_unique<render::CityMarkerRenderer>(
         ren_, camera_, std::vector<std::array<int, 3>>{});
+    // 建筑系统 §7：建筑贴图（势力色 TintCache）+ ❌ 覆盖图；图层在城市之后、兵之前。
+    buildingRenderer_ = std::make_unique<render::BuildingRenderer>(ren_, camera_);
     // 统一重烘焙：兵表（主副色对）+ 山/城/标记/特效 + 地块填色缓存。
     if (!applyPaletteColors()) {
         spdlog::critical("palette bake failed (sprite sheet load?)");
@@ -276,6 +281,13 @@ void Application::renderFrame() {
         }
         cityRenderer_->draw(sim_.map(), uiConfig_.render, capitalStatus);
     }
+    // 建筑系统 §7：图层 = 城市层之后、兵层之前；幽灵与 ❌ 一并画（含本势力队列规划项）。
+    if (buildingRenderer_) {
+        std::vector<int> ghostCells, ghostTypes;
+        std::vector<char> invalidFlags;
+        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags);
+        buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags);
+    }
     armyRenderer_->draw(sim_);  // （2026-08 废除环绕：仅主位置单绘制）
     projectileRenderer_->draw(sim_);  // P9：子弹（兵上、特效下）
     effectRenderer_->draw(sim_);
@@ -343,6 +355,25 @@ void Application::renderFrame() {
     pctx.controls = &ctrl;
     pctx.requests = &req;
     pctx.sheet = &sheet_;
+    // 建筑图标来源（面板建筑行画玩家势力色贴图；回调避免让 ui/ 依赖 render/ 的具体类型）。
+    pctx.buildingIcons.user = this;
+    pctx.buildingIcons.texture = [](void* user, int type) -> unsigned long long {
+        auto* app = static_cast<Application*>(user);
+        if (app == nullptr || !app->buildingRenderer_) return 0ull;
+        const int fid = app->playerFactionId();
+        if (fid <= 0) return 0ull;
+        SDL_Texture* tex = app->buildingRenderer_->iconTexture(type, fid);
+        return tex == nullptr ? 0ull : static_cast<unsigned long long>(
+                                        reinterpret_cast<std::uintptr_t>(tex));
+    };
+    pctx.buildingIcons.width = [](void* user, int type) {
+        auto* app = static_cast<Application*>(user);
+        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->iconWidth(type) : 0;
+    };
+    pctx.buildingIcons.height = [](void* user, int type) {
+        auto* app = static_cast<Application*>(user);
+        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->iconHeight(type) : 0;
+    };
     pctx.manager = &panels_;
     panels_.draw(pctx);  // P3：主面板（固定左侧）+ 各可见可移动面板
     drawTechResearchModal(req);  // P8：玩家科研三选一（resarchPending 时绘制）
@@ -365,16 +396,41 @@ void Application::renderFrame() {
     if (req.techChosen) {  // P8：玩家科研选择 → 结算（-1=跳过）+ 恢复暂停
         if (sim_.choosePlayerTech(req.techIndex)) paused_ = false;
     }
-    if (req.selectNone) {
-        // 图标栏最左空框 → 不生产（P2 修正）。
+    // 建筑系统 §6.1：选择类别互斥 —— 兵种 / 建筑 / 擦除，同一时刻最多选其中一种。
+    // 同一帧内的优先级：建筑/擦除 > 兵种/不选（面板一次只会设一项，顺序仅为确定性）。
+    if (req.selectErase) {
         PlayerIntent intent = sim_.playerIntent();
-        intent.selectedType = -1;
+        // 再点一次擦除 → 退出擦除模式（回到不选）。
+        const bool wasErase = (intent.kind == SelectKind::erase);
+        intent.kind = wasErase ? SelectKind::none : SelectKind::erase;
+        intent.index = -1;
         sim_.setPlayerIntent(intent);
-    } else if (req.selectUnitType >= 0) {
+        cancelPendingPlacement();
+    } else if (req.selectBuildingType >= 0 && req.selectBuildingType < kBuildingTypeCount) {
+        PlayerIntent intent = sim_.playerIntent();
+        if (intent.kind == SelectKind::building && intent.index == req.selectBuildingType) {
+            intent.kind = SelectKind::none;  // 再点一次同一建筑 → 取消选择
+            intent.index = -1;
+        } else {
+            intent.kind = SelectKind::building;
+            intent.index = req.selectBuildingType;
+        }
+        sim_.setPlayerIntent(intent);
+        cancelPendingPlacement();
+    } else if (req.selectNone) {
+        // 图标栏最左空框 → 不选（P2 修正）。
+        PlayerIntent intent = sim_.playerIntent();
+        intent.kind = SelectKind::none;
+        intent.index = -1;
+        sim_.setPlayerIntent(intent);
+        cancelPendingPlacement();
+    } else if (req.selectUnitType >= 0 && req.selectUnitType < kArmyTypeCount) {
         // 兵种图标栏点击 → 写入玩家意图（P2）。
         PlayerIntent intent = sim_.playerIntent();
-        intent.selectedType = req.selectUnitType;
+        intent.kind = SelectKind::unit;
+        intent.index = req.selectUnitType;
         sim_.setPlayerIntent(intent);
+        cancelPendingPlacement();
     }
 }
 
@@ -459,6 +515,183 @@ void Application::pickSelection() {
     selection_.kind = app::Selection::Kind::None;
 }
 
+// ---- 建筑系统 §6：玩家放置/擦除交互 ----
+
+int Application::hoveredBuildCell() const {
+    // ImGui 捕获鼠标（面板/弹窗上）→ 不算指向地图格（规格 §6.4）。
+    if (ImGui::GetIO().WantCaptureMouse) return -1;
+    const app::InputActions& a = input_.actions();
+    const double wx = camera_.toWorldX(a.mouseX);
+    const double wy = camera_.toWorldY(a.mouseY);
+    const int cell = sim_.map().geom().worldToCell(wx, wy);
+    if (cell < 0 || cell >= sim_.map().cellCount()) return -1;
+    return cell;
+}
+
+bool Application::buildingNeedsFacing(int type) const {
+    if (type < 0 || type >= kBuildingTypeCount) return false;
+    return sim_.config().buildingDef(static_cast<BuildingType>(type)).needsFacing;
+}
+
+void Application::cancelPendingPlacement() {
+    pendingPlaceCells_.clear();
+    directionDragging_ = false;
+    directionRad_ = 0.0;
+    lastHoverCell_ = -1;
+}
+
+void Application::updateBuildingInteraction() {
+    const int playerFid = playerFactionId();
+    if (playerFid <= 0) return;
+    const PlayerIntent& intent = sim_.playerIntent();
+    if (intent.kind != SelectKind::building && intent.kind != SelectKind::erase) {
+        // 退出建筑模式 → 清掉未完成的放置状态。
+        cancelPendingPlacement();
+        return;
+    }
+    // ImGui 捕获鼠标（面板上/弹窗）时不做地图交互。
+    const bool captured = ImGui::GetIO().WantCaptureMouse;
+    const int hoverCell = hoveredBuildCell();
+    const bool needsFacing = (intent.kind == SelectKind::building)
+                             && buildingNeedsFacing(intent.index);
+    const bool lmbDown = !captured && ImGui::IsMouseDown(ImGuiMouseButton_Left);
+    const bool lmbClicked = !captured && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    const bool lmbReleased = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+
+    // ---- 第二阶段（需方向建筑）：方向箭头拖拽 ----
+    if (intent.kind == SelectKind::building && needsFacing) {
+        if (directionDragging_) {
+            // 箭头实时跟随鼠标（松手前每帧更新）。
+            if (hoverCell >= 0) {
+                double wx = 0.0, wy = 0.0;
+                sim_.map().cellCenter(pendingPlaceCells_.empty() ? hoverCell
+                                                                 : pendingPlaceCells_.front(),
+                                      wx, wy);
+                const app::InputActions& a = input_.actions();
+                const double mx = camera_.toWorldX(a.mouseX);
+                const double my = camera_.toWorldY(a.mouseY);
+                directionRad_ = std::atan2(my - wy, mx - wx);
+            }
+            if (lmbReleased || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                // 松手 → 入队（多格中不合法的格跳过不入队；各格各自一个箭头指向同一鼠标点）。
+                for (int cell : pendingPlaceCells_) {
+                    double wx = 0.0, wy = 0.0;
+                    sim_.map().cellCenter(cell, wx, wy);
+                    const app::InputActions& a = input_.actions();
+                    const double mx = camera_.toWorldX(a.mouseX);
+                    const double my = camera_.toWorldY(a.mouseY);
+                    const double facing = std::atan2(my - wy, mx - wx);
+                    sim_.enqueueBuildOrder(
+                        playerFid, BuildOrder{BuildOrder::Kind::Build,
+                                              static_cast<BuildingType>(intent.index), cell,
+                                              facing});
+                }
+                cancelPendingPlacement();
+            }
+            return;
+        }
+        // 第一阶段：点击/拖拽选格（按鼠标落点顺序入队，重复格去重）。
+        if (lmbDown && hoverCell >= 0) {
+            if (pendingPlaceCells_.empty()) {
+                pendingPlaceCells_.push_back(hoverCell);
+                directionRad_ = 0.0;
+            } else if (hoverCell != pendingPlaceCells_.back()) {
+                const bool dup = std::find(pendingPlaceCells_.begin(), pendingPlaceCells_.end(),
+                                           hoverCell) != pendingPlaceCells_.end();
+                if (!dup && static_cast<int>(pendingPlaceCells_.size()) < 64)
+                    pendingPlaceCells_.push_back(hoverCell);
+            }
+            lastHoverCell_ = hoverCell;
+            return;
+        }
+        if (lmbReleased && !pendingPlaceCells_.empty()) {
+            // 同一位置按下又松手（无拖拽）→ 进入方向阶段（等待第二次按下拖方向）。
+            directionDragging_ = true;
+            directionRad_ = 0.0;
+            return;
+        }
+        if (lmbReleased) cancelPendingPlacement();
+        return;
+    }
+
+    // ---- 不需方向的建筑：点击即入队；左键按住拖拽 = 连续放置（按鼠标落点顺序，重复格去重）----
+    if (intent.kind == SelectKind::building) {
+        if (lmbDown && hoverCell >= 0) {
+            // 拖拽跨格插值：从上一帧落点到本帧落点之间逐格检查（按帧轮询会漏格）。
+            const int from = lastHoverCell_;
+            if (from >= 0 && from != hoverCell) {
+                const int step = (hoverCell > from) ? 1 : -1;
+                for (int c = from; c != hoverCell + step; c += step) {
+                    if (c < 0 || c >= sim_.map().cellCount()) continue;
+                    sim_.enqueueBuildOrder(
+                        playerFid,
+                        BuildOrder{BuildOrder::Kind::Build,
+                                   static_cast<BuildingType>(intent.index), c, 0.0});
+                }
+            } else {
+                sim_.enqueueBuildOrder(
+                    playerFid,
+                    BuildOrder{BuildOrder::Kind::Build, static_cast<BuildingType>(intent.index),
+                               hoverCell, 0.0});
+            }
+            lastHoverCell_ = hoverCell;
+        } else if (!lmbDown) {
+            lastHoverCell_ = -1;
+        }
+        return;
+    }
+
+    // ---- 擦除（规格 §6.6）：队列中有建造项 → 直接删除该项（优先级高于建筑）；
+    //      该格已有己方建筑 → 入队 EraseDemolish；两者皆无 → 无动作。均不返还经济。----
+    if (intent.kind == SelectKind::erase) {
+        if (lmbClicked && hoverCell >= 0 && !sim_.eraseQueuedOrder(playerFid, hoverCell)) {
+            sim_.enqueueBuildOrder(playerFid,
+                                   BuildOrder{BuildOrder::Kind::EraseDemolish,
+                                              BuildingType::turret, hoverCell, 0.0});
+        }
+    }
+}
+
+// 收集幽灵：预放置幽灵（选中建筑 + 鼠标所指格）+ 本势力队列中未建成的规划项（半透明）。
+// ❌ 标记只给"鼠标所指格不可建造"的预放置幽灵（规格 §6.4）。
+void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
+                                        std::vector<char>& invalid) const {
+    cells.clear();
+    types.clear();
+    invalid.clear();
+    const int playerFid = playerFactionId();
+    if (playerFid <= 0) return;
+    const PlayerIntent& intent = sim_.playerIntent();
+    if (intent.kind != SelectKind::building) return;
+    const BuildingType type = static_cast<BuildingType>(intent.index);
+    if (intent.index < 0 || intent.index >= kBuildingTypeCount) return;
+    // 队列规划项（尚未建成）：全部半透明，不可建造标 ❌。
+    for (const BuildOrder& order : sim_.faction(playerFid).buildQueue) {
+        if (order.kind != BuildOrder::Kind::Build) continue;
+        if (order.cellIndex < 0) continue;
+        cells.push_back(order.cellIndex);
+        types.push_back(static_cast<int>(order.type));
+        invalid.push_back(BuildingRules::canPlace(sim_, playerFid, order.type, order.cellIndex)
+                                  ? 0
+                                  : 1);
+    }
+    // 预放置幽灵：要求方向时用已选格（方向阶段），否则用鼠标所指格。
+    if (buildingNeedsFacing(intent.index) && !pendingPlaceCells_.empty()) {
+        for (int cell : pendingPlaceCells_) {
+            cells.push_back(cell);
+            types.push_back(intent.index);
+            invalid.push_back(BuildingRules::canPlace(sim_, playerFid, type, cell) ? 0 : 1);
+        }
+        return;
+    }
+    const int hover = hoveredBuildCell();
+    if (hover >= 0) {
+        cells.push_back(hover);
+        types.push_back(intent.index);
+        invalid.push_back(BuildingRules::canPlace(sim_, playerFid, type, hover) ? 0 : 1);
+    }
+}
+
 int Application::playerFactionId() const {
     // 以运行时 Faction.aiId 为准（读档后也正确；options 不随快照）。
     for (int id : sim_.selectedFactionIds()) {
@@ -473,7 +706,8 @@ void Application::initPlayerIntent() {
     PlayerIntent intent;
     intent.active = true;
     intent.factionId = playerFid;
-    intent.selectedType = static_cast<int>(ArmyType::normal);  // 默认普通兵
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::normal);  // 默认普通兵
     selCityId_ = -1;
     // P13：cityIds[j] → 注册表城市；意图坐标 = 城市【几何中心】（2026-08-07 用户要求选取落在
     // 产兵城中央——产兵在中心，选取也以中心比对）。
@@ -502,14 +736,26 @@ void Application::updatePlayerIntent() {
     intent.active = true;
     intent.factionId = playerFid;
 
-    // 兵种键（数字键 1-6）与不产键（`，2026-08-03）。
+    // 兵种键（数字键 1-8）与不选键（`，2026-08-03）：只替换"选兵种"这一个字段（规格 §6.1）。
     if (a.selectNone) {
-        intent.selectedType = -1;
+        intent.kind = SelectKind::none;
+        intent.index = -1;
+        cancelPendingPlacement();
     } else if (a.selectUnitType >= 0 && a.selectUnitType < kArmyTypeCount) {
-        intent.selectedType = a.selectUnitType;
+        intent.kind = SelectKind::unit;
+        intent.index = a.selectUnitType;
+        cancelPendingPlacement();
     }
-    // 校验兵种（含"不产" = -1）。
-    if (intent.selectedType < 0 || intent.selectedType >= kArmyTypeCount) intent.selectedType = -1;
+    // 校验（含"不选"）。
+    if (intent.kind == SelectKind::unit && (intent.index < 0 || intent.index >= kArmyTypeCount)) {
+        intent.kind = SelectKind::none;
+        intent.index = -1;
+    }
+    if (intent.kind == SelectKind::building
+        && (intent.index < 0 || intent.index >= kBuildingTypeCount)) {
+        intent.kind = SelectKind::none;
+        intent.index = -1;
+    }
     // 校验产兵城：已易主/消失 → 清空（removeCity 会 swap+pop，下标可能失效）。
     // P13：意图坐标 = 城市几何中心；比对 cityIds[j] → 注册表城市 centerX/centerY（中心匹配）。
     if (intent.cityX >= 0.0) {
@@ -555,7 +801,9 @@ void Application::updatePlayerIntent() {
 
     // 城市点击：P15"指定首都"模式（且玩家无正式首都）→ 指定候补新都（立即迁都态下 CapitalSystem
     // 下一 tick 迁都）；否则选为产兵城（意图存中心坐标）。
-    if (a.click && hitCityId >= 0) {
+    // 建筑系统 §6.2：选中建筑/擦除时城市点击不参与（交互只作用于己方领土，且不改产兵城）。
+    if (a.click && hitCityId >= 0 && intent.kind != SelectKind::building
+        && intent.kind != SelectKind::erase) {
         if (capitalDesignationMode_ && sim_.faction(playerFid).capitalState.capitalCityId < 0) {
             // 交互（用户建议）：指定成功（点击可行的己方城）→ 退出"指定首都"状态。
             if (sim_.setDesignatedCapital(playerFid, hitCityId)) capitalDesignationMode_ = false;
@@ -603,6 +851,8 @@ bool Application::applyPaletteColors() {
         spawnArrowColors.push_back(uiConfig_.factionSpawnArrowColor(static_cast<int>(id)));
     if (cityMarker_) cityMarker_->reloadSpawnArrowColors(spawnArrowColors);
     if (effectRenderer_) effectRenderer_->reloadColors(primaries8);
+    // 建筑贴图（建筑系统 §7）：颜色口径与城市图标一致（factionCityColor × iconDarken）。
+    if (buildingRenderer_) buildingRenderer_->reloadColors(uiConfig_);
     // 地块填色缓存（MapRenderer::draw 用；主:副:白 加权平均）。
     rebuildTilePalette();
     return true;
@@ -724,10 +974,6 @@ void Application::drawTechResearchModal(ui::UiRequests& req) {
     const auto& defs = sim_.config().tech.techs;
     if (defs.empty()) return;
 
-    // 思路"科技细节"：升级项旧数值黄、新数值绿。
-    const ImVec4 kNewGreen(0.35f, 0.95f, 0.35f, 1.0f);
-    const ImVec4 kOldYellow(0.95f, 0.9f, 0.2f, 1.0f);
-
     ImGui::SetNextWindowSize(ImVec2(ui::scaled(560.0f, uiScale_), 0.0f), ImGuiCond_Appearing);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing,
                             ImVec2(0.5f, 0.5f));
@@ -740,51 +986,37 @@ void Application::drawTechResearchModal(ui::UiRequests& req) {
     ui::drawFactionName(sim_, playerFid);
     ImGui::SameLine();
     ImGui::TextUnformatted("获得科研机会");
-    ImGui::TextUnformatted("科技点已攒满阈值，选择一个科技（升级项旧值黄、新值绿）：");
+    ImGui::TextUnformatted("科技点已攒满阈值，选择一个科技（数值：新值绿、升级项旧值黄）：");
     ImGui::Separator();
 
     int choice = -2;  // -2 未选；-1 跳过；>=0 科技下标
+    const Config& cfg = sim_.config();
     for (int c : f.tech.candidates) {
         if (c < 0 || c >= static_cast<int>(defs.size())) continue;
         const auto& def = defs[static_cast<size_t>(c)];
         const int cur = (c < static_cast<int>(f.tech.levels.size())) ? f.tech.levels[c] : 0;
         const int newLevel = cur + 1;
         if (newLevel <= 0 || newLevel > static_cast<int>(def.levels.size())) continue;
-        // 一级 = 一组效果：把该级全部效果拼成"新值"，升级时同序拼出上一级"旧值"。
-        const auto joinValues = [](const std::vector<Config::Tech::Level>& buffs) {
-            std::string out;
-            for (const auto& b : buffs) {
-                if (!out.empty()) out += "、";
-                out += buffValueText(b.type, b.magnitude);
-            }
-            return out;
-        };
         const auto& newLv = def.levels[static_cast<size_t>(newLevel - 1)];
         if (newLv.empty()) continue;
-        const std::string newVal = joinValues(newLv);
         const bool upgrade = cur >= 1;  // 已拥有 → 升级项（显示旧值）
-        std::string oldVal;
-        if (upgrade) oldVal = joinValues(def.levels[static_cast<size_t>(cur - 1)]);
+        const std::vector<Config::Tech::Level>* oldLv =
+            upgrade ? &def.levels[static_cast<size_t>(cur - 1)] : nullptr;
 
         ImGui::PushID(c);
         if (ImGui::Selectable(def.name.c_str())) choice = c;
-        // 效果行：desc + 新值（绿）+（旧 值黄）。
-        ImGui::TextUnformatted("      ");
-        ImGui::SameLine();
-        ImGui::TextUnformatted(def.desc.c_str());
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, kNewGreen);
-        ImGui::TextUnformatted(newVal.c_str());
-        ImGui::PopStyleColor();
-        if (upgrade) {
-            ImGui::SameLine();
-            ImGui::TextUnformatted("（");
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, kOldYellow);
-            ImGui::TextUnformatted(oldVal.c_str());
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-            ImGui::TextUnformatted("）");
+        const bool hovered = ImGui::IsItemHovered();
+        // 短描述（texts: tech.<id>.desc[.<level>]：级专用优先，无则通用；正文色，与面板一致）。
+        ui::drawTechDesc(cfg, def, newLevel, "      ");
+        // 效果行（手写 effects 块优先，否则逐条渲染；数值新值绿/旧值黄）：
+        // 唯一入口在 ui/panels/TechText.h，与科技面板共用同一口径。
+        ui::drawTechEffects(cfg, def, newLevel, upgrade ? oldLv : nullptr, /*bullet=*/false,
+                            "      ");
+        // 详细机制 Tooltip（texts: tech.<id>.detail[.<level>]；折行宽度与面板一致）。
+        if (hovered) {
+            ImGui::BeginTooltip();
+            ui::drawTechDetail(cfg, def, newLevel, ImGui::GetFontSize() * 24.0f);
+            ImGui::EndTooltip();
         }
         ImGui::PopID();
     }

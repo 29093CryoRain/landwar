@@ -3,6 +3,7 @@
 
 #include <entt/entt.hpp>
 
+#include "core/Config.h"
 #include "core/GameDefs.h"
 #include "sim/components.h"
 
@@ -20,11 +21,21 @@ public:
                                           CombatEffectType type, double p0,
                                           const comp::Creator& creator);
 
-    // 创建射弹实体（P9）：速度/半径来自发射兵种定义（Unit::bullet*），方向/速度由调用方
-    // 给定（UnitActionSystem）。复用 Position/Velocity/Speed/FactionId/UnitType/Collider，
+    // 创建射弹实体（P9）：速度/半径来自发射兵种的武器 profile，方向/速度由调用方给定
+    // （UnitActionSystem）。复用 Position/Velocity/Speed/FactionId/UnitType/Collider，
     // 另带 comp::CombatEntity 与 comp::Projectile 标志/数据组件。inMountain 按出生格算。
+    // sourceCategory（建筑 §9）：kCreditFromUnit（sourceType = 兵种）/
+    // kCreditFromBuilding（sourceType = 建筑类型，炮塔用；UnitType 组件仍写兵种枚举的占位值，
+    // 因为 ProjectileSystem 只用它做空间查询/排序，credits 走 Projectile::sourceCategory）。
     static entt::entity spawnProjectile(Simulation& sim, double x, double y, int factionId,
-                                        ArmyType sourceType, double angle, double speed);
+                                        ArmyType sourceType, double angle, double speed,
+                                        int sourceCategory = kCreditFromUnit);
+    // 通用射弹（建筑炮塔用）：尺寸/寿命/速度全部来自武器 profile，不依赖兵种表。
+    // unitTypeForVisual 仅用于 UnitType 组件（渲染/排序占位），credits 走 sourceCategory。
+    static entt::entity spawnWeaponProjectile(Simulation& sim, double x, double y, int factionId,
+                                              const Config::Weapon& weapon, double angle,
+                                              double speed, ArmyType visualType,
+                                              int sourceCategory);
 };
 
 }  // namespace lw

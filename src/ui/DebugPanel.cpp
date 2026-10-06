@@ -17,24 +17,6 @@
 
 namespace lw::ui {
 
-namespace {
-
-const char* armyTypeName(ArmyType t) {
-    switch (t) {
-        case ArmyType::normal: return "普通";
-        case ArmyType::vanguard: return "先锋";
-        case ArmyType::pioneer: return "开拓";
-        case ArmyType::laser: return "激光";
-        case ArmyType::bomb: return "爆炸";
-        case ArmyType::mine: return "地雷";
-        case ArmyType::pistol: return "手枪";
-        case ArmyType::shotgun: return "霰弹";
-        default: return "?";
-    }
-}
-
-}  // namespace
-
 DebugPanel::DebugPanel() {
     state.id = "main";           // 唯一 id（主面板标志；布局持久化跳过主面板）
     state.title = "主面板";
@@ -113,7 +95,7 @@ void DebugPanel::draw(PanelCtx& ctx) {
     if (ImGui::Button("步进 (F6)")) req.stepFrame = true;
 
     // ---- 玩家模式区（P2：兵种图标栏 + 经济 + 已选摘要 + P15 指定首都）----
-    if (ctx.sheet) drawPlayerSection(sim, req, ctx.controls, *ctx.sheet);
+    if (ctx.sheet) drawPlayerSection(ctx, sim, req, ctx.controls, *ctx.sheet);
 
     // ---- 点选详情 ----
     ImGui::Separator();
@@ -168,8 +150,8 @@ int DebugPanel::playerFactionId(const Simulation& sim) {
     return 0;
 }
 
-void DebugPanel::drawPlayerSection(const Simulation& sim, UiRequests& req, UiControls* controls,
-                                   const render::SpriteSheet& sheet) {
+void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiRequests& req,
+                                   UiControls* controls, const render::SpriteSheet& sheet) {
     const int playerFid = playerFactionId(sim);
     if (playerFid == 0) return;  // 非玩家模式不显示
     const auto& f = sim.faction(playerFid);
@@ -215,8 +197,8 @@ void DebugPanel::drawPlayerSection(const Simulation& sim, UiRequests& req, UiCon
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
     const float x0 = ImGui::GetCursorPosX();
     const float y0 = ImGui::GetCursorPosY();
-    // 空框 = 不生产（selectedType == -1）。
-    const bool noneSelected = (intent.selectedType == -1);
+    // 空框 = 不选（kind == none）。
+    const bool noneSelected = (intent.kind == SelectKind::none);
     if (noneSelected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.35f, 0.6f, 1.0f, 0.5f));
     ImGui::SetCursorPos(ImVec2(x0, y0));
     if (ImGui::Button("##none", ImVec2(iconSize, iconSize))) req.selectNone = true;
@@ -230,7 +212,8 @@ void DebugPanel::drawPlayerSection(const Simulation& sim, UiRequests& req, UiCon
         const ImVec2 u0(r.x / static_cast<float>(tw), r.y / static_cast<float>(th));
         const ImVec2 u1((r.x + r.w) / static_cast<float>(tw),
                         (r.y + r.h) / static_cast<float>(th));
-        const bool selected = (intent.selectedType == t);
+        const bool selected =
+            (intent.kind == SelectKind::unit && intent.index == t);
         // 选中 → 蓝色背景高亮；未选 → 透明。
         const ImVec4 bg =
             selected ? ImVec4(0.35f, 0.6f, 1.0f, 0.5f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -249,23 +232,90 @@ void DebugPanel::drawPlayerSection(const Simulation& sim, UiRequests& req, UiCon
                                                       * f.mods.costMult[static_cast<size_t>(t)]);
         ImGui::TextUnformatted(buf);
     }
-    ImGui::PopStyleVar();  // FramePadding（压零统一空框/兵种框尺寸）
-    // 恢复光标到成本行之后（手动 SetCursorPos 后布局流继续）。
-    ImGui::SetCursorPosY(yCost + ImGui::GetTextLineHeight() + scaled(2.0f, uiScaleF));
+    // ---- 建筑行（建筑系统 §6.1）：与兵种行同款图标网格；与兵种选择互斥。
+    // 列 = 4 建筑 + 1 擦除（擦除是模式，不是 BuildingType）。独立行宽算式（未来兵种/建筑
+    // 都可能变多行，故不用同一个 9 列常量）。
+    const float yBuild = yCost + ImGui::GetTextLineHeight() + scaled(3.0f, uiScaleF);
+    const int kBuildingCols = kBuildingTypeCount + 1;
+    const float bIconSize =
+        std::max(8.0f, (availW - static_cast<float>(kBuildingCols - 1) * gap)
+                           / static_cast<float>(kBuildingCols));
+    ImGui::SetCursorPos(ImVec2(x0, yBuild));
+    for (int t = 0; t < kBuildingTypeCount; ++t) {
+        ImGui::SetCursorPos(ImVec2(x0 + static_cast<float>(t) * (bIconSize + gap), yBuild));
+        const bool selected = (intent.kind == SelectKind::building && intent.index == t);
+        const ImVec4 bg =
+            selected ? ImVec4(0.35f, 0.6f, 1.0f, 0.5f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        std::snprintf(idBuf, sizeof(idBuf), "##bld%d", t);
+        const unsigned long long tex =
+            ctx.buildingIcons.texture ? ctx.buildingIcons.texture(ctx.buildingIcons.user, t) : 0ull;
+        bool clicked = false;
+        if (tex != 0ull) {
+            clicked = ImGui::ImageButton(idBuf, static_cast<ImTextureID>(tex),
+                                        ImVec2(bIconSize, bIconSize), ImVec2(0.0f, 0.0f),
+                                        ImVec2(1.0f, 1.0f), bg);
+        } else {
+            // 无贴图（渲染器未就绪/资产缺失）：退化为文字按钮，功能不受影响。
+            std::snprintf(idBuf, sizeof(idBuf), "B%d", t);
+            if (selected) ImGui::PushStyleColor(ImGuiCol_Button, bg);
+            clicked = ImGui::Button(idBuf, ImVec2(bIconSize, bIconSize));
+            if (selected) ImGui::PopStyleColor();
+        }
+        if (clicked) req.selectBuildingType = t;
+    }
+    // 擦除（最右一列）：进入擦除模式；再点一次或点"不选"退出。
+    {
+        const float bx = x0 + static_cast<float>(kBuildingTypeCount) * (bIconSize + gap);
+        ImGui::SetCursorPos(ImVec2(bx, yBuild));
+        const bool selected = (intent.kind == SelectKind::erase);
+        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.9f, 0.4f, 0.3f, 0.6f));
+        if (ImGui::Button("擦除", ImVec2(bIconSize, bIconSize))) req.selectErase = true;
+        if (selected) ImGui::PopStyleColor();
+    }
+    // 建筑成本行（与建筑列对齐；擦除列 "—"）。
+    const float yBCost = yBuild + bIconSize + scaled(2.0f, uiScaleF);
+    for (int t = 0; t < kBuildingTypeCount; ++t) {
+        ImGui::SetCursorPos(ImVec2(x0 + static_cast<float>(t) * (bIconSize + gap), yBCost));
+        std::snprintf(buf, sizeof(buf), "%.0f", sim.config().buildingDef(
+                                                      static_cast<BuildingType>(t)).cost);
+        ImGui::TextUnformatted(buf);
+    }
+    ImGui::SetCursorPos(ImVec2(x0 + static_cast<float>(kBuildingTypeCount) * (bIconSize + gap),
+                               yBCost));
+    ImGui::TextUnformatted("—");
 
-    // 已选摘要：兵种名 + 产兵城。
-    const char* typeName = (intent.selectedType >= 0 && intent.selectedType < kArmyTypeCount)
-                               ? armyTypeName(static_cast<ArmyType>(intent.selectedType))
-                               : "(不产)";
-    if (intent.cityX >= 0.0) {
+    ImGui::PopStyleVar();  // FramePadding（压零统一空框/兵种框/建筑框尺寸）
+    // 恢复光标到成本行之后（手动 SetCursorPos 后布局流继续）。
+    ImGui::SetCursorPosY(yBCost + ImGui::GetTextLineHeight() + scaled(2.0f, uiScaleF));
+
+    // 已选摘要：兵种名/建筑名 + 产兵城。显示名走统一文本表。
+    std::string typeName = "(不选)";
+    if (intent.kind == SelectKind::unit && intent.index >= 0 && intent.index < kArmyTypeCount) {
+        typeName = sim.config().unitDisplayName(intent.index);
+    } else if (intent.kind == SelectKind::building && intent.index >= 0
+               && intent.index < kBuildingTypeCount) {
+        typeName = sim.config().text("building."
+                                     + buildingTypeName(static_cast<BuildingType>(intent.index))
+                                     + ".displayName")
+                       ? *sim.config().text("building."
+                                            + buildingTypeName(
+                                                static_cast<BuildingType>(intent.index))
+                                            + ".displayName")
+                       : buildingTypeName(static_cast<BuildingType>(intent.index));
+    } else if (intent.kind == SelectKind::erase) {
+        typeName = "擦除";
+    }
+    if (intent.kind == SelectKind::erase) {
+        std::snprintf(buf, sizeof(buf), "选择 %s · 左键点己方格上的建筑/排队项", typeName.c_str());
+    } else if (intent.cityX >= 0.0) {
         // 2026-08-07：意图坐标 = 城市几何中心（可为 .5）→ 保留一位小数。
-        std::snprintf(buf, sizeof(buf), "兵种 %s · 产兵城 (%.1f,%.1f)", typeName, intent.cityX,
-                      intent.cityY);
+        std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (%.1f,%.1f)", typeName.c_str(),
+                      intent.cityX, intent.cityY);
     } else {
-        std::snprintf(buf, sizeof(buf), "兵种 %s · 产兵城 (未选)", typeName);
+        std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (未选)", typeName.c_str());
     }
     ImGui::TextUnformatted(buf);
-    ImGui::TextUnformatted("数字键 1-8 选兵种 · ` 不产 · 左键点己方城市选产兵城");
+    ImGui::TextUnformatted("数字键 1-8 选兵种 · \` 不选 · 点建筑图标放建筑 · 左键点己方城市选产兵城");
 
     // ---- 首都（P15，思路 9.2）：状态 + 指定首都（仅无正式首都时可用）----
     ImGui::Separator();
@@ -325,7 +375,7 @@ void DebugPanel::drawSelection(const Simulation& sim, const app::Selection& sel)
             const auto& collider = reg.get<comp::Collider>(sel.army);
             const int fid = reg.get<comp::FactionId>(sel.army).value;
             const ArmyType t = reg.get<comp::UnitType>(sel.army).type;
-            ImGui::Text("%s ·", armyTypeName(t));
+            ImGui::Text("%s ·", sim.config().unitDisplayName(static_cast<int>(t)).c_str());
             ImGui::SameLine();
             drawFactionName(sim, fid);
             std::snprintf(buf, sizeof(buf), "位置 (%.2f, %.2f)  速度 %.2f", p.x, p.y, speed.value);
@@ -347,6 +397,26 @@ void DebugPanel::drawSelection(const Simulation& sim, const app::Selection& sel)
             ImGui::SameLine();
             if (cell.belongi == 0) ImGui::TextUnformatted("中立");
             else drawFactionName(sim, cell.belongi);
+            // 建筑系统 §6.5：点选建筑走同一入口（格点选），信息进本区块。
+            // 点选其它势力建筑同样显示；可见性判断入口预留给将来迷雾（当前恒可见）。
+            if (cell.buildingId >= 0) {
+                const Building& b = sim.map().building(cell.buildingId);
+                const std::string bname = buildingTypeName(b.type);
+                const std::string* display =
+                    sim.config().text("building." + bname + ".displayName");
+                std::snprintf(buf, sizeof(buf), "建筑 %s", display ? display->c_str() : bname.c_str());
+                ImGui::TextUnformatted(buf);
+                ImGui::SameLine();
+                if (b.ownerId == 0) ImGui::TextUnformatted("中立");
+                else drawFactionName(sim, b.ownerId);
+                const bool needsFacing = sim.config().buildingDef(b.type).needsFacing;
+                if (needsFacing) {
+                    std::snprintf(buf, sizeof(buf), "朝向 %.0f°", b.facingRad * 180.0 / kPi);
+                    ImGui::TextUnformatted(buf);
+                }
+                const std::string* detail = sim.config().text("building." + bname + ".detail");
+                if (detail && !detail->empty()) ImGui::TextUnformatted(detail->c_str());
+            }
             break;
         }
     }

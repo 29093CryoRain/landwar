@@ -24,6 +24,7 @@
 #include "core/Simulation.h"
 #include "render/ArmyRenderer.h"
 #include "render/Camera.h"
+#include "render/BuildingRenderer.h"
 #include "render/CityMarkerRenderer.h"
 #include "render/CityRenderer.h"
 #include "render/CombatEffectRenderer.h"
@@ -97,6 +98,19 @@ private:
 
     // P1 菜单阶段：
     bool runMenu();           // 菜单循环；返回是否点「开始游戏」
+    // ---- 建筑系统 §6：玩家放置/擦除交互（唯一实现，见 Application.cpp）----
+    // 鼠标当前位置对应的地图格（ImGui 未捕获鼠标时才有效；越界/海格返回 -1）。
+    int hoveredBuildCell() const;
+    // 处理一帧的建筑交互（选中建筑/擦除时由 applyInputs 调用）。
+    void updateBuildingInteraction();
+    // 需要方向的建筑的第二阶段（箭头拖拽）判定。
+    bool buildingNeedsFacing(int type) const;
+    // 清空未完成的放置状态（切换选择/退出模式时调用）。
+    void cancelPendingPlacement();
+    // 收集本帧幽灵（预放置 + 队列规划项）与 ❌ 标记，供 BuildingRenderer。
+    void collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
+                               std::vector<char>& invalid) const;
+
     bool ensureSimulation();  // 确保 sim_ 就绪（prebuilt 或从 options 构建）
     bool buildSimulation();   // 按 options_/mapOverride_/configPath_ 构建 Simulation
     // 应用当前地图选择到 cfg（--map 覆盖 > 菜单 options 选择 > 随机图生成 > config 默认）。
@@ -124,11 +138,18 @@ private:
     std::unique_ptr<render::CombatEffectRenderer> effectRenderer_;
     std::unique_ptr<render::ProjectileRenderer> projectileRenderer_;  // 子弹（P9）
     std::unique_ptr<render::CityMarkerRenderer> cityMarker_;  // 玩家产兵城/悬停指示圈（P2）
+    std::unique_ptr<render::BuildingRenderer> buildingRenderer_;  // 建筑 + 预放置幽灵（建筑系统 §7）
     // P2 悬停/选中城 id（= Map.cities() 下标；-1 = 无）。2026-08-07：由坐标改为 id，
     // 渲染时经 map 解析成 CityTarget（中心 + w/h）→ 指示环/箭头可随城市基建地块尺寸缩放。
     int hoverCityId_ = -1;   // 悬停城（四箭头指示）
     int selCityId_ = -1;     // 选中产兵城（旋转环指示；与 PlayerIntent 中心坐标同步）
     bool capitalDesignationMode_ = false;  // P15：玩家"指定首都"模式（点击己方城指定候补新都）
+    // ---- 建筑系统 §6：玩家放置/擦除交互状态 ----
+    // 方向二段式：第一阶段选格（点击或拖拽连续选），第二阶段按下拖出方向箭头，松手入队。
+    std::vector<int> pendingPlaceCells_;   // 第一阶段已选格（顺序 = 鼠标落点顺序）
+    bool directionDragging_ = false;       // 第二阶段进行中（箭头实时跟随鼠标）
+    double directionRad_ = 0.0;            // 当前箭头方向（松手时入队）
+    int lastHoverCell_ = -1;               // 上一帧鼠标所在格（拖拽连续放置的落点插值用）
     ui::PanelManager panels_;    // 面板管理器（P3：主面板 + 可移动面板）
     ui::MessagePanel* messagePanel_ = nullptr;  // 消息面板（P4；PanelManager 持有，仅存指针）
 

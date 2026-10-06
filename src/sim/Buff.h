@@ -15,6 +15,8 @@
 
 #include "core/Config.h"
 #include "core/GameDefs.h"
+#include "core/RichText.h"
+#include "core/TextRender.h"
 
 namespace lw {
 
@@ -36,6 +38,10 @@ struct Buff {
 struct FactionMods {
     std::array<double, kArmyTypeCount> costMult{};    // 造价乘数（乘算）
     std::array<double, kArmyTypeCount> speedMult{};   // 速度乘数（加算）
+    // 建筑造价乘数（建筑系统 §4.3：结算时扣 cost × 本值）。**恒 1.0 占位**：第一批建筑
+    // 没有对应 BuffType（新增 BuffType 要同步 kBuffTypeTable 与 texts.csv，留到"建筑减价"
+    // 科技真要做时再加）——此处只把规格里的乘数入口落成真字段，避免结算处写死 ×1.0。
+    std::array<double, kBuildingTypeCount> buildingCostMult{};
     std::array<double, kArmyTypeCount> actionRateMult{};  // 周期动作（射速）乘数（P8 高速射击；加算）
     std::array<int,    kArmyTypeCount> projectileCountExtra{};  // 额外子弹数（P8 弹幕；条数加和）
     double seaChanceMult = 1.0;      // 下海概率乘数
@@ -60,6 +66,7 @@ struct FactionMods {
     FactionMods() {
         costMult.fill(1.0);
         speedMult.fill(1.0);
+        buildingCostMult.fill(1.0);
         actionRateMult.fill(1.0);
         projectileCountExtra.fill(0);
         freeArmyChanceByType.fill(0.0);
@@ -79,8 +86,35 @@ std::vector<Buff> techBuffs(const Config& cfg, const std::vector<int>& levels);
 enum class BuffKind { Multiplicative, Additive, Count, Feature };
 BuffKind buffKind(BuffType t);
 
-// 数值文案（科研弹窗/科技面板用）：加算按 m×100、乘算按 (m-1)×100 显示，条数 "+N"。
+// 该 BuffType 的兜底格式原语（迁移前行为）：Multiplicative→multPercent、Additive→addPercent、
+// Count→signedInt、Feature→none。texts.csv 的 format 列为空时用它（见 core/TextFormat.h）。
+std::string defaultFormatSpec(BuffType t);
+
+// 数值文案（科研弹窗/科技面板用）：按 defaultFormatSpec(type) 渲染，如 +30%、-10%、+N。
+// 特性类无数值 → 空串（机制文案由统一文本表的 template 提供）。无 config 的旧入口。
 std::string buffValueText(BuffType type, double magnitude);
+// 同上，但按该 BuffType 的 texts 行 `format` 列渲染（缺省才按 BuffKind 兜底）。
+// 效果行的新值与旧值都必须走它，否则两者显示口径会不一致。
+std::string buffValueText(const Config& cfg, const BuffDef& buff);
+
+// 本条效果的框架默认文本上下文（文本系统扩展 §1）：{value} = magnitude（按行的 format 列或
+// BuffKind 兜底格式化）、{unit} = param 的显示名（param=-1 → unit.all.displayName，缺键为空串）。
+// 需要额外变量（{cityCount} 等）的调用方拿它当底，再补 TextVars::lookup。
+TextVars buffTextVars(const Config& cfg, const BuffDef& buff);
+
+// 渲染一条效果的游戏内文案（唯一入口）：取 texts["buff.<TypeName>.template"] 走 renderTemplate
+// （{value} / {value:spec} / {unit} / 调用方变量；缺失变量保留字面并告警）。
+// 文本表缺省（程序化配置）时退回纯数值文案 buffValueText。
+std::string buffText(const Config& cfg, const BuffDef& buff, const TextVars& vars);
+// 便捷重载：等价于 buffText(cfg, buff, buffTextVars(cfg, buff))。
+std::string buffText(const Config& cfg, const BuffDef& buff);
+
+// 一条效果行的**语义分段**（文本系统扩展 §5/§7）：模板文字为 RichStyle::Base，
+// 数值为 RichStyle::Up（"新值"），`oldBuff` 非空且同类型时末尾补 `（旧 <数值>）`（Down）。
+// 模板里的内联标记照常生效（由 UI 层解析上色）；这里只管"哪个片段是什么语义"，
+// 因此科研弹窗与科技面板能共用同一份口径、且在无 ImGui 的环境下可单测。
+std::vector<RichSeg> effectLineSegments(const Config& cfg, const BuffDef& buff,
+                                        const BuffDef* oldBuff = nullptr);
 
 // 势力定义的初始 buff（source="faction"）：把 Config::Faction 修饰符字段翻译为 buff。
 // 顺序：全兵修饰符在前、特定兵种在后（与迁移前速度链顺序一致）。

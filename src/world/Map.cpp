@@ -1,5 +1,7 @@
 #include "world/Map.h"
 
+#include <cassert>
+
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -72,8 +74,61 @@ void Map::clear() {
     capitalY_.clear();
     capitalB_.clear();
     cities_.clear();
+    buildings_.clear();
     edgeFeatures_.clear();
     riverEdges_.clear();
+}
+
+// ---- 建筑注册表（建筑系统规格 §2）----
+namespace {
+// 无效建筑 id 的墓碑（注册表下标不回收 → remove 只把该条置墓碑，id 保持 -1）。
+constexpr int kNoBuilding = -1;
+
+// buildingId 是否指向注册表里一条**存活**的建筑记录（悬垂 id = 测试/调试手工状态）。
+bool isValidBuildingId(const std::vector<Building>& buildings, int id) {
+    return id >= 0 && id < static_cast<int>(buildings.size())
+           && buildings[static_cast<size_t>(id)].id == id;
+}
+}  // namespace
+
+int Map::addBuilding(BuildingType type, int ownerId, int cellIndex, double facingRad) {
+    if (cellIndex < 0 || cellIndex >= cellCount()) return kNoBuilding;
+    // 不变量：一格一个建筑（调用方放置校验后仍在此硬拦，避免双簿记漂移）。
+    // 防御：单测/调试会手工构造 MapCell 状态，可能留下指向已弃用 id 的 buildingId。
+    // 双簿记的唯一权威是**注册表**；这里把悬垂引用就地清掉，否则对账扫描会误报漏记。
+    if (cells_[static_cast<size_t>(cellIndex)].buildingId >= 0
+        && !isValidBuildingId(buildings_, cells_[static_cast<size_t>(cellIndex)].buildingId)) {
+        cells_[static_cast<size_t>(cellIndex)].buildingId = kNoBuilding;
+    }
+    // 不变量：一格一个建筑（调用方放置校验后仍在此硬拦，避免双簿记漂移）。
+    if (cells_[static_cast<size_t>(cellIndex)].buildingId >= 0) return kNoBuilding;
+    const int id = static_cast<int>(buildings_.size());
+    Building b;
+    b.id = id;
+    b.type = type;
+    b.ownerId = ownerId;
+    b.cellIndex = cellIndex;
+    b.facingRad = facingRad;
+    buildings_.push_back(b);
+    cells_[static_cast<size_t>(cellIndex)].buildingId = id;
+    // 双簿记不变量（规格 §2）：buildingAt(b.cellIndex) == b.id。
+    assert(buildingAt(cellIndex) == id);
+    return id;
+}
+
+void Map::removeBuilding(int id) {
+    if (id < 0 || id >= static_cast<int>(buildings_.size())) return;
+    Building& b = buildings_[static_cast<size_t>(id)];
+    if (b.id < 0) return;  // 已是墓碑
+    const int cellIndex = b.cellIndex;
+    if (cellIndex >= 0 && cellIndex < cellCount()
+        && cells_[static_cast<size_t>(cellIndex)].buildingId == id) {
+        cells_[static_cast<size_t>(cellIndex)].buildingId = kNoBuilding;
+    }
+    b.id = kNoBuilding;  // 墓碑：下标保留，id 失效（不回收策略）
+    b.cellIndex = -1;
+    b.ownerId = 0;
+    b.facingRad = 0.0;
 }
 
 void Map::configure(const Config::Map& cfg) {

@@ -1,0 +1,76 @@
+// BuildingRenderer.h — 建筑渲染（建筑系统规格 §7）。
+// 每建筑类型一张贴图 data/building/<type>.png（白/灰前景 + 透明背景），走势力色 TintCache +
+// Multiply（颜色口径与城市一致：Config::factionCityColor + render.city.iconDarken）；
+// **运行期不旋转**（方向由建筑详细信息箭头表达）。
+// 尺寸：dstW = lround(scale × cam.cellPx())，dstH = lround(dstW × 原生高/宽)；
+// 中心 = (格中心世界坐标 x, 格中心 y + yOffset) 经 Camera::toScreenX/Y（连续版）投影。
+// 半透明：render.building.ghostAlpha（预放置幽灵 / 队列中未建成的规划项）；❌ 覆盖图
+// （data/building/invalid.png）不做势力色 tint，按原图绘制。
+#pragma once
+
+#include <array>
+#include <string>
+#include <vector>
+
+#include "core/Config.h"
+#include "render/Camera.h"
+#include "render/Renderer.h"
+#include "render/TintCache.h"
+#include "world/Map.h"
+
+namespace lw::render {
+
+class BuildingRenderer {
+public:
+    BuildingRenderer(SDL_Renderer* ren, const Camera& cam) : ren_(ren), cam_(cam) {}
+    // 纯几何单测构造：无 SDL 渲染器（bake/draw 在 null 下安全跳过，compute 完全可用）。
+    explicit BuildingRenderer(const Camera& cam) : ren_(nullptr), cam_(cam) {}
+
+    // 烘焙每类型的势力色贴图（cfg.factions 下标即势力 id，含中立 0）。可重复调用（F5/F7）。
+    void bake(const Config& cfg);
+    void reloadColors(const Config& cfg) { bake(cfg); }
+    // 面板图标：玩家势力色下的某建筑类型贴图（未加载 → nullptr）。供主面板建筑行用。
+    SDL_Texture* iconTexture(int buildingType, int factionId) const;
+    int iconWidth(int buildingType) const;
+    int iconHeight(int buildingType) const;
+
+    // ---- 纯几何（单测用，无需 SDL）----
+    // 一个建筑的绘制命令。
+    struct Sprite {
+        int type = 0;        // BuildingType 值
+        int colorIndex = 0;  // 势力色下标（= Building.ownerId）
+        int cx = 0, cy = 0;  // 屏幕中心（像素，= 格中心 + yOffset 后的投影）
+        int dstW = 0, dstH = 0;
+        int sizeIndex = 0;   // TintCache LOD 档（须与 dstW 一起用，防放大发糊）
+    };
+    struct Frame {
+        std::vector<Sprite> sprites;       // 已建成建筑
+        std::vector<Sprite> ghosts;        // 半透明（预放置幽灵 + 队列中未建成的规划项）
+        std::vector<Sprite> invalidMarks;  // ❌ 覆盖图（不可建造的幽灵位置）
+    };
+    // 计算当前相机/配置下的绘制命令。
+    // ghostCells/ghostTypes：额外半透明项（玩家预放置幽灵；长度须一致）。
+    // invalidFlags：与 ghostCells 等长；true → 该幽灵额外叠 ❌。
+    Frame compute(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
+                  const std::vector<int>& ghostTypes = {},
+                  const std::vector<char>& invalidFlags = {}) const;
+
+    void draw(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
+              const std::vector<int>& ghostTypes = {},
+              const std::vector<char>& invalidFlags = {});
+    void drawFrame(const Frame& frame, const Config& cfg);
+
+    void release();
+
+private:
+    SDL_Renderer* ren_;
+    const Camera& cam_;
+    std::array<TintCache, kBuildingTypeCount> textures_;
+    std::array<int, kBuildingTypeCount> srcW_{};
+    std::array<int, kBuildingTypeCount> srcH_{};
+    TintCache invalid_;    // data/building/invalid.png（不 tint）
+    int invalidW_ = 0, invalidH_ = 0;
+    std::vector<std::array<int, 3>> colors_;  // 势力色表（bake 时留存，重烘焙用）
+};
+
+}  // namespace lw::render

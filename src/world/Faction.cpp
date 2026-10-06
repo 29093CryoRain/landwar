@@ -138,6 +138,29 @@ void Faction::conquerIndex(ConquerContext& ctx, int index) {
             this->landCount++;
             cell.belongi = this->id;
         }
+        // 建筑系统 §3：格易主时**只记录**"待拆建筑 + 攻占者信息"，不就地销毁
+        //（销毁由 SimStage::BuildingReconcile 在阶段边界统一做；所有征服路径在此自动带上信息）。
+        if (cell.buildingId >= 0 && ctx.pendingDemolitions != nullptr) {
+            const Building& building = ctx.map.building(cell.buildingId);
+            if (building.ownerId != this->id) {
+                PendingDemolition pd;
+                pd.buildingId = building.id;
+                pd.reason = DemolishReason::Conquered;
+                pd.conquerorFactionId = this->id;
+                pd.conquerorUnitType = ctx.attackerUnitType;
+                pd.sourceCategory = ctx.sourceCategory;
+                double ax = 0.0, ay = 0.0;
+                if (ctx.attackerPosValid) {
+                    ax = ctx.attackerX;
+                    ay = ctx.attackerY;
+                } else {
+                    ctx.map.cellCenter(idx, ax, ay);  // 无位置信息：用目标格中心兜底
+                }
+                pd.conquerorX = ax;
+                pd.conquerorY = ay;
+                ctx.pendingDemolitions->push_back(pd);
+            }
+        }
         // 城市易主（P13，思路 9.1；B8 用户反馈改为按联盟判定）：
         // 本格 land 归属已改为本势力 → 检测城市全部基建格是否同属本势力所在联盟：
         //   是 → 整城易主到**本次征服者**（只触发一次，非每格）；否 → 城市不转移。

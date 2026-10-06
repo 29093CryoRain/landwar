@@ -84,22 +84,40 @@ double edgeLineAngle(const TilingGeom& g, int index, int k) {
     return 0.0;
 }
 
+// 建筑系统 §3：攻占者位置（待拆记录用）。兵移动路径能给出精确位置（弹药库 onDestroy
+// 效果的方向来源）；特效路径给创建者位置（见 CombatEffectSystem）。
 // 征服格（下标）归势力 factionId；开拓兵同时按规范序征服全部**边邻格**（P12：
 // 与目标格共享公共边的相邻地块一次性征服——方 4（上/下/左/右，见 tiling_specs_regular.json
 // 的 edgeOrder=[2,0,3,1]、六 6、三 3）。固定顺序保证势力8 攻占城市免费兵 RNG 消耗可复现。
 // originIndex = 兵进入前的格（2026-09）：由 conquerIndex 一并尝试占领（顶点穿越绕过
 // processEnteredCell 时也要把途经格补上；旧"终点格补占"已删除）。开拓的边邻扩散不重复带
 // origin（目标格那一次已占），避免同一格被反复尝试。
-void conquerCell(MoveContext& ctx, int cellIndex, int factionId, ArmyType type, int originIndex) {
+void conquerCell(MoveContext& ctx, int cellIndex, int factionId, ArmyType type, int originIndex,
+                 bool attackerPosValid, double attackerX, double attackerY) {
     MoveTimer conq(ctx.moveProfile, ctx.moveProfile ? &ctx.moveProfile->conquerNs : nullptr);
-    conquerAtIndex(ctx, cellIndex, factionId, static_cast<int>(type), originIndex);
+    conquerAtIndex(ctx, cellIndex, factionId, static_cast<int>(type), originIndex,
+                   kCreditFromUnit, attackerPosValid, attackerX, attackerY);
     if (type == ArmyType::pioneer) {
         const TilingGeom& g = ctx.map.geom();
         for (int k = 0; k < g.neighborCount(); ++k) {
             const int nb = g.neighbor(cellIndex, k);
-            if (nb >= 0) conquerAtIndex(ctx, nb, factionId, static_cast<int>(type));
+            if (nb >= 0)
+                conquerAtIndex(ctx, nb, factionId, static_cast<int>(type), -1, kCreditFromUnit,
+                               attackerPosValid, attackerX, attackerY);
         }
     }
+}
+
+// 建筑效果（建筑系统规格 §3）：
+//   港口 —— 陆→海时，若**离开的格**（srcIdx）是己方港口格，则下海概率覆盖为 1.0
+//           （在全局公式与势力 seaChanceMult 之后覆盖），并**照常掷一次骰**（不短路跳过 RNG）。
+//   转向塔 —— 己方兵进入塔格后，**本 tick 剩余步长沿新方向**继续（改 vel.angle，速度不变）。
+// 效果承受对象：港口/转向塔**仅对己方兵**生效（不含盟友；规格 §1）。
+bool ownBuildingOfType(const MoveContext& ctx, int cellIndex, int factionId, BuildingType type) {
+    const int bid = ctx.map.buildingAt(cellIndex);
+    if (bid < 0) return false;
+    const Building& b = ctx.map.building(bid);
+    return b.ownerId == factionId && b.type == type;
 }
 
 // 进入格处理（陆/海/山/征服；goalIdx 已定，goalCell = atIndex(goalIdx)）。所有密铺共用：
@@ -111,7 +129,8 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
                                Bounce&& doBounce, comp::Velocity& vel, comp::Speed& speed,
                                double& remLength, comp::OnLand& onLand, comp::MountainState& mtn,
                                comp::FactionId& fid, comp::UnitType& unit,
-                               comp::LandHistory& hist, comp::AllyGate& gate) {
+                               comp::LandHistory& hist, comp::AllyGate& gate,
+                               double posSnapshotX, double posSnapshotY) {
     const auto& cfg = ctx.config;
     const MapCell* goalCell = &ctx.map.atIndex(goalIdx);
     // 兵运动规范（开发文档 §4）：可占领性只由"势力 + 兵种 + 格"决定；海恒不可占领，
@@ -157,6 +176,10 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
                              * ctx.goSeaProbability / cfg.sea.goSeaChanceDenominator;
         // P7：下海概率 × 势力增益（基线 seaChanceMult=1.0 → 恒等，行为不变）。
         goSeaChance *= ctx.factions[static_cast<size_t>(fid.value)].mods.seaChanceMult;
+        // 建筑系统 §3：己方港口格 → 覆盖为 1.0（在全局公式与 seaChanceMult 之后覆盖）。
+        // **照常掷一次骰**（不短路跳过 RNG）：chance(1.0) 恒真但消耗一次 unit()，保持
+        // "港口只改概率、不改 RNG 消耗结构"。
+        if (ownBuildingOfType(ctx, srcIdx, fid.value, BuildingType::harbor)) goSeaChance = 1.0;
         if (ctx.rng.chance(goSeaChance)) {
             nextOnLand = false;
             nextSpeed *= cfg.sea.seaSpeedMult;   // 下海 speed ×0.5（永久降为海速）
@@ -230,7 +253,8 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
                     }
                 }
             } else {
-                conquerCell(ctx, goalIdx, fid.value, unit.type, srcIdx);
+                conquerCell(ctx, goalIdx, fid.value, unit.type, srcIdx, /*attackerPosValid=*/true,
+                            posSnapshotX, posSnapshotY);
                 if (srcConquerable) {
                     // P7：反弹概率 × 势力增益（基线 bounceChanceMult=1.0 → 恒等，行为不变）。
                     double reboundChance =
@@ -264,7 +288,9 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
         }
         // 规则 3（目标可占领）：登陆 + 征服，不反弹（原格为海=不可占领）。
         // 规则 1（目标也不可占领，如盟友陆）：登陆但不征服、不反弹，见开发文档 §4.4。
-        if (dstConquerable) conquerCell(ctx, goalIdx, fid.value, unit.type, srcIdx);
+        if (dstConquerable)
+            conquerCell(ctx, goalIdx, fid.value, unit.type, srcIdx, /*attackerPosValid=*/true,
+                        posSnapshotX, posSnapshotY);
     }
     speed.value = nextSpeed;
     remLength = nextRemLength;
@@ -273,6 +299,16 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
     hist.lastLandTime = nextLastLandTime;
     // 成功进入盟友领土（本次穿越没有被弹回）→ 压力解除：闸门统计量清零。
     if (atAllyBorder) gate.cusum = 0.0;
+    // 建筑系统 §3：己方转向塔 —— 进入格后本 tick 剩余步长沿新方向继续。
+    // 只改方向（速度大小不变）；调用方用同一 vel 继续 while(remLength>0) → 自然沿新方向走。
+    // 仅在"确实进入目标格"时生效（上面的反弹分支都已 return）；只对己方兵生效。
+    {
+        const int bid = ctx.map.buildingAt(goalIdx);
+        if (bid >= 0) {
+            const Building& b = ctx.map.building(bid);
+            if (b.ownerId == fid.value && b.type == BuildingType::turn_tower) vel.angle = b.facingRad;
+        }
+    }
     if (crossedRiver) {
         // 过河（真正进入目标格）：方向随机抖动一次（对称区间 [-θ, θ]，与反弹抖动同型），
         // 且本 tick 剩余步长归零（停在河边）；未用完的量由调用方结转下一 tick。
@@ -374,10 +410,14 @@ static void moveArmyGeom(MoveContext& ctx, entt::entity e, comp::Position& pos,
             continue;
         }
         const auto doBounce = [&] { bounceLine(ctx, vel, edgeLineAngle(g, cellIdx, crossed)); };
+        // 攻占者位置快照（建筑 §3 待拆记录/弹药库效果方向）：crossEdge 已把 pos 推进到穿边点，
+        // 退一点点取"来向"一侧的位置（弹药库激光朝攻占者来向释放，语义更直观）。
+        const double posSnapshotX = pos.x - std::cos(vel.angle) * 1e-6;
+        const double posSnapshotY = pos.y - std::sin(vel.angle) * 1e-6;
         const EnterResult result = [&] {
             MoveTimer et(ctx.moveProfile, &ctx.moveProfile->enterNs);
             return processEnteredCell(ctx, nb, cellIdx, crossed, doBounce, vel, speed, remLength,
-                                      onLand, mtn, fid, unit, hist, gate);
+                                      onLand, mtn, fid, unit, hist, gate, pos.x, pos.y);
         }();
         // 反弹 → 保持原格（退回）；成功进入 → 跟踪目标格。过河停顿再推入目标格内侧一小步
         //（否则下一 tick worldToCell 可能仍解析回原格 → 反复触发同一条河）。
@@ -402,7 +442,8 @@ MoveContext MovementSystem::makeContext(Simulation& sim) {
                     sim.pendingSpawns(), sim.deaths(),     sim.registry(),
                     sim.spatialHash(),   sim.goSeaProbability(),
                     static_cast<int>(sim.tickCount()), sim.config(),
-                    &sim.stats()};  // P11：统计通道（conquerAtIndex/markDead 记录 credit）
+                    &sim.stats(),   // P11：统计通道（conquerAtIndex/markDead 记录 credit）
+                    &sim.pendingDemolitions()};  // 建筑 §3：格易主时记录待拆建筑
     ctx.moveProfile = sim.profile().enabled ? &sim.profile().move : nullptr;  // 剖析开关
     return ctx;
 }

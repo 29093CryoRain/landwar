@@ -1,6 +1,8 @@
 // GameDefs.h — 核心类型与常量定义（翻新计划 §3.1 core/GameDefs.h）。
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -28,11 +30,118 @@ enum class DeathEffect : int {
     mine = 3,  // 地雷
 };
 
+// 建筑类型（建筑系统规格 §2）。第一批四种。
+// **不得扩展 ArmyType**：后者是 Config::units、Faction::armyCost、FactionMods、Statistics、
+// SpriteSheet 与快照校验的数组维度；建筑是独立的一维（Faction::buildingCost 与之平行）。
+enum class BuildingType : int {
+    turret = 0,     // 炮塔：需方向，周期向该方向发射子弹（武器 profile）
+    harbor = 1,     // 港口：己方兵从此格入海必成功
+    turn_tower = 2, // 转向塔：需方向，己方兵进入后本 tick 剩余步长沿新方向
+    ammo_depot = 3, // 弹药库：地块被攻占时释放爆炸 + 激光 + 地雷
+    count = 4,
+};
+
+inline constexpr int kBuildingTypeCount = static_cast<int>(BuildingType::count);
+
+// 建筑类型 ↔ 配置字符串的唯一映射表（枚举值即下标；Config 解析/序列化、CSV 连接键
+// `buildings.csv` 的 type 列、文本表 `building.<type>.*` 的名字来源都读这一份）。
+// **新增 BuildingType 只改这张表**（顺序必须与枚举一致，static_assert 会拦住写错位置）。
+struct BuildingTypeNameEntry {
+    BuildingType type;
+    const char* name;
+};
+inline constexpr std::array<BuildingTypeNameEntry, 4> kBuildingTypeTable = {{
+    {BuildingType::turret, "turret"},
+    {BuildingType::harbor, "harbor"},
+    {BuildingType::turn_tower, "turn_tower"},
+    {BuildingType::ammo_depot, "ammo_depot"},
+}};
+
+constexpr bool buildingTypeTableOrdered() {
+    for (std::size_t i = 0; i < kBuildingTypeTable.size(); ++i)
+        if (static_cast<std::size_t>(kBuildingTypeTable[i].type) != i) return false;
+    return true;
+}
+static_assert(buildingTypeTableOrdered(), "kBuildingTypeTable 必须按 BuildingType 枚举值顺序排列");
+
+inline std::string buildingTypeName(BuildingType t) {
+    const std::size_t i = static_cast<std::size_t>(t);
+    return i < kBuildingTypeTable.size() ? kBuildingTypeTable[i].name : "turret";
+}
+
+inline bool buildingTypeFromName(const std::string& s, BuildingType& out) {
+    for (const auto& entry : kBuildingTypeTable) {
+        if (s == entry.name) {
+            out = entry.type;
+            return true;
+        }
+    }
+    return false;
+}
+
+// 建筑 AI 放置策略 id（建筑系统规格 §5.2/§8.3）。`building.placement` 的字符串 →
+// 纯函数映射在 sim/ai/BuildingPlacement.cpp；**未知 id 在 config 校验期报错**，不静默回退。
+enum class PlacementStrategy : int {
+    none = 0,       // 无策略（该建筑不参与 AI，或配置漏填）
+    turret = 1,     // 炮塔：随机采样方向，取"模拟子弹经过敌格最多"的方向
+    harbor = 2,     // 港口：随机取一个可行临海格
+    turn_tower = 3, // 转向塔：随机采样方向，取"步行经过敌格最多"的方向
+    ammo_depot = 4, // 弹药库：随机取一个毗邻敌方领土的可行格
+};
+
+struct PlacementStrategyNameEntry {
+    PlacementStrategy strategy;
+    const char* name;
+};
+inline constexpr std::array<PlacementStrategyNameEntry, 5> kPlacementStrategyTable = {{
+    {PlacementStrategy::none, ""},
+    {PlacementStrategy::turret, "turret"},
+    {PlacementStrategy::harbor, "harbor"},
+    {PlacementStrategy::turn_tower, "turn_tower"},
+    {PlacementStrategy::ammo_depot, "ammo_depot"},
+}};
+
+inline const char* placementStrategyName(PlacementStrategy s) {
+    const std::size_t i = static_cast<std::size_t>(s);
+    return i < kPlacementStrategyTable.size() ? kPlacementStrategyTable[i].name : "";
+}
+
+// 名字 → 策略。未知返回 false（调用方记错误，不静默回退）。
+inline bool placementStrategyFromName(const std::string& s, PlacementStrategy& out) {
+    for (const auto& entry : kPlacementStrategyTable) {
+        if (!entry.name[0]) continue;  // none 无名字（空串不参与匹配）
+        if (s == entry.name) {
+            out = entry.strategy;
+            return true;
+        }
+    }
+    return false;
+}
+
+// 死亡特效名 ↔ 枚举（建筑 onDestroy 列表与 units 的 deathEffect 共用唯一映射）。
+inline const char* deathEffectName(DeathEffect de) {
+    switch (de) {
+        case DeathEffect::laser: return "laser";
+        case DeathEffect::bomb: return "bomb";
+        case DeathEffect::mine: return "mine";
+        case DeathEffect::none: return "none";
+    }
+    return "none";
+}
+
+inline DeathEffect deathEffectFromName(const std::string& s) {
+    if (s == "laser") return DeathEffect::laser;
+    if (s == "bomb") return DeathEffect::bomb;
+    if (s == "mine") return DeathEffect::mine;
+    return DeathEffect::none;
+}
+
 // 周期动作（P9 行为抽象：UnitActionSystem 按此周期性触发）。
 enum class PeriodicAction : int {
     none = 0,        // 无周期动作
     firePistol = 1,  // 手枪：向正前方发 1 颗恒定速度子弹
     fireShotgun = 2, // 霰弹：向随机方向发 3 颗随机速度子弹
+    fireTurret = 3,  // 炮塔（建筑）：向建筑朝向发 1 颗武器 profile 子弹
 };
 
 // CombatEffect 类型（原版 Effect.type 值，见翻新计划 §2.6）。
@@ -69,6 +178,64 @@ enum class BuffType : int {
     // 特性（布尔）：该兵种不能征服敌方势力陆格（密集防御；己方/中立不受限；magnitude 忽略）。
     UnitNoEnemyConquer,
 };
+
+// BuffType ↔ 配置字符串的唯一映射表（枚举值即下标）：Config 解析/序列化、统一文本表
+// `buff.<TypeName>.template` 的 key、以及文本校验的"buff 名字来源"都读这一份。
+// **新增 BuffType 只改这张表**（顺序必须与枚举一致，下面的 static_assert 会拦住写错位置）。
+struct BuffTypeNameEntry {
+    BuffType type;
+    const char* name;
+};
+inline constexpr std::array<BuffTypeNameEntry, 19> kBuffTypeTable = {{
+    {BuffType::UnitCostMult, "UnitCostMult"},
+    {BuffType::UnitSpeedAdd, "UnitSpeedAdd"},
+    {BuffType::SeaChanceMult, "SeaChanceMult"},
+    {BuffType::BounceChanceMult, "BounceChanceMult"},
+    {BuffType::EconomyGainAdd, "EconomyGainAdd"},
+    {BuffType::ExplosionRadiusAdd, "ExplosionRadiusAdd"},
+    {BuffType::BombExplosionRadiusAdd, "BombExplosionRadiusAdd"},
+    {BuffType::MineExplosionRadiusAdd, "MineExplosionRadiusAdd"},
+    {BuffType::LaserDurationAdd, "LaserDurationAdd"},
+    {BuffType::LaserLengthAdd, "LaserLengthAdd"},
+    {BuffType::LaserWidthAdd, "LaserWidthAdd"},
+    {BuffType::LaserExtraBeams, "LaserExtraBeams"},
+    {BuffType::MineTimeoutAdd, "MineTimeoutAdd"},
+    {BuffType::FreeArmyChanceMult, "FreeArmyChanceMult"},
+    {BuffType::FreeArmyChance, "FreeArmyChance"},
+    {BuffType::UnitActionRateAdd, "UnitActionRateAdd"},
+    {BuffType::ProjectileCountExtra, "ProjectileCountExtra"},
+    {BuffType::TechGainAdd, "TechGainAdd"},
+    {BuffType::UnitNoEnemyConquer, "UnitNoEnemyConquer"},
+}};
+
+constexpr bool buffTypeTableOrdered() {
+    for (std::size_t i = 0; i < kBuffTypeTable.size(); ++i)
+        if (static_cast<std::size_t>(kBuffTypeTable[i].type) != i) return false;
+    return true;
+}
+static_assert(buffTypeTableOrdered(), "kBuffTypeTable 必须按 BuffType 枚举值顺序排列");
+
+// 名字映射入口。未知字符串由 buffTypeFromName 返回 false（调用方警告并跳过，不静默回退）。
+inline std::string buffTypeName(BuffType t) {
+    const std::size_t i = static_cast<std::size_t>(t);
+    // 越界（枚举损坏）回退表内第二项，与旧 switch 的 default 行为一致。
+    return i < kBuffTypeTable.size() ? kBuffTypeTable[i].name : kBuffTypeTable[1].name;
+}
+
+inline bool buffTypeFromName(const std::string& s, BuffType& out) {
+    for (const auto& entry : kBuffTypeTable) {
+        if (s == entry.name) {
+            out = entry.type;
+            return true;
+        }
+    }
+    return false;
+}
+
+// credit 来源类别（建筑系统 §9）：统计"建筑击杀"要能区分"兵击杀"。
+// 与 sourceIndex 组成完整来源：kCreditFromUnit + 兵种下标 / kCreditFromBuilding + 建筑类型下标。
+inline constexpr int kCreditFromUnit = 0;
+inline constexpr int kCreditFromBuilding = 1;
 
 using FactionId = int;
 

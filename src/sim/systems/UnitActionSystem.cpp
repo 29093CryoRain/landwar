@@ -11,6 +11,7 @@
 
 #include "core/MathUtil.h"
 #include "core/Simulation.h"
+#include "sim/systems/BuildingRules.h"
 #include "sim/systems/MovementSystem.h"
 #include "sim/systems/SpawnSystem.h"
 #include "sim/systems/Systems.h"
@@ -58,6 +59,10 @@ void fire(Simulation& sim, MoveContext& ctx, entt::entity e, PeriodicAction acti
             }
             break;
         }
+        case PeriodicAction::fireTurret:
+            // 炮塔动作由 TurretSystem 处理（建筑不是实体，进不了本视图）；兵种配置到这里
+            // 属配置错误 —— 不发射（config 校验期会告警 unknown periodic 之外的组合）。
+            break;
         case PeriodicAction::none:
             break;
     }
@@ -92,6 +97,8 @@ void UnitActionSystem::update(Simulation& sim) {
         bh.counter = 0;
         fire(sim, ctx, e, bh.periodic);
     }
+    // 建筑 §3：炮塔周期射击与兵同 tick 发射（子弹在本阶段之后的 Projectile 阶段求解）。
+    TurretSystem::update(sim);
 }
 
 }  // namespace lw

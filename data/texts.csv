@@ -1,0 +1,106 @@
+# texts.csv — 统一文本表（2026-10）：游戏内描述性文案的唯一来源。
+# 列：key（唯一引用键）/ category（门类）/ tag（门类内角色）/ scope（可选第 4 段：科技级别号，可空）/ format（数值格式原语，仅 buff 行用，可空）/ text（UTF-8 文案）。
+# 约定：key 是 category.<名字>.<tag> 三段，或 category.<名字>.<tag>.<级别> 四段（运行时校验强约束）——
+# category/tag/scope 三列与 key 各段互为照抄，不是第二份事实。空单元格 = 该行缺该键。
+# 级专用文案查找顺序：级专用 → 通用（如 tech.<id>.detail.2 优先于 tech.<id>.detail；
+# tech.<id>.effects[.<级别>] 存在时整块替换自动生成的效果行）。
+# 校验是双向的（.docs/文本系统扩展.md §4）：category/tag 必须在注册表内，名字必须来自该 category 的
+# 唯一名字来源（tech=techs.jsonc 的 id、buff=BuffType 枚举名、unit=兵种配置名 + 保留名 all）——
+# 删掉科技/写错效果类型名留下的孤儿文案会直接让 --validate-config 失败。预留门类 behavior/rule/ui
+# 暂只校验 category 与 tag（名字域待对应系统落地）。
+# 模板占位符（仅 category=buff 的 template）：{value} = 数值文案；{value:spec} 行内覆盖 format 列；
+# 都没有则按 BuffKind 兜底（addPercent/multPercent/signedInt/none）。原语集合与口径见
+# src/core/TextFormat.h 与 .docs/文本系统扩展.md §3。
+# {unit} = 该效果 param 的兵种显示名（param=-1 全兵种时取 unit.all.displayName）。
+# 当前门类：tech（desc 短描述 / detail 机制长描述）、buff（template 数值句式）、unit（displayName 兵种显示名）。
+# text 含 ASCII 逗号/双引号/换行时必须用双引号包裹（内部双引号写 ""），见 .docs/配置说明.md「CSV 格式」。
+# 句内着色（内联标记）：[up]…[/up]、[down]、[new]/[old]、[warn]、[dim]、[accent]，[/] 闭合最近一段，
+# \[ \] 转义，嵌套 ≤4；样式名是语义的（不允许写 RGB）。没有标记的文案渲染路径与旧版逐字一致。
+# detail 只写机制与取舍，不重复 levels 里的数值（数值由 levels 渲染，避免两处维护）。
+# 仓库不保留 default/（打包时生成）；导出时本文件与 texts.jsonc 一并复制到 default/。
+key,category,tag,scope,format,text
+tech.throttle_normal.desc,tech,desc,,,降低普通兵造价
+tech.throttle_normal.detail,tech,detail,,,普通兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_vanguard.desc,tech,desc,,,降低先锋兵造价
+tech.throttle_vanguard.detail,tech,detail,,,先锋兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_pioneer.desc,tech,desc,,,降低开拓兵造价
+tech.throttle_pioneer.detail,tech,detail,,,开拓兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_laser.desc,tech,desc,,,降低激光兵造价
+tech.throttle_laser.detail,tech,detail,,,激光兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_bomb.desc,tech,desc,,,降低爆炸兵造价
+tech.throttle_bomb.detail,tech,detail,,,爆炸兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_mine.desc,tech,desc,,,降低地雷兵造价
+tech.throttle_mine.detail,tech,detail,,,地雷兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_pistol.desc,tech,desc,,,降低手枪兵造价
+tech.throttle_pistol.detail,tech,detail,,,手枪兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.throttle_shotgun.desc,tech,desc,,,降低霰弹兵造价
+tech.throttle_shotgun.detail,tech,detail,,,霰弹兵的产兵造价降低；造价按乘算减幅，等级越高越便宜。
+tech.march_normal.desc,tech,desc,,,提高普通兵移动速度
+tech.march_normal.detail,tech,detail,,,普通兵的移动速度提高；升级后场上已有的该兵种立即重算速度。
+tech.march_vanguard.desc,tech,desc,,,提高先锋兵移动速度
+tech.march_vanguard.detail,tech,detail,,,先锋兵的移动速度提高；升级后场上已有的该兵种立即重算速度。
+tech.march_pioneer.desc,tech,desc,,,提高开拓兵移动速度
+tech.march_pioneer.detail,tech,detail,,,开拓兵的移动速度提高；升级后场上已有的该兵种立即重算速度。
+tech.march_laser.desc,tech,desc,,,提高激光兵移动速度
+tech.march_laser.detail,tech,detail,,,激光兵的移动速度提高；升级后场上已有的该兵种立即重算速度。
+tech.march_bomb.desc,tech,desc,,,提高爆炸兵移动速度
+tech.march_bomb.detail,tech,detail,,,爆炸兵的移动速度提高；升级后场上已有的该兵种立即重算速度。
+tech.march_mine.desc,tech,desc,,,提高地雷兵移动速度
+tech.march_mine.detail,tech,detail,,,地雷兵的移动速度提高；升级后场上已有的该兵种立即重算速度。
+tech.big_bang.desc,tech,desc,,,增加爆炸效果半径
+tech.big_bang.detail,tech,detail,,,所有爆炸效果的半径增加（含爆炸兵死亡爆炸与地雷的触发爆炸）。
+tech.stable_laser.desc,tech,desc,,,延长激光持续时间
+tech.stable_laser.detail,tech,detail,,,激光兵发射的激光持续时间延长。
+tech.extend_laser.desc,tech,desc,,,增加激光长度
+tech.extend_laser.detail,tech,detail,,,激光兵激光的最大长度增加。
+tech.rapid_fire.desc,tech,desc,,,提高手枪兵攻击速度
+tech.rapid_fire.detail,tech,detail,,,手枪兵的周期攻击间隔缩短（攻击速度提高）。
+tech.barrage.desc,tech,desc,,,增加霰弹兵齐射子弹数
+tech.barrage.detail,tech,detail,,,霰弹兵每次齐射额外发射的子弹数增加。
+tech.economy_boost.desc,tech,desc,,,经济获取速度提高
+tech.economy_boost.detail,tech,detail,,,全体经济产出速度提高。
+tech.observatory.desc,tech,desc,,,科技点获取速度提高
+tech.observatory.detail,tech,detail,,,科技点获取速度提高。
+tech.dense_defense.desc,tech,desc,,,放弃普通兵征服敌格能力以换取低价
+tech.dense_defense.detail,tech,detail,,,普通兵造价大幅降低；作为代价，失去征服敌方陆格的能力；己方与中立陆格不受限制。
+buff.UnitCostMult.template,buff,template,,multPercent,{unit}造价 {value}
+buff.UnitSpeedAdd.template,buff,template,,addPercent,{unit}速度 {value}
+buff.SeaChanceMult.template,buff,template,,multPercent,下海概率 {value}
+buff.BounceChanceMult.template,buff,template,,multPercent,碰敌反弹概率 {value}
+buff.EconomyGainAdd.template,buff,template,,addPercent,经济获取 {value}
+buff.ExplosionRadiusAdd.template,buff,template,,addPercent,爆炸半径 {value}
+buff.BombExplosionRadiusAdd.template,buff,template,,addPercent,爆炸兵爆炸半径 {value}
+buff.MineExplosionRadiusAdd.template,buff,template,,addPercent,地雷爆炸半径 {value}
+buff.LaserDurationAdd.template,buff,template,,addPercent,激光持续时间 {value}
+buff.LaserLengthAdd.template,buff,template,,addPercent,激光长度 {value}
+buff.LaserWidthAdd.template,buff,template,,addPercent,激光击杀宽度 {value}
+buff.LaserExtraBeams.template,buff,template,,signedInt,额外激光条数 {value}
+buff.MineTimeoutAdd.template,buff,template,,addPercent,地雷留存时间 {value}
+buff.FreeArmyChanceMult.template,buff,template,,multPercent,免费兵概率 {value}
+buff.FreeArmyChance.template,buff,template,,addPercent,{unit}免费产兵概率 {value}
+buff.UnitActionRateAdd.template,buff,template,,addPercent,{unit}攻击速度 {value}
+buff.ProjectileCountExtra.template,buff,template,,signedInt,{unit}每次齐射子弹 {value} 发
+buff.TechGainAdd.template,buff,template,,addPercent,科技获取 {value}
+buff.UnitNoEnemyConquer.template,buff,template,,none,{unit}无法征服敌方领地
+unit.all.displayName,unit,displayName,,,所有兵种
+unit.normal.displayName,unit,displayName,,,普通兵
+unit.vanguard.displayName,unit,displayName,,,先锋兵
+unit.pioneer.displayName,unit,displayName,,,开拓兵
+unit.laser.displayName,unit,displayName,,,激光兵
+unit.bomb.displayName,unit,displayName,,,爆炸兵
+unit.mine.displayName,unit,displayName,,,地雷兵
+unit.pistol.displayName,unit,displayName,,,手枪兵
+unit.shotgun.displayName,unit,displayName,,,霰弹兵
+# 建筑（建筑系统 §5.3）：名字来源 = BuildingType 配置名（turret/harbor/turn_tower/ammo_depot）。
+building.turret.displayName,building,displayName,,,炮塔
+building.turret.desc,building,desc,,,向指定方向周期射击的塔。
+building.turret.detail,building,detail,,,放置时需指定方向；向该方向发射等同于手枪兵的子弹。
+building.harbor.displayName,building,displayName,,,港口
+building.harbor.desc,building,desc,,,临海格上的航运设施。
+building.harbor.detail,building,detail,,,己方兵从此格入海必定成功（仅己方兵）。只能建在至少一个边邻是海的陆地格上。
+building.turn_tower.displayName,building,displayName,,,转向塔
+building.turn_tower.desc,building,desc,,,改变己方兵行进方向的塔。
+building.turn_tower.detail,building,detail,,,放置时需指定方向；己方兵进入该格后立即转向塔的朝向，本 tick 剩余步长沿新方向继续。
+building.ammo_depot.displayName,building,displayName,,,弹药库
+building.ammo_depot.desc,building,desc,,,被攻占时引爆的储备设施。
+building.ammo_depot.detail,building,detail,,,地块被敌方攻占时释放一次爆炸、一次激光并埋下一个地雷（均等同于对应兵种，受拥有者科技影响）。

@@ -74,13 +74,15 @@ TEST(Player, MissingTypeOrCityProducesNothing) {
     intent.active = true;
     intent.factionId = 1;
     // 未选兵种 / 未选城市
-    intent.selectedType = static_cast<int>(ArmyType::laser);
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::laser);
     intent.cityX = intent.cityY = -1.0;
     sim.setPlayerIntent(intent);
     ProductionSystem::produce(sim, 1);
     EXPECT_EQ(sim.faction(1).numArmyProduced, 0);
 
-    intent.selectedType = -1;
+    intent.kind = SelectKind::none;
+    intent.index = -1;
     intent.cityX = 20.5;
     intent.cityY = 20.5;
     sim.setPlayerIntent(intent);
@@ -96,7 +98,8 @@ TEST(Player, SelectsTypeAndCityOnly) {
     PlayerIntent intent;
     intent.active = true;
     intent.factionId = 1;
-    intent.selectedType = static_cast<int>(ArmyType::laser);  // 只产激光
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::laser);  // 只产激光
     intent.cityX = 20.5;
     intent.cityY = 20.5;  // 只在城2（中心坐标）
     sim.setPlayerIntent(intent);
@@ -120,7 +123,8 @@ TEST(Player, StopsWhenEconomyInsufficient) {
     PlayerIntent intent;
     intent.active = true;
     intent.factionId = 1;
-    intent.selectedType = static_cast<int>(ArmyType::laser);
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::laser);
     intent.cityX = 20.5;
     intent.cityY = 20.5;
     sim.setPlayerIntent(intent);
@@ -137,7 +141,8 @@ TEST(Player, CityNotOwnedStops) {
     PlayerIntent intent;
     intent.active = true;
     intent.factionId = 1;
-    intent.selectedType = static_cast<int>(ArmyType::normal);
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::normal);
     intent.cityX = 99.5;
     intent.cityY = 99.5;  // 不在 cities 列表（已易主/消失）
     sim.setPlayerIntent(intent);
@@ -153,7 +158,8 @@ TEST(Player, WrongFactionIntentIgnored) {
     PlayerIntent intent;
     intent.active = true;
     intent.factionId = 2;  // 意图属于别的势力 → 不产
-    intent.selectedType = static_cast<int>(ArmyType::normal);
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::normal);
     intent.cityX = 20.5;
     intent.cityY = 20.5;
     sim.setPlayerIntent(intent);
@@ -191,7 +197,8 @@ TEST(Player, PlayerIntentNotInSnapshot) {
     PlayerIntent intent;
     intent.active = true;
     intent.factionId = 1;
-    intent.selectedType = static_cast<int>(ArmyType::bomb);
+    intent.kind = SelectKind::unit;
+    intent.index = static_cast<int>(ArmyType::bomb);
     intent.cityX = 10.5;
     intent.cityY = 10.5;
     sim.setPlayerIntent(intent);
@@ -201,7 +208,7 @@ TEST(Player, PlayerIntentNotInSnapshot) {
     Simulation sim2(cfg, 0);
     ASSERT_TRUE(Snapshot::deserialize(sim2, json));
     EXPECT_FALSE(sim2.playerIntent().active);
-    EXPECT_EQ(sim2.playerIntent().selectedType, -1);
+    EXPECT_EQ(sim2.playerIntent().selectedType(), -1);
 }
 
 // ---- Faction.aiId 快照往返 ----

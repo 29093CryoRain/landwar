@@ -1,0 +1,57 @@
+// buildings.jsonc — 建筑行为参数（2026-10 建筑系统规格 §5.2）。
+// 单值列（type/cost/scale/yOffset/aiEnabled/aiPreference）已外置到 buildings.csv，
+// 本文件只写各建筑的行为参数，按 "type" 与 CSV 行对应（逐字段覆盖/补充 CSV 基记录）。
+// 省略字段保留 Config.h 内置默认值；导出时本文件与 buildings.csv 一并复制到发行包 default/。
+//
+// 键说明：
+//   needsFacing     放置时须指定方向（炮塔/转向塔）：先选格，再拖出方向箭头，松手才入队。
+//   requiresCoastal 港口：至少一个边邻是海。
+//   turnToFacing    转向塔：己方兵进入该格后，本 tick 剩余步长沿塔方向继续。
+//   weapon          武器 profile id（见 weapons.csv/jsonc；炮塔用 pistol —— 射速与弹道都取自该 profile）。
+//   onDestroy       被**敌方**攻占时释放的效果列表（bomb/laser/mine/none，吃拥有者科技）；
+//                   己方擦除（EraseDemolish）**不触发**。
+//   placement       AI 放置策略 id（注册表在 sim/ai/BuildingPlacement.cpp；未知 id 在 config 校验期报错）。
+{
+  "buildings": [
+    {
+      "type": "turret",
+      "_comment": "炮塔：需方向；周期向该方向发射 pistol profile 的子弹（与手枪兵同弹道）。",
+      "needsFacing": true,
+      "requiresCoastal": false,
+      "turnToFacing": false,
+      "weapon": "pistol",
+      "onDestroy": [],
+      "placement": "turret"
+    },
+    {
+      "type": "harbor",
+      "_comment": "港口：己方兵从此格入海必成功（仅己方兵；盟友与敌方不受影响）。",
+      "needsFacing": false,
+      "requiresCoastal": true,
+      "turnToFacing": false,
+      "weapon": "",
+      "onDestroy": [],
+      "placement": "harbor"
+    },
+    {
+      "type": "turn_tower",
+      "_comment": "转向塔：需方向；己方兵进入后本 tick 剩余步长沿塔方向继续。",
+      "needsFacing": true,
+      "requiresCoastal": false,
+      "turnToFacing": true,
+      "weapon": "",
+      "onDestroy": [],
+      "placement": "turn_tower"
+    },
+    {
+      "type": "ammo_depot",
+      "_comment": "弹药库：地块被敌方攻占时释放一次爆炸、一次激光、埋一个地雷（均等同对应兵种，吃拥有者科技）。",
+      "needsFacing": false,
+      "requiresCoastal": false,
+      "turnToFacing": false,
+      "weapon": "",
+      "onDestroy": ["bomb", "laser", "mine"],
+      "placement": "ammo_depot"
+    }
+  ]
+}

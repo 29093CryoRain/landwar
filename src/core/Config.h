@@ -248,6 +248,56 @@ struct Config {
         /* shotgun  */ {120.0,0.5, 1.3, 1.0, 16.0, 1.0, false, DeathEffect::none,  "shotgun", 1.0},
     }};
 
+    // ---- 建筑系统（.docs/建筑系统开发规格.md §5）----
+    // 建筑定义（下标 = BuildingType）。**单值列**在 data/buildings.csv（连接键 type），
+    // **行为参数**在 data/buildings.jsonc（按 type 叠加），与 units 同款 CSV+JSONC 混合。
+    // 费用扣除时机是**结算时**（不是入队时，规格 §1）；造价乘数走 FactionMods::buildingCostMult。
+    struct Building {
+        BuildingType type = BuildingType::turret;
+        double cost = 0.0;      // 建造经济成本（结算时扣，× mods.buildingCostMult）
+        double scale = 1.0;     // 贴图目标宽度（世界单位 U；1.0 = 一格宽）
+        double yOffset = 0.0;   // 贴图竖向偏移（世界单位 U；正 = 向上）
+        // false → 不参与 AI 决策（**不是**用偏好 0 表示禁用，规格 §8.1）。CSV 的单元格是
+        // 字符串 true/false，故配置层用 int 承载（0/1），避免为一个布尔列引入额外解析分支。
+        int aiEnabled = 0;
+        double aiPreference = 0.2;  // 默认 AI 排序键的偏好系数（参照 unitPreference）
+        // 行为参数（buildings.jsonc）。
+        bool needsFacing = false;      // 放置时须指定方向（炮塔/转向塔）
+        bool requiresCoastal = false;  // 港口：至少一个边邻是海
+        bool turnToFacing = false;     // 转向塔：己方兵进入后本 tick 剩余步长沿塔方向
+        std::string weapon;            // 武器 profile id（炮塔用；空 = 不发射）
+        std::vector<DeathEffect> onDestroy;  // 被敌方攻占时释放的效果（弹药库 = bomb+laser+mine）
+        PlacementStrategy placement = PlacementStrategy::none;  // AI 放置策略（未知 id 报错）
+    };
+    // 建筑表（下标 = BuildingType 枚举值）。默认构造填充内置默认（见 initDefaultBuildings）。
+    std::array<Building, kBuildingTypeCount> buildings = {{
+        /* turret     */ {BuildingType::turret, 100.0, 1.0, 0.0, 0, 0.2, true, false, false,
+                          "pistol", {}, PlacementStrategy::turret},
+        /* harbor     */ {BuildingType::harbor, 50.0, 1.0, 0.0, 0, 0.2, false, true, false,
+                          "", {}, PlacementStrategy::harbor},
+        /* turn_tower */ {BuildingType::turn_tower, 150.0, 1.0, 0.0, 0, 0.2, true, false, true,
+                          "", {}, PlacementStrategy::turn_tower},
+        /* ammo_depot */ {BuildingType::ammo_depot, 350.0, 1.0, 0.0, 0, 0.2, false, false, false,
+                          "", {DeathEffect::bomb, DeathEffect::laser, DeathEffect::mine},
+                          PlacementStrategy::ammo_depot},
+    }};
+    // 建筑专属标量（config.jsonc 的 buildingsCfg 段；单值列在 buildings.csv）。
+    struct Buildings {
+        int queueLimit = 64;  // 每势力事项队列上限（满则入队失败并告警，不静默丢弃）
+        // AI 放置策略采样参数（规格 §8.3／"待实验"纪律：数值一律进配置）。
+        int placementSampleCount = 16;    // 公共候选抽样次数
+        int facingSampleCount = 16;       // 需方向建筑的朝向抽样次数
+        int directionSimDistance = 20;    // 转向塔策略的模拟距离（格）
+        // 未知 placement id 收集（加载期记录 → validate 报错；规格 §5.2 不静默回退）。
+        // 纯加载期临时量，不参与模拟/快照（toJson 不输出）。
+        std::vector<std::string> unknownPlacements;
+    } buildingsCfg;
+    // 建筑定义查询（按枚举值）。
+    const Building& buildingDef(BuildingType t) const {
+        const int i = static_cast<int>(t);
+        return buildings[static_cast<size_t>(i >= 0 && i < kBuildingTypeCount ? i : 0)];
+    }
+
     struct Faction {
         int id = 0;
         std::string name; // 菜单/消息显示名；缺省时由配置加载器补齐
@@ -536,6 +586,12 @@ struct Config {
             // 候补指定新都虚化首都图标透明度（0-1）。
             double designatedAlpha = 0.45;
         } capital;
+        // 建筑渲染（建筑系统规格 §7）。
+        struct Building {
+            double ghostAlpha = 0.45;  // 预放置幽灵/队列中未建成建筑的透明度（参照 capital.designatedAlpha）
+            // 临时资产目录（data/building/<type>.png 与 invalid.png）；正式贴图就位后直接替换同名文件。
+            std::string dir = "data/building";
+        } building;
         // 城市选择命中与产兵指示（交互命中半径除外，其余为视觉参数）。
         struct Player {
             double hoverCityRadius = 2.0;    // 城市命中半径（世界单位 U）

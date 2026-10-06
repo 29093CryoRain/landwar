@@ -100,7 +100,9 @@ add_library(landwar_core STATIC
     src/world/tiling/Tiling.cpp
     src/sim/Buff.cpp
     src/sim/SpatialHash.cpp
+    src/sim/ai/BuildingPlacement.cpp
     src/sim/ai/ProductionAI.cpp
+    src/sim/systems/BuildingSystem.cpp
     src/sim/systems/CapitalSystem.cpp
     src/sim/systems/CombatSystem.cpp
     src/sim/systems/DeathSystem.cpp
@@ -178,6 +180,7 @@ landwar_warnings(landwar_input)
 add_library(landwar_render STATIC
     src/render/ArmyRenderer.cpp
     src/render/CityMarkerRenderer.cpp
+    src/render/BuildingRenderer.cpp
     src/render/CityRenderer.cpp
     src/render/CombatEffectRenderer.cpp
     src/render/MapPreview.cpp
@@ -243,6 +246,7 @@ add_executable(landwar_tests
     tests/test_army.cpp
     tests/test_baseline.cpp
     tests/test_baseline_report.cpp
+    tests/test_building.cpp
     tests/test_buff.cpp
     tests/test_camera.cpp
     tests/test_capital.cpp

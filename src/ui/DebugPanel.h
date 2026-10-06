@@ -32,8 +32,8 @@ private:
     void drawSelection(const Simulation& sim, const app::Selection& sel);
     // 玩家模式区（P2）：兵种图标栏 + 经济 + 已选摘要 + 首都（P15 指定首都）。返回玩家势力 id（0=无）。
     static int playerFactionId(const Simulation& sim);
-    void drawPlayerSection(const Simulation& sim, UiRequests& req, UiControls* controls,
-                           const render::SpriteSheet& sheet);
+    void drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiRequests& req,
+                           UiControls* controls, const render::SpriteSheet& sheet);
 
 };
 

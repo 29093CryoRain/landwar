@@ -19,6 +19,32 @@ namespace lw {
 class Map;     // 前向声明
 class Faction; // 前向声明（ConquerContext 先于 Faction 定义引用它）
 
+// 建筑事项（建筑系统规格 §4.1）：每势力一条队列，逐项结算。
+// Build = 建（扣费 + 落地）；EraseDemolish = 擦除已建成建筑（不返还经济、不触发 onDestroy）。
+// 「擦除队列中的建造项」不走队列（直接删项，见 Simulation::enqueueBuildOrder 的注释）。
+struct BuildOrder {
+    enum class Kind { Build, EraseDemolish };
+    Kind kind = Kind::Build;
+    BuildingType type = BuildingType::turret;
+    int cellIndex = -1;
+    double facingRad = 0.0;  // 需方向的建筑（炮塔/转向塔）的朝向；其余恒 0
+};
+
+// 待拆建筑记录（建筑系统规格 §3）：格易主时**只记录**，由 SimStage::BuildingReconcile 消费。
+// 绝不在 MovementSystem/CombatEffectSystem 遍历实体时就地销毁建筑。
+// 拆除原因区分：Conquered（敌方占领 → 触发 onDestroy 效果）/ Erased（己方擦除 → 不触发）。
+enum class DemolishReason { Conquered, Erased };
+
+struct PendingDemolition {
+    int buildingId = -1;         // Map 建筑注册表下标
+    DemolishReason reason = DemolishReason::Conquered;
+    int conquerorFactionId = 0;  // 攻占者势力（Erased 时为建筑所属势力）
+    int conquerorUnitType = -1;  // 攻占者兵种（>=0 才有；特效路径 = 创建者兵种）
+    int sourceCategory = 0;      // credit 来源类别（kCreditFromUnit / kCreditFromBuilding）
+    double conquerorX = 0.0;     // 攻占者位置（弹药库 onDestroy 效果的位置/方向）
+    double conquerorY = 0.0;
+};
+
 // 待产兵请求：配置了免费产兵概率的势力攻占城市后产生（原版立即 add_army；新版暂记待办，
 // Phase 3 由 SpawnSystem 统一落地，见翻新计划 §2.8）。
 struct PendingSpawn {
@@ -64,6 +90,14 @@ struct ConquerContext {
     // 发起征服的兵种（>=0）：施加兵种机制限制（密集防御「禁征服敌方陆」）；
     // -1 = 无兵种来源（首都初始化等）→ 只保留海 / 盟友两条限制。
     int attackerUnitType = -1;
+    // 建筑系统 §3：格易主时把"待拆建筑"追加到这里（不就地销毁）。
+    std::vector<PendingDemolition>* pendingDemolitions = nullptr;
+    // credit 来源类别：kCreditFromUnit（默认，移动/子弹）/ kCreditFromBuilding（建筑效果）。
+    int sourceCategory = 0;
+    // 攻占者位置（弹药库 onDestroy 的效果位置）：NaN 表示未提供 → 用目标格中心兜底。
+    double attackerX = 0.0;
+    double attackerY = 0.0;
+    bool attackerPosValid = false;
 };
 
 class Faction {
@@ -124,6 +158,16 @@ public:
     // P11 改版：兵种偏好系数（来自 Config::Faction.unitPreference；默认 AI 排序键
     // (已花费+单价)/偏好，>1 → 该兵种上花费更多；未来与科技挂钩）。
     std::array<double, kArmyTypeCount> unitPreference{};
+
+    // 建筑系统 §8.1：建筑单价的平行字段（既有字段名无 army 前缀，故这里加前缀以区分兵/建筑）。
+    std::array<double, kBuildingTypeCount> buildingCost{};
+    std::array<double, kBuildingTypeCount> buildingProducedCost{};  // 累计花费（公平调度堆排序键）
+    std::array<double, kBuildingTypeCount> buildingPreference{};    // 偏好系数（>1 → 花更多）
+
+    // 建筑事项队列（规格 §4.1；上限 config.buildings.queueLimit）与建筑数（灭亡判定 §9）。
+    // 进快照（Snapshot v16）。势力灭亡 → 清空队列。
+    std::vector<BuildOrder> buildQueue;
+    int buildingCount = 0;  // 恒 == Map::buildingCountOf(id)（双簿记，add/remove 处 assert）
 
     // P13：所持城市 id 列表（Map 注册表下标；注册表是唯一权威数据）。cityCount == 本列表大小。
     std::vector<int> cityIds;

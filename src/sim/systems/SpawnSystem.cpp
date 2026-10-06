@@ -70,13 +70,21 @@ entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int fac
 }
 
 entt::entity SpawnSystem::spawnProjectile(Simulation& sim, double x, double y, int factionId,
-                                          ArmyType sourceType, double angle, double speed) {
+                                          ArmyType sourceType, double angle, double speed,
+                                          int sourceCategory) {
+    const auto& weapon = sim.config().unitWeapon(static_cast<int>(sourceType));
+    return spawnWeaponProjectile(sim, x, y, factionId, weapon, angle, speed, sourceType,
+                                 sourceCategory);
+}
+
+entt::entity SpawnSystem::spawnWeaponProjectile(Simulation& sim, double x, double y, int factionId,
+                                                const Config::Weapon& weapon, double angle,
+                                                double speed, ArmyType visualType,
+                                                int sourceCategory) {
     auto& reg = sim.registry();
-    const auto& cfg = sim.config();
     entt::entity e = sim.createEntity();  // 单调 id
 
-    const auto& weapon = cfg.unitWeapon(static_cast<int>(sourceType));
-    // 子弹出生在山格（发射兵在山内开火）→ inMountain=true（山地留存惩罚；陆→山仍会消失）。
+    // 子弹出生在山格（发射者山内开火）→ inMountain=true（山地留存惩罚；陆→山仍会消失）。
     // 全密铺统一：按格下标判定山。
     const Map& map = sim.map();
     const int inMountainCell = map.geom().worldToCell(x, y);
@@ -87,9 +95,10 @@ entt::entity SpawnSystem::spawnProjectile(Simulation& sim, double x, double y, i
     reg.emplace<comp::Velocity>(e, angle);
     reg.emplace<comp::Speed>(e, speed);
     reg.emplace<comp::FactionId>(e, factionId);
-    reg.emplace<comp::UnitType>(e, sourceType);
+    reg.emplace<comp::UnitType>(e, visualType);
     reg.emplace<comp::Collider>(e, weapon.bulletSize);
-    reg.emplace<comp::Projectile>(e, comp::Projectile{weapon.bulletLifespanTicks, inMountain});
+    reg.emplace<comp::Projectile>(
+        e, comp::Projectile{weapon.bulletLifespanTicks, inMountain, sourceCategory});
     return e;
 }
 

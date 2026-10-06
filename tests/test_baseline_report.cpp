@@ -44,6 +44,16 @@ std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
                 << v.angle << ',' << sp.value << ';';
         }
     }
+    // 建筑系统 §9：追加建筑段（cell,type,owner,facing；**朝向必须计入**）。
+    // **建筑数为 0 时不追加该段**（输出逐字节不变）→ "AI 全关"阶段基线期望值无需改动。
+    if (map.buildingCount() > 0) {
+        oss << "B;";
+        for (const lw::Building& b : map.buildings()) {
+            if (b.id < 0) continue;  // 墓碑（id 不回收策略）
+            oss << b.cellIndex << ',' << static_cast<int>(b.type) << ',' << b.ownerId << ','
+                << b.facingRad << ';';
+        }
+    }
     return lw::fnv1a64(oss.str());
 }
 

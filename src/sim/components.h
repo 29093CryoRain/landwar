@@ -54,6 +54,9 @@ struct CombatEffect {};
 struct Projectile {
     int lifespanTicks = 0;   // 剩余寿命（tick，每 tick 消耗 1；山地额外扣 penalty，归零销毁）
     bool inMountain = false; // 当前所在格是否为山（山地留存惩罚；陆→山 撞山消失）
+    // 建筑 §9：发射者的 credit 来源（kCreditFromUnit + 兵种 / kCreditFromBuilding + 建筑类型）。
+    // 兵种的子弹与炮塔的子弹共用 ProjectileSystem，击杀归属靠这里区分。
+    int sourceCategory = 0;
 };
 
 // ---- 特效组件（Phase 4 求解；Phase 3 仅创建）----
@@ -63,7 +66,14 @@ struct CombatEffectTimer { int createdTick = 0; };   // create_time
 struct CombatEffectParams { double p0 = 0, p1 = 0, p2 = 0; };
 // 创建者快照（原版 creator_id：死兵位置不随 tick 变化，快照避免悬垂实体引用）。
 // P11：unitType = 创建者兵种（击杀/占领 credit 链：特效/子弹击杀 credit 回创建者 (faction, type)）。
-struct Creator { double x = 0, y = 0; int factionId = 0; int unitType = 0; };
+// 建筑 §9：sourceCategory 区分来源类别——kCreditFromUnit 时 unitType = 兵种，
+// kCreditFromBuilding 时 unitType = 建筑类型（建筑击杀按建筑类别计入统计）。
+struct Creator {
+    double x = 0, y = 0;
+    int factionId = 0;
+    int unitType = 0;
+    int sourceCategory = 0;
+};
 
 }  // namespace lw::comp
 

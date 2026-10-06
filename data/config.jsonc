@@ -1,6 +1,7 @@
-// 核心配置文件。导出发行版时，本文件会复制到 data/default/config.jsonc 作为回退副本。
+// 核心配置文件。导出发行版时本文件会被复制到 data/default/config.jsonc 作为回退副本
+// （仓库不保留 data/default/；开发时只改本文件，见 .docs/配置说明.md 与 .docs/导出发行版.md）。
 {
-  "_comment": "核心与模拟配置。长配置段拆分到 render.jsonc、techs.jsonc、factions.jsonc、units.jsonc（其中 units/factions/techs 为 CSV+JSONC 混合，必填单值列见同名 .csv）；Config::loadFromFile 会按同目录片段合并。",
+  "_comment": "核心与模拟配置。长配置段拆分到 render.jsonc、techs.jsonc、factions.jsonc、units.jsonc、texts.jsonc（其中 units/factions/techs/texts 为 CSV+JSONC 混合，必填单值列见同名 .csv；texts.csv 是统一文本表）；Config::loadFromFile 会按同目录片段合并。",
   "map": { // blockSize/panelWidth/capitalMinDistance 为整数；blockSize > 0，其余距离/倍率 >= 0。
     "_comment": "地图文件/尺寸由菜单或 CLI 注入；这里保留模拟相关地图参数。",
     "blockSize": 15, // 正方形单格逻辑像素边长，必须 > 0。
@@ -98,6 +99,13 @@
   "capital": { // 迁都冷却 tick 数必须 >= 0。
     "_comment": "首都迁都冷却参数。",
     "relocationDelayTicks": 1200
+  },
+  "buildingsCfg": { // 建筑系统（建筑定义在 buildings.csv/jsonc；本段是建筑专属标量）。
+    "_comment": "queueLimit = 每势力事项队列上限（满则入队失败并告警）；后三项是 AI 放置策略的采样数（待实验）。",
+    "queueLimit": 64, // 每势力建筑事项队列上限，必须 > 0。
+    "placementSampleCount": 16, // AI 候选格抽样次数，必须 > 0。
+    "facingSampleCount": 16, // AI 朝向抽样次数（炮塔/转向塔），必须 > 0。
+    "directionSimDistance": 20 // 转向塔策略的模拟距离（格），必须 > 0。
   },
   "sim": { // tickRate > 0；maxArmyGuard 为正整数。
     "tickRate": 60.0,
