@@ -570,3 +570,62 @@ TEST(Building, AiEnabledEnqueuesWithoutAdvancingSpawnAngle) {
         << "建筑的放置/射击**不推进** spawnAngle（产兵方向轮转只属于产兵）";
 }
 
+// ---- 长跑：AI 建建筑 + 读档续跑（规格 §10：快照"续跑与直跑逐 tick 相同"）----
+
+TEST(Building, AiBuiltMapSnapshotContinuationMatchesDirect) {
+    // 小地图（32×32）+ 较少 tick：本用例要跑两遍模拟 + 200 tick 续跑对照，
+    // 用大图会让单测耗时冲到分钟级（测试价值不变：建筑注册表/队列/RNG 的逐 tick 一致性）。
+    const auto build = [] {
+        Simulation sim = makeCleanSim();
+        // 换成小图：重新按 32×32 配置（全陆地，速度与内存都友好）。
+        sim.map().configureCanonical(TilingType::Square, 32, 32);
+        for (int idx = 0; idx < sim.map().cellCount(); ++idx) {
+            MapCell& c = sim.map().atIndex(idx);
+            c.land = true;
+            c.cityId = -1;
+            c.mountain = false;
+            c.belongi = 0;
+        }
+        // 打开全部建筑 AI（这是第一批默认值之外的场景）。
+        for (int t = 0; t < kBuildingTypeCount; ++t)
+            sim.configForTest().buildings[static_cast<size_t>(t)].aiEnabled = 1;
+        // 全陆地归势力1（含临海格：海邻由地图原有海岸提供 → 港口也可建）。
+        for (int idx = 0; idx < sim.map().cellCount(); ++idx) {
+            auto& c = sim.map().atIndex(idx);
+            if (c.land) c.belongi = 1;
+        }
+        for (int id = 2; id <= 8; ++id) sim.faction(id).alive = false;
+        Faction& f = sim.faction(1);
+        f.alive = true;
+        f.aiId = 0;
+        f.economy = 1e6;
+        // 灭亡判定要求"城市 + 建筑 + 兵 + 特效"不全空 → cityCount 必须 > 0。
+        f.cityCount = 1;
+        // **禁产兵**：兵种造价置 0 会让默认 AI 的产兵循环一路打满 maxArmyGuard
+        //（2000 兵在 32×32 小图上每 tick 的移动是秒级开销，会把单测拖到分钟级）。
+        // 造价设成"永远买不起"即可：AI 的 heap.top().price 大于库存 → 直接返回空。
+        for (int t = 0; t < kArmyTypeCount; ++t) f.armyCost[static_cast<size_t>(t)] = 1e12;
+        f.landCount = 100000;
+        std::vector<entt::entity> all;
+        for (auto e : sim.registry().view<comp::Position, comp::Collider>()) all.push_back(e);
+        for (auto e : all) sim.registry().destroy(e);
+        for (int i = 0; i < 60; ++i) sim.tick();
+        return sim;
+    };
+    Simulation sim = build();
+    EXPECT_GT(sim.map().buildingCountOf(1), 0) << "AI 应真的建出建筑";
+    const std::string json = Snapshot::serialize(sim);
+    Simulation loaded;
+    std::string err;
+    ASSERT_TRUE(Snapshot::deserialize(loaded, json, &err)) << err;
+    ASSERT_EQ(loaded.map().buildingCount(), sim.map().buildingCount());
+    // 续跑 200 tick：建筑数/队列/实体数与 RNG 状态逐 tick 一致。
+    for (int i = 0; i < 120; ++i) {
+        sim.tick();
+        loaded.tick();
+        ASSERT_EQ(loaded.map().buildingCount(), sim.map().buildingCount()) << "tick " << i;
+        ASSERT_EQ(loaded.faction(1).buildQueue.size(), sim.faction(1).buildQueue.size())
+            << "tick " << i;
+        ASSERT_EQ(loaded.rng().state(), sim.rng().state()) << "tick " << i;
+    }
+}

@@ -188,51 +188,69 @@ void BuildingPlacement::decideAndEnqueue(Simulation& sim, int factionId) {
     // 公平调度堆（规格 §8.1）：键 = (已花费 + 单价) / 偏好，与产兵同一套语义。
     // **aiEnabled=false 的项在构建堆时直接跳过**（不得用偏好 0 表示禁用：现有键计算把
     // pref <= 0 当作 1.0）。
-    int bestType = -1;
-    double bestKey = 0.0;
-    double bestPrice = 0.0;
+    // 按堆序**逐个尝试**：堆首那种建筑可能此刻根本没有合法落点（典型：港口要求临海，
+    // 而该势力当前全在内陆；或某类型已无处可放）——此时应顺延到下一种，否则堆首会
+    // 长期占位、把其余建筑全饿死。每次尝试都按同一键序，仍然"只入队 1 项/ tick"。
+    std::vector<int> order;
+    order.reserve(kBuildingTypeCount);
     for (int t = 0; t < kBuildingTypeCount; ++t) {
-        const Config::Building& def = cfg.buildings[static_cast<size_t>(t)];
-        if (!def.aiEnabled) continue;
-        const double price = BuildingRules::price(sim, factionId, static_cast<BuildingType>(t));
-        const double pref = def.aiPreference > 0.0 ? def.aiPreference : 1.0;
-        const double key = (faction.buildingProducedCost[static_cast<size_t>(t)] + price) / pref;
-        if (bestType < 0 || key < bestKey) {
-            bestType = t;
-            bestKey = key;
-            bestPrice = price;
-        }
+        if (cfg.buildings[static_cast<size_t>(t)].aiEnabled) order.push_back(t);
     }
-    if (bestType < 0) return;                 // 全关（第一批默认）
-    if (faction.economy < bestPrice) return;  // 库存不足：本 tick 不入队
-    const BuildingType type = static_cast<BuildingType>(bestType);
+    if (order.empty()) return;  // 全关（第一批默认）
+    const auto keyOf = [&](int t) {
+        const double price = BuildingRules::price(sim, factionId, static_cast<BuildingType>(t));
+        const double pref = cfg.buildings[static_cast<size_t>(t)].aiPreference > 0.0
+                                ? cfg.buildings[static_cast<size_t>(t)].aiPreference
+                                : 1.0;
+        return (faction.buildingProducedCost[static_cast<size_t>(t)] + price) / pref;
+    };
+    std::sort(order.begin(), order.end(), [&](int a, int b) {
+        const double ka = keyOf(a), kb = keyOf(b);
+        if (ka != kb) return ka < kb;
+        return a < b;  // 平局按类型序（确定性）
+    });
 
-    // 放置位置：先在己方合法格里随机抽样候选（顺序确定），再按策略评分取最优（规格 §8.3）。
-    // 无候选 → 本 tick 不选该建筑。
-    const std::vector<int> candidates =
-        samplePlaceableCells(sim.map(), cfg, faction, type,
-                             std::max(1, cfg.buildingsCfg.placementSampleCount), sim.rng());
-    if (candidates.empty()) return;
-    int chosenCell = -1;
-    double facing = 0.0;
+    for (int t : order) {
+        const BuildingType type = static_cast<BuildingType>(t);
+        // 库存不足：堆序在前的先检查（后续更贵的必然也不足 → 直接结束）。
+        if (faction.economy < BuildingRules::price(sim, factionId, type)) return;
+        // 放置位置：先在己方合法格里随机抽样候选（顺序确定），再按策略评分取最优（规格 §8.3）。
+        // 无候选 → 本 tick 不选该建筑，顺延到下一种。
+        const std::vector<int> candidates =
+            samplePlaceableCells(sim.map(), cfg, faction, type,
+                                 std::max(1, cfg.buildingsCfg.placementSampleCount), sim.rng());
+        if (candidates.empty()) continue;
+        const int cell = choosePlacement(sim, faction, type, candidates);
+        if (cell < 0) continue;  // 该类型此 tick 无合适落点（如弹药库找不到毗邻敌方的格）
+        sim.enqueueBuildOrder(factionId, BuildOrder{BuildOrder::Kind::Build, type, cell,
+                                                    chooseFacing(sim, faction, type, cell)});
+        return;
+    }
+}
+
+// 位置选择（规格 §8.3；candidates 已由调用方抽样）。
+int BuildingPlacement::choosePlacement(Simulation& sim, const Faction& faction, BuildingType type,
+                                       const std::vector<int>& candidates) {
+    const Config& cfg = sim.config();
+    if (candidates.empty()) return -1;
     switch (type) {
         case BuildingType::harbor:
             // 随机取一个可行的临海格（候选已由 canPlace 过滤 requiresCoastal）。
-            chosenCell = candidates[static_cast<size_t>(
-                sim.rng().get(static_cast<int>(candidates.size())) - 1)];
-            break;
+            return candidates[static_cast<size_t>(sim.rng().get(static_cast<int>(candidates.size()))
+                                                  - 1)];
         case BuildingType::turret:
         case BuildingType::turn_tower: {
+            int bestCell = -1;
             int bestScore = -1;
             const Config::Weapon& weapon = cfg.weapon(cfg.buildingDef(type).weapon);
             const int lifespan = std::max(1, weapon.bulletLifespanTicks);
             const int distance = std::max(1, cfg.buildingsCfg.directionSimDistance);
             for (int cell : candidates) {
-                const double angle =
-                    (type == BuildingType::turret)
-                        ? chooseTurretFacing(sim.map(), sim.factions(), cfg, faction, cell, sim.rng())
-                        : chooseTurnTowerFacing(sim.map(), sim.factions(), cfg, faction, cell,
-                                                sim.rng());
+                const double angle = (type == BuildingType::turret)
+                                         ? chooseTurretFacing(sim.map(), sim.factions(), cfg, faction,
+                                                              cell, sim.rng())
+                                         : chooseTurnTowerFacing(sim.map(), sim.factions(), cfg,
+                                                                 faction, cell, sim.rng());
                 const int score =
                     (type == BuildingType::turret)
                         ? countEnemyCellsOnPath(sim.map(), sim.factions(), cfg, faction, cell, angle,
@@ -241,11 +259,10 @@ void BuildingPlacement::decideAndEnqueue(Simulation& sim, int factionId) {
                                                distance);
                 if (score > bestScore) {
                     bestScore = score;
-                    chosenCell = cell;
-                    facing = angle;
+                    bestCell = cell;
                 }
             }
-            break;
+            return bestCell;
         }
         case BuildingType::ammo_depot: {
             // 随机取一个毗邻敌方领土的可行格。
@@ -261,16 +278,27 @@ void BuildingPlacement::decideAndEnqueue(Simulation& sim, int factionId) {
                 }
                 if (adjacent) frontier.push_back(cell);
             }
-            if (frontier.empty()) return;
-            chosenCell = frontier[static_cast<size_t>(
-                sim.rng().get(static_cast<int>(frontier.size())) - 1)];
-            break;
+            if (frontier.empty()) return -1;
+            return frontier[static_cast<size_t>(sim.rng().get(static_cast<int>(frontier.size()))
+                                                - 1)];
         }
-        case BuildingType::count: return;
+        case BuildingType::count: return -1;
     }
-    if (chosenCell < 0) return;
-    sim.enqueueBuildOrder(factionId,
-                          BuildOrder{BuildOrder::Kind::Build, type, chosenCell, facing});
+    return -1;
+}
+
+// 朝向选择：需方向的建筑用规格 §8.3 的逐类型策略（每格单独评一次分）。
+double BuildingPlacement::chooseFacing(Simulation& sim, const Faction& faction, BuildingType type,
+                                       int cell) {
+    const Config& cfg = sim.config();
+    switch (type) {
+        case BuildingType::turret:
+            return chooseTurretFacing(sim.map(), sim.factions(), cfg, faction, cell, sim.rng());
+        case BuildingType::turn_tower:
+            return chooseTurnTowerFacing(sim.map(), sim.factions(), cfg, faction, cell, sim.rng());
+        default:
+            return 0.0;  // 无方向建筑恒 0（规格 §2）
+    }
 }
 
 }  // namespace lw

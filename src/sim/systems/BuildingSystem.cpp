@@ -255,8 +255,11 @@ void BuildingReconcileSystem::update(Simulation& sim) {
     // 记录，先扫描一律拆掉会把正常路径的 onDestroy 效果吞掉。
     // 又：**不能反查 MapCell::buildingId** —— 对账的一致性条件只有"建筑所在格是否已易主"，
     // 扫描全格会把测试/调试路径里手工摆的 buildingId（未登记注册表）当成漏记而误报。
+    // 幂等：**无待拆记录时零开销**（规格 §3）——扫描只用于"漏记"这种不该发生的情况，
+    // 没有记录就说明本阶段没有易主，无需遍历全部建筑（大图上建筑数可达数千）。
     Map& map = sim.map();
     const std::vector<PendingDemolition>& records = sim.pendingDemolitions();
+    if (records.empty()) return;
     for (int id = 0; id < map.buildingCount(); ++id) {
         const Building& b = map.building(id);
         if (b.id < 0) continue;  // 墓碑

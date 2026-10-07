@@ -2218,7 +2218,10 @@ Config Config::loadFromFile(const std::string& path, const std::string& fallback
             }
             for (auto it = fragment.begin(); it != fragment.end(); ++it) {
                 if (!it.key().empty() && it.key()[0] == '_') continue;
-                if (it.key() != section)
+                // 分片除自身段外，允许携带 buildingsCfg（建筑专属标量，规格 §8.3 要求
+                // "采样次数、模拟距离等数值进 buildings.jsonc"——与建筑定义同文件最顺手）。
+                const bool allowedExtra = (section == "buildings" && it.key() == "buildingsCfg");
+                if (it.key() != section && !allowedExtra)
                     spdlog::warn("config fragment '{}' has unexpected top-level key '{}' (ignored)",
                                  fragmentName, it.key());
             }

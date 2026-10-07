@@ -23,6 +23,14 @@ public:
     // 决策并至多入队 1 项（走 Simulation::enqueueBuildOrder，与玩家同一队列/结算路径）。
     static void decideAndEnqueue(Simulation& sim, int factionId);
 
+    // 位置选择（规格 §8.3）：在已抽样的合法候选里按建筑类型策略取一个格；无合适 → -1。
+    // 与 chooseFacing 分开：位置策略对炮塔/转向塔需要"先定朝向再评分"，故内部会调 chooseFacing。
+    static int choosePlacement(Simulation& sim, const Faction& faction, BuildingType type,
+                               const std::vector<int>& candidates);
+    // 朝向选择：炮塔/转向塔用各自策略；其余恒 0（无方向建筑）。
+    static double chooseFacing(Simulation& sim, const Faction& faction, BuildingType type,
+                               int cell);
+
     // ---- 分类型策略（纯函数；供单测直接调；参数全是引用/值，不依赖 Simulation）----
     // 候选格抽样：己方合法格（canPlace 语义）中随机取 count 个（顺序确定：Rng 调用序固定）。
     // 返回**去重后**的格下标列表（可少于 count）。
