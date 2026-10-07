@@ -96,6 +96,10 @@ SDL_Surface* bakeMountainMask(const Config::Render::Mountain& config, double sca
 
 void MapRenderer::releaseMountainScales() {
     mountainScales_.clear();
+    // 连同"已烘焙的几何"一起清掉：下次 ensure 一定会重烘。
+    mountainScaleTiling_ = TilingType::Square;
+    mountainScaleCols_ = 0;
+    mountainScaleRows_ = 0;
 }
 
 void MapRenderer::bake(const std::vector<std::array<int, 3>>& factionColors) {
@@ -106,9 +110,23 @@ void MapRenderer::bake(const std::vector<std::array<int, 3>>& factionColors) {
     releaseMountainScales();
 }
 
+std::vector<double> MapRenderer::debugMountainScales() const {
+    std::vector<double> scales;
+    scales.reserve(mountainScales_.size());
+    for (const MountainScale& entry : mountainScales_) scales.push_back(entry.scale);
+    return scales;
+}
+
 void MapRenderer::ensureMountainScales(const Map& map) {
-    if (!mountainScales_.empty() || mountainColors_.empty()) return;
+    if (mountainColors_.empty()) return;
     const TilingGeom& geom = map.geom();
+    const bool sameMap = !mountainScales_.empty() && mountainScaleTiling_ == geom.type
+                         && mountainScaleCols_ == geom.cols && mountainScaleRows_ == geom.rows;
+    if (sameMap) return;
+    releaseMountainScales();
+    mountainScaleTiling_ = geom.type;
+    mountainScaleCols_ = geom.cols;
+    mountainScaleRows_ = geom.rows;
     std::vector<double> scales;
     scales.reserve(static_cast<std::size_t>(geom.baseCount()));
     for (int index = 0; index < map.cellCount(); ++index) {

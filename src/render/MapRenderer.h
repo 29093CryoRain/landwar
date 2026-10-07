@@ -32,6 +32,11 @@ public:
     void bake(const std::vector<std::array<int, 3>>& colors);
     void reloadColors(const std::vector<std::array<int, 3>>& colors) { bake(colors); }
 
+    // 丢弃山纹档位表（下次绘制按当前地图重烘）：bake() 会调用；换图由渲染器自失效覆盖。
+    void releaseMountainScales();
+    // 单测钩子：当前已烘焙的山纹档位（升序缩放值 = sqrt(格面积 / areaReference)）；空 = 未烘焙。
+    std::vector<double> debugMountainScales() const;
+
     // 逐格绘制整张地图（经 Camera 缩放/平移，含视野剔除）。tileColors 下标即势力 id
     // （含中立 0 共 9 项）= 双色调色板地块填色（主:副:白 加权，= 渐变中点 t=0.5）。
     // gradeColors（2026-08 双色密铺分档；arch/laves 叠加分档着色）：下标 = 档位 j，
@@ -68,9 +73,9 @@ private:
         std::vector<double> wy;                // flattened world y coords
     };
 
+    // 山纹档位表（每张图的格面积集合 → 缩放档）：**按地图几何自失效**（同 polyCache_ 的口径）。
     void ensureMountainScales(const Map& map);
     void drawMountain(const Map& map, int index, Renderer& renderer);
-    void releaseMountainScales();
     void drawSquare(const Map& map, const std::vector<std::array<int, 3>>& tileColors);
     void drawTiled(const Map& map, const std::vector<std::array<int, 3>>& tileColors,
                    const std::vector<std::vector<std::array<int, 3>>>& gradeColors);
@@ -88,6 +93,12 @@ private:
     const Config::Render::River riverConfig_;
     std::vector<std::array<int, 3>> mountainColors_;
     std::vector<MountainScale> mountainScales_;
+    // 档位表对应的地图几何（TilingType 值 + 周期块长宽）。地图一变就重烘：
+    // 档位表是按"这张图的格面积集合"算的，沿用上一张图会让缩放对新图**不生效**
+    //（只取最近的一档 → 用户实测"有的不能生效"）。与 polyCache_ 同一套自失效口径。
+    TilingType mountainScaleTiling_ = TilingType::Square;
+    int mountainScaleCols_ = 0;
+    int mountainScaleRows_ = 0;
     CellPolyCache polyCache_;
     // 逐帧复用缓冲（保留容量，避免每帧重建批次容器；2026-09 性能修复）。
     std::vector<std::vector<SDL_Rect>> squareBatches_;  // drawSquare：按势力分组的格矩形

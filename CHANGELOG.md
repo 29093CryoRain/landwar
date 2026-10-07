@@ -72,6 +72,16 @@
   "跟随鼠标"的悬停预览（否则鼠标底下那格看起来也像已选中）。探针的旧用例之所以没抓到，是因为合成
   点击没移动鼠标位置——已改为 `down → move → up` 的真实事件序列，并断言"两次点击只产生一个请求"。
 
+- **山纹"按格面积平方根缩放"换图后不生效（用户实测："期望是按格面积平方根缩放，但现在有的不能生效"）**：
+  `MapRenderer::ensureMountainScales` 只在 `mountainScales_` 为空时烘焙，之后**永久早退**；而
+  `Application::buildSimulation()`（返回主菜单→再开一局）不会重烘焙渲染器 —— 于是第二局沿用第一局的
+  档位表：首局 square（唯一档位 1.0）后开 arch 图，所有格都按整格画（缩放看着没生效）；首局 arch
+  后开别的图则可能取到完全不相干的档位。现在档位表**按地图几何自失效**（`TilingType + 周期块长宽`，
+  与 `polyCache_`/`ensureTiledVertices` 同一套口径），换图/换密铺必定按新图的格面积集合重烘。
+  新增回归用例 `MountainRender.RebakesScalesWhenMapChanges`：同一个渲染器连画 square → arch_33434 →
+  square，断言档位表每步都重烘且数值 = `sqrt(格面积 / areaReference)`（修好前该用例失败）。
+  注：这不是建筑系统引入的（建筑区间没碰过 `MapRenderer`），但确实是同一类"按地图预烘焙却不失效"的 bug。
+
 ### 优化
 
 - **效果行着色统一（科研弹窗 / 科技面板）**：以前弹窗把整行效果文字都涂成绿色、科技面板 Tooltip 又是
