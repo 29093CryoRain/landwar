@@ -417,7 +417,8 @@ static void moveArmyGeom(MoveContext& ctx, entt::entity e, comp::Position& pos,
         const EnterResult result = [&] {
             MoveTimer et(ctx.moveProfile, &ctx.moveProfile->enterNs);
             return processEnteredCell(ctx, nb, cellIdx, crossed, doBounce, vel, speed, remLength,
-                                      onLand, mtn, fid, unit, hist, gate, pos.x, pos.y);
+                                      onLand, mtn, fid, unit, hist, gate, posSnapshotX,
+                                      posSnapshotY);
         }();
         // 反弹 → 保持原格（退回）；成功进入 → 跟踪目标格。过河停顿再推入目标格内侧一小步
         //（否则下一 tick worldToCell 可能仍解析回原格 → 反复触发同一条河）。

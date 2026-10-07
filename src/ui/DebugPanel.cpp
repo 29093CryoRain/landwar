@@ -315,7 +315,7 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
         std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (未选)", typeName.c_str());
     }
     ImGui::TextUnformatted(buf);
-    ImGui::TextUnformatted("数字键 1-8 选兵种 · \` 不选 · 点建筑图标放建筑 · 左键点己方城市选产兵城");
+    ImGui::TextUnformatted("数字键 1-8 选兵种 · ` 不选 · 点建筑图标放建筑 · 左键点己方城市选产兵城");
 
     // ---- 首都（P15，思路 9.2）：状态 + 指定首都（仅无正式首都时可用）----
     ImGui::Separator();
