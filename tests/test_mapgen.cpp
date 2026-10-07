@@ -654,8 +654,12 @@ TEST(MapGen, SeaRatioIsExactCellCountQuantile) {
 }
 
 // 回归护栏：碎格数量必须保持在"与方形同量级"，不允许回到 arch 特有的成片孤岛/孤山。
-// 修前实测（arch_31212 120×120 forceCoast=1）：孤立陆格 19、孤立山占山总数 22.6%；
-// 修后：≤4、≤5%（同批 17 密铺 × 海占比 × forceCoast × 种子）。
+// 口径变更（2026-10-07）：山从"海拔前 40% ∪ |∇h| 前 60%"（坡度选山 → 等值线细带 + 孤山）
+// 改为"**高地 + 脊线**的合成地形上取前 K"（`MapGenerator.cpp` 的 ridgeFbm + kMountainRidgeWeight
+// = 0.35，用户指定）。w 扫描参考实测（17 密铺 × 种子 × 山密度，forceCoast=1）：
+//   w=0.00 孤山 0.1~0.6%、最大连通块 53~62%；w=0.25 孤山 0.3~1.0%、最大块 50~54%；
+//   w=0.50 孤山 4.1~15.6%、最大块 23~24%；w=0.75 孤山 3.8~21%、最大块 26~28%。
+// 下面的阈值沿用旧口径留出的余量，未随新口径收紧（w=0.35 未单独扫）。
 TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
     const lw::Config cfg = lwtest::loadCfg();
     const std::vector<lw::TilingType> tilings = {
@@ -665,6 +669,8 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
         lw::TilingType::Arch488,    lw::TilingType::Laves3636,  lw::TilingType::Laves31212,
         lw::TilingType::Laves4612,  lw::TilingType::Laves488,   lw::TilingType::Laves33434,
         lw::TilingType::Laves33336, lw::TilingType::Laves3464};
+    int maxIslands = 0, maxDotsPct = 0;
+    std::vector<double> largestShares;
     for (const lw::TilingType tiling : tilings) {
         for (const double sea : {0.30, 0.45}) {
             for (const bool forceCoast : {false, true}) {
@@ -699,6 +705,37 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
                             if (mountainNeighbors == 0) ++dots;
                         }
                     }
+                    // 形状体检：山地的连通块结构（"山脉"应当由少数大块主导，而不是碎点）。
+                    int largest = 0, components = 0;
+                    {
+                        std::vector<char> seen(static_cast<std::size_t>(geometry.cellCount()), 0);
+                        std::vector<int> stack;
+                        for (int index = 0; index < geometry.cellCount(); ++index) {
+                            if (seen[static_cast<std::size_t>(index)]) continue;
+                            if (definition.terrain[static_cast<std::size_t>(index)]
+                                != lw::MapTerrain::Mountain)
+                                continue;
+                            ++components;
+                            int size = 0;
+                            stack.push_back(index);
+                            seen[static_cast<std::size_t>(index)] = 1;
+                            while (!stack.empty()) {
+                                const int cur = stack.back();
+                                stack.pop_back();
+                                ++size;
+                                for (int k = 0; k < geometry.neighborCount(cur); ++k) {
+                                    const int nb = geometry.neighbor(cur, k);
+                                    if (nb < 0 || seen[static_cast<std::size_t>(nb)]) continue;
+                                    if (definition.terrain[static_cast<std::size_t>(nb)]
+                                        != lw::MapTerrain::Mountain)
+                                        continue;
+                                    seen[static_cast<std::size_t>(nb)] = 1;
+                                    stack.push_back(nb);
+                                }
+                            }
+                            largest = std::max(largest, size);
+                        }
+                    }
                     const std::string where = std::string(lw::tilingName(tiling))
                                               + " sea=" + std::to_string(sea)
                                               + " coast=" + (forceCoast ? "1" : "0")
@@ -711,10 +748,22 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
                     // 若要"任意密铺零孤山"，需另加形态学/山脊线判据（见 .docs/old/2026_08_开发计划.md §0）。
                     EXPECT_LE(100 * dots, 30 * std::max(1, mountains))
                         << "孤立山过多 @" << where << " dots=" << dots << "/" << mountains;
+                    // 形状体检（诊断，不作断言）：山地的连通块结构。
+                    if (mountains > 40) {
+                        maxIslands = std::max(maxIslands, islands);
+                        maxDotsPct = std::max(maxDotsPct, 100 * dots / mountains);
+                        largestShares.push_back(100.0 * static_cast<double>(largest) / mountains);
+                    }
                 }
             }
         }
     }
+    // 一行汇总（诊断用：判断口径/权重改动是否把山地形状带偏）。
+    std::sort(largestShares.begin(), largestShares.end());
+    std::printf("[mountain shape] max islands=%d, max dots=%.1f%%, largest-component share "
+                "median=%.0f%%\n",
+                maxIslands, static_cast<double>(maxDotsPct),
+                largestShares.empty() ? 0.0 : largestShares[largestShares.size() / 2]);
 }
 
 }  // namespace

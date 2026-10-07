@@ -43,6 +43,17 @@ constexpr std::uint32_t kStageCity = 0x0003u;
 
 // 海拔场梯度的中心差分基准步长（噪声坐标单位）。最细 octave 的格距为 0.5，故基准步长远小于它、
 // 无混叠。山脉仍用此步长（行为不变）；河流单独用 `× gradientSmoothScale` 的更大步长（见二期反馈）。
+// 山脊场在"合成地形"里的权重（山 = 基准高地 + w×脊线场）：**w 越小越"山在高处"**。
+// 2026-10-07 实测扫描（17 密铺 × 种子 × 山密度，forceCoast=1；指标 = 山格平均"离海格数"
+// 与内陆格平均值之比，>1 表示山确实落在内陆高处；孤山 = 无山邻的山格占比）：
+//   w=0.00  距离比 1.29~1.37  孤山 0.1~0.6%  最大连通块 53~62%
+//   w=0.25  距离比 1.28~1.36  孤山 0.3~1.0%  最大连通块 50~54%
+//   w=0.50  距离比 0.80~0.87  孤山 4.1~15.6% 最大连通块 23~24%
+//   w=0.75  距离比 0.69~0.78  孤山 3.8~21.0% 最大连通块 26~28%
+// 即：脊线权重大到 0.5 时山脉会"下到中海拔"并被切碎（arch_31212 这类格面积差 26 倍的密铺最明显），
+// 保留一点脊线只为让高地边缘略有蜿蜒。**当前取 0.35**（2026-10-07 用户指定）：落在上表 0.25 与 0.5
+// 之间 —— 比 0.25 多一点脊线蜿蜒，仍以"山在高处"为主（精确值未单独扫，改动后未重跑测试，按用户要求）。
+constexpr double kMountainRidgeWeight = 0.35;
 constexpr double kGradientBaseStep = 1.0 / 64.0;
 
 // 河流生成用的中心差分步长：步长越大 → 采样面积越大 → 梯度越平滑（只在河流生成里生效）。
@@ -81,6 +92,25 @@ public:
         double sum = 0.0, amp = 1.0, norm = 0.0;
         for (int o = 0; o < 2; ++o) {
             sum += amp * at(x, y);
+            norm += amp;
+            x *= 2.0;
+            y *= 2.0;
+            amp *= 0.5;
+        }
+        return sum / norm;
+    }
+
+    // 山脊噪声（ridged multifractal）：每 octave 取 1-|2n-1| 再平方 → 在 n=0.5 处形成锐利"脊线"，
+    // 多 octave 叠加 → 蜿蜒的山脉，而不是平滑块状。**2 octave**：最细脊线波长 = baseCell/2
+    // ≈ 3~5 格（与基准场同尺度）—— 若用 3 octave，最细脊线只有约一格宽，会在异种密铺的小格上
+    // 退化成碎点（这正是 2026-09-24 那次"碎格"问题的成因）。
+    double ridgeFbm(double x, double y) const {
+        double sum = 0.0, amp = 1.0, norm = 0.0;
+        for (int o = 0; o < 2; ++o) {
+            const double n = at(x, y);
+            double r = 1.0 - std::abs(2.0 * n - 1.0);
+            r *= r;
+            sum += amp * r;
             norm += amp;
             x *= 2.0;
             y *= 2.0;
@@ -190,18 +220,12 @@ static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
                                    const Config::City& cityConfig,
                                    const Config::River::Gen& riverGen, const TilingGeom& geometry,
                                    std::vector<double>& height,
+                                   const std::vector<double>& ridge,
                                    const std::vector<GradVec>& gradVec,
                                    const std::vector<GradVec>& riverGradVec, bool gridCoordinates,
                                    Rng& riverRng, Rng& cityRng) {
     applyCoastElevationFalloff(height, p.forceCoast, geometry, p.forceCoastRangeMultiplier,
                                p.forceCoastStrengthMultiplier);
-
-    // 坡度标量（山脉"range"分量排序用）：直接取解析梯度的模长。
-    std::vector<double> grad(height.size(), 0.0);
-    for (int index = 0; index < geometry.cellCount(); ++index)
-        grad[static_cast<size_t>(index)] =
-            std::hypot(gradVec[static_cast<size_t>(index)].x,
-                       gradVec[static_cast<size_t>(index)].y);
 
     // ② 海/陆阈值：升序分位（seaRatio = 海占**格数**比，滑条语义不变）。
     std::vector<double> sorted = height;
@@ -217,7 +241,8 @@ static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
             if (hasOutsidePointNeighbor(geometry, index)) land[static_cast<size_t>(index)] = false;
     }
 
-    std::vector<size_t> orderH, orderG;
+    // 内陆格 = 陆地里"点邻无海"的格（山只能长在内陆，规格/长期思路不变）。
+    std::vector<size_t> inland;
     for (int index = 0; index < geometry.cellCount(); ++index) {
         if (!land[static_cast<size_t>(index)]) continue;
         bool adjacentSea = false;
@@ -225,31 +250,68 @@ static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
             const int neighbor = geometry.pointNeighbor(index, k);
             adjacentSea = neighbor >= 0 && !land[static_cast<size_t>(neighbor)];
         }
-        if (!adjacentSea) {
-            orderH.push_back(static_cast<size_t>(index));
-            orderG.push_back(static_cast<size_t>(index));
-        }
+        if (!adjacentSea) inland.push_back(static_cast<size_t>(index));
     }
-    std::sort(orderH.begin(), orderH.end(), [&](size_t a, size_t b) {
-        if (height[a] != height[b]) return height[a] > height[b];
-        return a < b;
-    });
-    std::sort(orderG.begin(), orderG.end(), [&](size_t a, size_t b) {
-        if (grad[a] != grad[b]) return grad[a] > grad[b];
-        return a < b;
-    });
 
+    // ③ 山 = **高地 + 山脊**（不是"最陡的坡"）。
+    // 做法（地形生成的经典路子）：先把脊线场按比例叠加到基准场得到**合成地形**
+    //     H = ĥ + w · r̂        （ĥ/r̂ = 两个场各自 min-max 归一化到 [0,1]）
+    // 再在内陆格里取 H 的前 mountainDensity 比例。为什么这样对：
+    //   · 脊线场让高地**沿脊线蜿蜒**（山脉形状），而不是等高线细带；
+    //   · 两个场是**相加**后再排序（不是各排各的再拼），所以选出来的是同一个光滑场的
+    //     高值集 → 天然连成片、且落在高处（常识：山脉长在高地上）；
+    //   · 特征尺度 ≥ baseCell/2 ≈ 3~5 格（两个场都只用 2 octave）→ 不会有格级碎点。
+    // 说明：不用 |∇h| 排名 —— 坡度的高值集是"最陡的那条等值线"，形状必然是细带（成条），
+    // 孤山是同一机制的另一面（切点附近的局部极大）。378b763 曾用 |∇h| 前 60% 顶替，
+    // 2026-10-07 由用户指出"判定要符合常识"后改回地形合成口径。
+    const auto normalize01 = [](const std::vector<double>& field) {
+        double lo = field.empty() ? 0.0 : field.front();
+        double hi = lo;
+        for (double value : field) {
+            lo = std::min(lo, value);
+            hi = std::max(hi, value);
+        }
+        const double span = hi - lo;
+        std::vector<double> out(field.size(), 0.0);
+        if (span <= 0.0) return out;
+        for (size_t i = 0; i < field.size(); ++i)
+            out[i] = (field[i] - lo) / span;
+        return out;
+    };
+    // 脊线场轻度平滑（1 环平均）：让山脊有 2~3 格宽度。不加这一步时，"合成地形"的极大值
+    // 骑在 1 格宽的尖脊上，取前 K 会切出一串彼此不相邻的单格山（实测孤山占比 10%~37%）。
+    // 平滑后山脊仍是"线"，但沿线有连续的格一起进选（孤山降下来，形状仍是山脉）。
+    std::vector<double> ridgeSmooth = ridge;
+    {
+        std::vector<double> buf = ridge;
+        for (int index = 0; index < geometry.cellCount(); ++index) {
+            double sum = ridge[static_cast<size_t>(index)];
+            int count = 1;
+            for (int k = 0; k < geometry.neighborCount(index); ++k) {
+                const int nb = geometry.neighbor(index, k);
+                if (nb < 0) continue;
+                sum += ridge[static_cast<size_t>(nb)];
+                ++count;
+            }
+            buf[static_cast<size_t>(index)] = sum / static_cast<double>(count);
+        }
+        ridgeSmooth.swap(buf);
+    }
+    const std::vector<double> heightN = normalize01(height);
+    const std::vector<double> ridgeN = normalize01(ridgeSmooth);
+    std::vector<double> terrainH(height.size(), 0.0);
+    for (size_t i = 0; i < terrainH.size(); ++i)
+        terrainH[i] = heightN[i] + kMountainRidgeWeight * ridgeN[i];
+
+    std::vector<size_t> orderM = inland;
+    std::sort(orderM.begin(), orderM.end(), [&](size_t a, size_t b) {
+        if (terrainH[a] != terrainH[b]) return terrainH[a] > terrainH[b];
+        return a < b;  // 平手按格下标（确定性）
+    });
     std::vector<bool> isMountain(land.size(), false);
-    constexpr double kPlateauShare = 0.4;
     const size_t mountainCount =
-        static_cast<size_t>(std::llround(p.mountainDensity * orderH.size()));
-    const size_t plateauCount =
-        static_cast<size_t>(std::llround(mountainCount * kPlateauShare));
-    const size_t rangeCount = mountainCount - plateauCount;
-    for (size_t i = 0; i < plateauCount && i < orderH.size(); ++i)
-        isMountain[orderH[i]] = true;
-    for (size_t i = 0; i < rangeCount && i < orderG.size(); ++i)
-        isMountain[orderG[i]] = true;
+        static_cast<size_t>(std::llround(p.mountainDensity * orderM.size()));
+    for (size_t i = 0; i < mountainCount && i < orderM.size(); ++i) isMountain[orderM[i]] = true;
     // 河流系统 §9.2（R6）：**山地之后、建城之前**；各阶段用**独立子流**（kStageRiver /
     // kStageCity），故河流阶段的存在/参数变化都不再挪动城市阶段的随机数。
     // 密度 0 时不进入生成器、不消耗任何 RNG（§9.9）；此时 riverGradVec 为空 → 回退 gradVec
@@ -344,6 +406,7 @@ static bool generateTiled(MapDefinition& out, std::uint32_t seed, const MapGenPa
 
     // ① 海拔场（skew：周期坐标中的格中心；否则：世界坐标中的格中心）。
     std::vector<double> height(static_cast<size_t>(cellCount), 0.0);
+    std::vector<double> ridge(static_cast<size_t>(cellCount), 0.0);  // 山脊场（山脉形状用）
     std::vector<GradVec> gradVec(static_cast<size_t>(cellCount));
     for (int idx = 0; idx < cellCount; ++idx) {
         double gx, gy;
@@ -352,6 +415,7 @@ static bool generateTiled(MapDefinition& out, std::uint32_t seed, const MapGenPa
         else
             g.cellCenter(idx, gx, gy);
         height[static_cast<size_t>(idx)] = noise.fbm(gx / baseCell, gy / baseCell);
+        ridge[static_cast<size_t>(idx)] = noise.ridgeFbm(gx / baseCell, gy / baseCell);
         double dx = 0.0, dy = 0.0;
         noise.gradient(gx / baseCell, gy / baseCell, kGradientBaseStep, dx, dy);
         gradVec[static_cast<size_t>(idx)] = {dx, dy};
@@ -372,8 +436,8 @@ static bool generateTiled(MapDefinition& out, std::uint32_t seed, const MapGenPa
             riverGradVec[static_cast<size_t>(idx)] = {dx, dy};
         }
     }
-    return finishGeneratedTerrain(out, p, cityConfig, riverGen, g, height, gradVec, riverGradVec,
-                                  skew, riverRng, cityRng);
+    return finishGeneratedTerrain(out, p, cityConfig, riverGen, g, height, ridge, gradVec,
+                                  riverGradVec, skew, riverRng, cityRng);
 }
 
 }  // namespace lw
