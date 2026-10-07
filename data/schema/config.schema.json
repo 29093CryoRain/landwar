@@ -67,7 +67,7 @@
       "properties": {
         "type": {"type": "string", "enum": ["turret", "harbor", "turn_tower", "ammo_depot"]},
         "cost": {"$ref": "#/$defs/nonNegative"}, "scale": {"$ref": "#/$defs/positive"}, "yOffset": {"type": "number"},
-        "aiEnabled": {"type": "boolean"}, "aiPreference": {"type": "number"},
+        "aiEnabled": {"type": "boolean"}, "aiPreference": {"type": "number"}, "arrowRadius": {"type": "number", "minimum": 0},
         "needsFacing": {"type": "boolean"}, "requiresCoastal": {"type": "boolean"}, "turnToFacing": {"type": "boolean"},
         "weapon": {"type": "string"},
         "onDestroy": {"type": "array", "items": {"type": "string", "enum": ["none", "bomb", "laser", "mine"]}},

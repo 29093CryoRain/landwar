@@ -144,6 +144,9 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
         if (req.cellIndex < 0 || req.cellIndex >= map.cellCount()) continue;
         double wx = 0.0, wy = 0.0;
         map.cellCenter(req.cellIndex, wx, wy);
+        // 沿箭头方向外移（定向态的"飞离"表现）：位置与剔除都用外移后的落点。
+        wx += std::cos(req.angleRad) * req.offsetCells;
+        wy += std::sin(req.angleRad) * req.offsetCells;
         if (!isVisibleOnScreen(cam_, wx, wy, kArrowLenCells)) continue;
         Sprite s;
         s.type = -2;  // 哨兵：方向箭头（区别于 -1 = ❌ 覆盖图）

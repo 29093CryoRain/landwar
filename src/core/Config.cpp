@@ -528,7 +528,8 @@ bool applyCsvSidecarForSection(const std::string& section, Json& fragment,
                    {"scale", "scale", CsvCell::Number},
                    {"yOffset", "yOffset", CsvCell::Number},
                    {"aiEnabled", "aiEnabled", CsvCell::String},
-                   {"aiPreference", "aiPreference", CsvCell::Number}};
+                   {"aiPreference", "aiPreference", CsvCell::Number},
+                   {"arrowRadius", "arrowRadius", CsvCell::Number}};
     } else if (section == "weapons") {
         // 武器 profile（buildings 规格 §5.4）：CSV 提供 id 与全部单值列，jsonc 为空覆盖层。
         csvFile = "weapons.csv";
@@ -1364,8 +1365,8 @@ void validateConfigKeys(const Json& root) {
                            "bulletSpeedJitter", "bulletCount", "bulletLifespanTicks",
                            "bulletSize", "bulletSpreadPIFrac", "bulletSpreadJitterFrac"};
     const V kBuildingKeys = {"type", "cost", "scale", "yOffset", "aiEnabled", "aiPreference",
-                             "needsFacing", "requiresCoastal", "turnToFacing", "weapon",
-                             "onDestroy", "placement"};
+                             "arrowRadius", "needsFacing", "requiresCoastal", "turnToFacing",
+                             "weapon", "onDestroy", "placement"};
     const V kFactionKeys = {"id", "name", "description", "nameColors", "color", "secondary",
                             "unitPreference", "buffs"};
     const V kTechKeys = {"id", "name", "levels", "preferenceUnits"};
@@ -2404,7 +2405,8 @@ bool Config::validate(std::string* err) const {
         if (def.type != static_cast<BuildingType>(t))
             return fail("building '" + name + "' type field mismatches its index");
         if (!nonNegative(def.cost) || !positive(def.scale) || !finite(def.yOffset)
-            || def.aiEnabled < 0 || def.aiEnabled > 1 || !finite(def.aiPreference))
+            || def.aiEnabled < 0 || def.aiEnabled > 1 || !finite(def.aiPreference)
+            || !nonNegative(def.arrowRadius))
             return fail("building '" + name + "' numeric range invalid");
         if (!def.weapon.empty() && weaponIndex(def.weapon) < 0)
             return fail("building '" + name + "' weapon profile '" + def.weapon
@@ -2768,6 +2770,7 @@ std::string Config::toJson() const {
                                   {"yOffset", def.yOffset},
                                   {"aiEnabled", def.aiEnabled != 0},
                                   {"aiPreference", def.aiPreference},
+                                  {"arrowRadius", def.arrowRadius},
                                   {"needsFacing", def.needsFacing},
                                   {"requiresCoastal", def.requiresCoastal},
                                   {"turnToFacing", def.turnToFacing},

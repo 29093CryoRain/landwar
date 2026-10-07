@@ -70,6 +70,8 @@ public:
     std::vector<int> debugEraseMarkCells() const;
     bool debugMouseCaptured() const;
     std::size_t debugPendingCells() const { return pendingPlaceCells_.size(); }
+    // 待放置格列表（QA 探针断言"非法格是否在松手时被剔除"）。
+    const std::vector<int>& debugPendingCellsList() const { return pendingPlaceCells_; }
     void debugSelectErase();                     // 等价于点主面板"擦除"
     std::vector<int> debugGhostCells() const;    // 当前帧会画的幽灵格（含队列规划项）
     // 当前帧会画的方向箭头（QA 探针断言渲染时机：点选建筑 / 预放置）。
@@ -182,6 +184,8 @@ private:
     // 方向二段式（长期思路 §16）：① 点选/拖选格 → ② 箭头实时指向鼠标，再次按下-拖出-松手入队。
     std::vector<int> pendingPlaceCells_;   // ① 已选格（顺序 = 鼠标落点顺序）
     bool aiming_ = false;                  // 已进入②"定向态"（下一次松手 = 定方向并入队）
+    // ②定向态"箭头飞离建筑"动画：第二段按下鼠标的时刻（SDL_GetTicks64 毫秒；0 = 未按下）。
+    std::uint64_t aimFlyStartMs_ = 0;
     // 上一帧鼠标的世界坐标（拖拽选格时与当前点连成线段采样；跨手势由 leftDown 重新播种）。
     double lastMouseWorldX_ = 0.0;
     double lastMouseWorldY_ = 0.0;

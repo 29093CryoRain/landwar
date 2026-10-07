@@ -404,6 +404,12 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GT(cfg.unitWeapon(7).bulletLifespanTicks, 0);
     EXPECT_GT(cfg.unitWeapon(7).bulletSpreadPIFrac, 0.0);
     EXPECT_GT(cfg.render.city.spawnArrow.areaDivisor, 0.0);
+    // 建筑表（规格 §5.1）：单值列被读到、且 range 合法（数值本身是调参键，不钉死具体值）。
+    for (int t = 0; t < lw::kBuildingTypeCount; ++t) {
+        EXPECT_GE(cfg.buildings[static_cast<size_t>(t)].cost, 0.0);
+        EXPECT_GT(cfg.buildings[static_cast<size_t>(t)].scale, 0.0);
+        EXPECT_GE(cfg.buildings[static_cast<size_t>(t)].arrowRadius, 0.0);
+    }
     EXPECT_GT(cfg.sea.goSeaIncrease, 0.0);
     EXPECT_GT(cfg.sea.goSeaChanceDenominator, 0.0);
     EXPECT_GT(cfg.factions[1].unitPreference[0], 0.0);

@@ -2,11 +2,13 @@
 # 每行一种建筑；type 为连接键，必须唯一且为已注册建筑类型，并与 buildings.jsonc 中同名条目对应。
 # 数值列必须为有限数：cost/scale >= 0，yOffset 可为负；aiEnabled 为布尔（填 true/false）。
 # aiPreference 为默认 AI 的偏好系数（>1 → 该建筑上花费更多；参与与产兵同一套公平调度堆）。
+# arrowRadius = 方向箭头远离建筑的距离（世界单位 U，>= 0；仅需方向建筑用）：定向态按下鼠标后，
+# 箭头在 0.3s 内从建筑中心匀减速滑到这个半径上。
 # 行为参数（needsFacing/requiresCoastal/turnToFacing/weapon/onDestroy/placement）写在 buildings.jsonc。
 # 空单元格 = 该键缺省（退回 buildings.jsonc 或 Config.h 内置默认）。
 # 导出时本文件与 buildings.jsonc 一并复制到发行包 default/。
-type,cost,scale,yOffset,aiEnabled,aiPreference
-turret,100,1,0,false,0.2
-harbor,50,1,0,false,0.2
-turn_tower,150,1,0,false,0.2
-ammo_depot,350,1,0,false,0.2
+type,cost,scale,yOffset,aiEnabled,aiPreference,arrowRadius
+turret,100,1,0,false,0.2,1
+harbor,50,1,0,false,0.2,1
+turn_tower,150,1,0,false,0.2,1
+ammo_depot,350,1,0,false,0.2,1

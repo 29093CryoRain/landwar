@@ -261,6 +261,9 @@ struct Config {
         // 字符串 true/false，故配置层用 int 承载（0/1），避免为一个布尔列引入额外解析分支。
         int aiEnabled = 0;
         double aiPreference = 0.2;  // 默认 AI 排序键的偏好系数（参照 unitPreference）
+        // 方向箭头远离建筑的距离（世界单位 U；仅需方向建筑用，0 = 贴着建筑中心）。
+        // 第二段（定向态）按下鼠标时，箭头在 0.3s 内从建筑中心匀减速滑到这个半径上（规格 §7）。
+        double arrowRadius = 1.0;
         // 行为参数（buildings.jsonc）。
         bool needsFacing = false;      // 放置时须指定方向（炮塔/转向塔）
         bool requiresCoastal = false;  // 港口：至少一个边邻是海
@@ -270,16 +273,25 @@ struct Config {
         PlacementStrategy placement = PlacementStrategy::none;  // AI 放置策略（未知 id 报错）
     };
     // 建筑表（下标 = BuildingType 枚举值）。默认构造填充内置默认（见 initDefaultBuildings）。
+    // **指定初始化**：加字段时不会因位置错位而静默改掉别的字段（单位表已用同一写法）。
     std::array<Building, kBuildingTypeCount> buildings = {{
-        /* turret     */ {BuildingType::turret, 100.0, 1.0, 0.0, 0, 0.2, true, false, false,
-                          "pistol", {}, PlacementStrategy::turret},
-        /* harbor     */ {BuildingType::harbor, 50.0, 1.0, 0.0, 0, 0.2, false, true, false,
-                          "", {}, PlacementStrategy::harbor},
-        /* turn_tower */ {BuildingType::turn_tower, 150.0, 1.0, 0.0, 0, 0.2, true, false, true,
-                          "", {}, PlacementStrategy::turn_tower},
-        /* ammo_depot */ {BuildingType::ammo_depot, 350.0, 1.0, 0.0, 0, 0.2, false, false, false,
-                          "", {DeathEffect::bomb, DeathEffect::laser, DeathEffect::mine},
-                          PlacementStrategy::ammo_depot},
+        {.type = BuildingType::turret, .cost = 100.0, .scale = 1.0, .yOffset = 0.0,
+         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = true,
+         .requiresCoastal = false, .turnToFacing = false, .weapon = "pistol",
+         .onDestroy = {}, .placement = PlacementStrategy::turret},
+        {.type = BuildingType::harbor, .cost = 50.0, .scale = 1.0, .yOffset = 0.0,
+         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = false,
+         .requiresCoastal = true, .turnToFacing = false, .weapon = "",
+         .onDestroy = {}, .placement = PlacementStrategy::harbor},
+        {.type = BuildingType::turn_tower, .cost = 150.0, .scale = 1.0, .yOffset = 0.0,
+         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = true,
+         .requiresCoastal = false, .turnToFacing = true, .weapon = "",
+         .onDestroy = {}, .placement = PlacementStrategy::turn_tower},
+        {.type = BuildingType::ammo_depot, .cost = 350.0, .scale = 1.0, .yOffset = 0.0,
+         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = false,
+         .requiresCoastal = false, .turnToFacing = false, .weapon = "",
+         .onDestroy = {DeathEffect::bomb, DeathEffect::laser, DeathEffect::mine},
+         .placement = PlacementStrategy::ammo_depot},
     }};
     // 建筑专属标量（config.jsonc 的 buildingsCfg 段；单值列在 buildings.csv）。
     struct Buildings {

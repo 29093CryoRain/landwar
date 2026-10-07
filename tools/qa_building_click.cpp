@@ -346,6 +346,103 @@ int main(int argc, char** argv) {
                 eraseQueueAfter, marksMid, eraseDragOk ? 1 : 0);
     ok = ok && eraseDragOk;
 
+    // ---- 场景 I：规划中建筑的详细渲染 + 阶段①非法格松手剔除（用户反馈 2026-10-07）----
+    // I1：排一个炮塔（不 tick，停在队列里）→ 点选该格 → 应画出"规划中"的朝向箭头。
+    sim.faction(fid).buildQueue.clear();
+    const int planCell = 30 * sim.map().width() + 29;  // (29,30)：合成陆块内、空格
+    for (int y = 25; y < 33; ++y) {
+        MapCell& c = sim.map().atIndex(y * sim.map().width() + 29);
+        c.land = true;
+        c.cityId = -1;
+        c.mountain = false;
+        c.belongi = fid;
+    }
+    const double planFacing = 1.25;
+    if (!sim.enqueueBuildOrder(fid, BuildOrder{BuildingType::turret, planCell, planFacing})) {
+        std::printf("FAIL enqueue planned order\n");
+        return 1;
+    }
+    double pwx = 0.0, pwy = 0.0;
+    sim.map().cellCenter(planCell, pwx, pwy);
+    const int psx = static_cast<int>(app.debugCamera().toScreenX(pwx));
+    const int psy = static_cast<int>(app.debugCamera().toScreenY(pwy));
+    {
+        PlayerIntent intent = sim.playerIntent();
+        intent.kind = SelectKind::unit;  // 先退出建筑模式，避免混入预放置箭头
+        intent.index = static_cast<int>(ArmyType::normal);
+        sim.setPlayerIntent(intent);
+    }
+    app.debugQueueMouseMove(psx, psy);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(psx, psy);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(psx, psy);
+    app.debugFrameForTest();
+    const std::vector<render::BuildingRenderer::ArrowRequest> planArrows = app.debugArrows();
+    const bool planArrowOk =
+        planArrows.size() == 1 && planArrows[0].cellIndex == planCell
+        && std::fabs(planArrows[0].angleRad - planFacing) < 1e-12;
+    std::printf("planned-building arrow: arrows=%zu facing ok=%d\n", planArrows.size(),
+                planArrowOk ? 1 : 0);
+    // I2：炮塔工具下拖过"1 个合法格 + 1 个非法格（海）"→ 松手后只留合法格且进入定向态。
+    const int seaCell = 26 * sim.map().width() + 24;  // 第 24 列是海（非己方、非陆地）
+    double swx = 0.0, swy = 0.0;
+    sim.map().cellCenter(seaCell, swx, swy);
+    const int ssx = static_cast<int>(app.debugCamera().toScreenX(swx));
+    const int ssy = static_cast<int>(app.debugCamera().toScreenY(swy));
+    const int okCell = 31 * sim.map().width() + 30;  // (30,31)：己方陆地空格
+    double owx = 0.0, owy = 0.0;
+    sim.map().cellCenter(okCell, owx, owy);
+    const int osx = static_cast<int>(app.debugCamera().toScreenX(owx));
+    const int osy = static_cast<int>(app.debugCamera().toScreenY(owy));
+    app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
+    app.debugQueueMouseMove(osx, osy);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(osx, osy);
+    app.debugFrameForTest();
+    app.debugQueueMouseMove(ssx, ssy);  // 拖到海格（非法）
+    app.debugFrameForTest();
+    const std::vector<int> midList = app.debugPendingCellsList();  // 松手前：合法 + 非法都在
+    app.debugQueueMouseUp(ssx, ssy);
+    app.debugFrameForTest();
+    // 松手后：只剩合法格，且已进入定向态；定向态下再拖出方向 → 只入队那一个合法格。
+    const std::vector<int> afterList = app.debugPendingCellsList();
+    const bool aimingAfterDrop = app.debugDirectionDragging();
+    app.debugQueueMouseMove(osx + 40, osy + 40);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(osx + 40, osy + 40);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(osx + 40, osy + 40);
+    app.debugFrameForTest();
+    const std::vector<BuildOrder>& finalQueue = sim.faction(fid).buildQueue;
+    const auto hasCell = [](const std::vector<int>& list, int cell) {
+        return std::find(list.begin(), list.end(), cell) != list.end();
+    };
+    const auto queueHasCell = [](const std::vector<BuildOrder>& queue, int cell) {
+        return std::any_of(queue.begin(), queue.end(),
+                           [&](const BuildOrder& o) { return o.cellIndex == cell; });
+    };
+    std::printf("invalid dropped on release: mid=%zu after=%zu aiming=%d queue=%zu\n",
+                midList.size(), afterList.size(), aimingAfterDrop ? 1 : 0, finalQueue.size());
+    // 松手前两个格都在（合法 okCell + 非法 seaCell）；松手后只剩合法格、且进入定向态；
+    // 定向态再拖出方向 → 合法格入队、非法格从未入队。
+    const bool dropOk = hasCell(midList, okCell) && hasCell(midList, seaCell)
+                        && hasCell(afterList, okCell) && !hasCell(afterList, seaCell)
+                        && afterList.size() < midList.size() && aimingAfterDrop
+                        && queueHasCell(finalQueue, okCell) && !queueHasCell(finalQueue, seaCell);
+    // I3：全非法 → 松手后不进二阶段（待放置清空）。
+    app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
+    app.debugQueueMouseMove(ssx, ssy);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(ssx, ssy);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(ssx, ssy);
+    app.debugFrameForTest();
+    const std::size_t pendingAllBad = app.debugPendingCells();
+    const bool aimingAllBad = app.debugDirectionDragging();
+    std::printf("all-invalid: pending=%zu aiming=%d\n", pendingAllBad, aimingAllBad ? 1 : 0);
+    ok = ok && planArrowOk && dropOk && pendingAllBad == 0 && !aimingAllBad;
+
     if (!shotPath.empty()) {
         app.debugFrameForTest();  // 先渲染一帧到当前交互状态
         app.debugSaveScreenshot(shotPath);

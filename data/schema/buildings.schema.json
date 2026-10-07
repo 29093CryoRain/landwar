@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Landwar buildings.jsonc",
-  "description": "稀疏 JSONC 覆盖层：buildings.csv 保存每种建筑的必填单值列（type/cost/scale/yOffset/aiEnabled/aiPreference），本文件写行为参数（needsFacing/requiresCoastal/turnToFacing/weapon/onDestroy/placement），按 type 与 CSV 行对应；合并后才是完整定义。",
+  "description": "稀疏 JSONC 覆盖层：buildings.csv 保存每种建筑的必填单值列（type/cost/scale/yOffset/aiEnabled/aiPreference/arrowRadius），本文件写行为参数（needsFacing/requiresCoastal/turnToFacing/weapon/onDestroy/placement），按 type 与 CSV 行对应；合并后才是完整定义。",
   "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["buildings"],
   "properties": {
     "buildings": {"type": "array", "items": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["type"], "properties": {
@@ -11,6 +11,7 @@
       "yOffset": {"type": "number"},
       "aiEnabled": {"type": "boolean"},
       "aiPreference": {"type": "number"},
+      "arrowRadius": {"type": "number", "minimum": 0, "description": "方向箭头远离建筑的距离（世界单位 U）；定向态按下鼠标后 0.3s 内匀减速滑到该半径"},
       "needsFacing": {"type": "boolean"},
       "requiresCoastal": {"type": "boolean"},
       "turnToFacing": {"type": "boolean"},

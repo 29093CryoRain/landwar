@@ -479,6 +479,34 @@ void DebugPanel::drawSelection(const Simulation& sim, const app::Selection& sel)
                 }
                 const std::string* detail = sim.config().text("building." + bname + ".detail");
                 if (detail && !detail->empty()) ImGui::TextUnformatted(detail->c_str());
+            } else {
+                // 规划中（已入队、尚未落地）的建造项：点选它的地块同样显示建筑信息，
+                // 名称后缀「（规划中）」（用户要求）。
+                for (int fid = 0; fid < sim.factionCount(); ++fid) {
+                    const BuildOrder* found = nullptr;
+                    for (const BuildOrder& order : sim.faction(fid).buildQueue) {
+                        if (order.cellIndex != sel.cellIndex) continue;
+                        found = &order;
+                        break;
+                    }
+                    if (found == nullptr) continue;
+                    const std::string bname = buildingTypeName(found->type);
+                    const std::string* display =
+                        sim.config().text("building." + bname + ".displayName");
+                    std::snprintf(buf, sizeof(buf), "建筑 %s（规划中）",
+                                  display ? display->c_str() : bname.c_str());
+                    ImGui::TextUnformatted(buf);
+                    ImGui::SameLine();
+                    if (fid == 0) ImGui::TextUnformatted("中立");
+                    else drawFactionName(sim, fid);
+                    if (sim.config().buildingDef(found->type).needsFacing) {
+                        std::snprintf(buf, sizeof(buf), "朝向 %.0f°", found->facingRad * 180.0 / kPi);
+                        ImGui::TextUnformatted(buf);
+                    }
+                    const std::string* detail = sim.config().text("building." + bname + ".detail");
+                    if (detail && !detail->empty()) ImGui::TextUnformatted(detail->c_str());
+                    break;
+                }
             }
             break;
         }

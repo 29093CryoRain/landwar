@@ -38,6 +38,9 @@ constexpr double kZoomStep = 1.1;  // 每次滚轮缩放的倍率
 // 需方向建筑"定向态"确认方向的最小距离（世界单位 U；1 格 = 1 U）：松手点离锚点格中心
 // 小于这个距离就当作"没在指定方向"（原地再点一下不该以随机朝向入队）。0.6 U ≈ 出格距离。
 constexpr double kFacingConfirmMinCells = 0.6;
+// 定向态（第二段按下鼠标）箭头"飞离建筑"的时长（秒）：位移曲线 = 匀减速（初速 2R/T、末速 0），
+// s(u) = R(2u − u²)，终点半径 = buildings.csv 的 arrowRadius（世界单位 U）。
+constexpr double kArrowFlySeconds = 0.3;
 // 拖拽取格的采样步长（世界单位 U）：1/4 格 ≪ 任何密铺的格尺寸 → "鼠标扫过的格"不会漏。
 constexpr double kPathSampleStepCells = 0.25;
 // 单次手势的待放置格上限（防御：快速长距离拖拽 / 合成事件跳跃）。
@@ -735,12 +738,23 @@ void Application::updateBuildingInteraction() {
     // ① 点选/拖选地图格（松手 → 进入定向态）→ ② 箭头实时指向鼠标，松手定方向并入队。
     if (needsFacing) {
         if (!aiming_) {
-            if (released && !pendingPlaceCells_.empty()) aiming_ = true;  // 选格手势结束 → 定向态
+            if (released) {
+                // 阶段①结束（用户规则）：不合法的待放置格在**松手这一刻立即丢掉**（松手前一直保持
+                // 半透明 + 白 ❌ 的现状）；若一个都不合法 → 不进入阶段②。
+                const BuildingType type = static_cast<BuildingType>(intent.index);
+                std::erase_if(pendingPlaceCells_, [&](int cell) {
+                    return !BuildingRules::canEnqueue(sim_, playerFid, type, cell);
+                });
+                // 还有合法格 → 进②定向态；一个不剩 → 停在①（幽灵已随列表清空而消失）。
+                if (!pendingPlaceCells_.empty()) aiming_ = true;
+            }
             return;
         }
+        if (a.leftDown) aimFlyStartMs_ = SDL_GetTicks64();  // 第二段按下 → 箭头开始飞离
         // 定向态：松手点离**锚点格**（第一个已选格）中心足够远才算"指定了方向"；否则保持定向态
         //（"在原地再点一下"不该以一个近乎随机的朝向入队）。判定用世界单位，与缩放/密铺无关。
         if (!released) return;
+        aimFlyStartMs_ = 0;
         double ax = 0.0, ay = 0.0;
         sim_.map().cellCenter(pendingPlaceCells_[0], ax, ay);
         const double anchorDX = mouseWX - ax, anchorDY = mouseWY - ay;
@@ -871,25 +885,38 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
 }
 
 // 收集方向箭头（规格 §7 + 长期思路 §12/§13/§16）。箭头是"建筑详细信息"的一部分，只在
-// 它的两个渲染时机画，**不是**每座已建成建筑常显：
+// 它的渲染时机画，**不是**每座已建成建筑常显：
 //   ① 点选建筑时：被点选的格上有需方向建筑 → 画它的真实朝向（任何势力都画，规格 §6.5）；
+//      **规划中**（已在队列、尚未落地）的建造项同样画它的朝向（用户要求：点选规划地块也要有详细渲染）；
 //   ② 玩家预放置时：需方向建筑选中期间，悬停格（还没选格）或全部已选格 → 每格一个箭头，
 //      方向 = 该格中心 → 当前鼠标位置（实时更新；多格时为"指向同一点的不同方向箭头"）。
+//      定向态（第二段）按下鼠标时，箭头沿自身方向在 0.3s 内匀减速滑到 buildingDef.arrowRadius
+//      （用户定的表现：只作用在半径上，与方向无关）。
 void Application::collectBuildingArrows(
     std::vector<render::BuildingRenderer::ArrowRequest>& arrows) const {
     const Map& map = sim_.map();
     const Config& cfg = sim_.config();
-    // ① 点选建筑。
+    // ① 点选建筑（含"规划中"的队列项）。
     if (selection_.kind == app::Selection::Kind::Cell && selection_.cellIndex >= 0
         && selection_.cellIndex < map.cellCount()) {
         const MapCell& cell = map.atIndex(selection_.cellIndex);
         if (cell.buildingId >= 0) {
             const Building& b = map.building(cell.buildingId);
             if (cfg.buildingDef(b.type).needsFacing)
-                arrows.push_back({b.cellIndex, b.facingRad, b.ownerId});
+                arrows.push_back({b.cellIndex, b.facingRad, b.ownerId, 0.0});
+        } else {
+            // 该格在某个势力的建造队列里（同格重复入队会被拒 → 最多一个）→ 用队列项的朝向。
+            for (int id = 0; id < sim_.factionCount() && arrows.empty(); ++id) {
+                for (const BuildOrder& order : sim_.faction(id).buildQueue) {
+                    if (order.cellIndex != selection_.cellIndex) continue;
+                    if (!cfg.buildingDef(order.type).needsFacing) break;
+                    arrows.push_back({order.cellIndex, order.facingRad, id, 0.0});
+                    break;
+                }
+            }
         }
     }
-    // ② 预放置（悬停 / 已选格）。
+    // ② 预放置（悬停 / 已选格）+ 定向态的"飞离"动画。
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
     const PlayerIntent& intent = sim_.playerIntent();
@@ -902,13 +929,22 @@ void Application::collectBuildingArrows(
         if (hover >= 0) previewCells.push_back(hover);
     }
     if (previewCells.empty()) return;
+    double offset = 0.0;
+    if (aiming_ && aimFlyStartMs_ != 0) {
+        const double radius =
+            cfg.buildingDef(static_cast<BuildingType>(intent.index)).arrowRadius;
+        const double elapsedSec =
+            static_cast<double>(SDL_GetTicks64() - aimFlyStartMs_) / 1000.0;
+        const double u = std::clamp(elapsedSec / kArrowFlySeconds, 0.0, 1.0);
+        offset = radius * (2.0 * u - u * u);  // 匀减速：初速 2R/T，末速 0
+    }
     const app::InputActions& a = input_.actions();
     const double mouseWX = camera_.toWorldX(a.mouseX);
     const double mouseWY = camera_.toWorldY(a.mouseY);
     for (int cell : previewCells) {
         double wx = 0.0, wy = 0.0;
         map.cellCenter(cell, wx, wy);
-        arrows.push_back({cell, std::atan2(mouseWY - wy, mouseWX - wx), playerFid});
+        arrows.push_back({cell, std::atan2(mouseWY - wy, mouseWX - wx), playerFid, offset});
     }
 }
 

@@ -64,6 +64,9 @@ public:
         int cellIndex = -1;
         double angleRad = 0.0;
         int colorIndex = 0;  // 势力色下标（= Building.ownerId；幽灵 = 玩家势力）
+        // 沿箭头方向从格中心外移的距离（世界单位 U；0 = 贴着建筑中心）。定向态按下鼠标后，
+        // 调用方用它在 0.3s 内把箭头"匀减速送到" buildings.csv 的 arrowRadius 上。
+        double offsetCells = 0.0;
     };
     struct Frame {
         std::vector<Sprite> sprites;       // 已建成建筑
