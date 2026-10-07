@@ -24,11 +24,10 @@ public:
     static bool canPlace(const Simulation& sim, int factionId, BuildingType type, int cellIndex);
     // 入队时的完整校验 = canPlace ∧ 该格不在本势力队列的任何项里（同格重复排队在此拦下）。
     static bool canEnqueue(const Simulation& sim, int factionId, BuildingType type, int cellIndex);
-    // EraseDemolish：格在界内 ∧ 属于己方 ∧ 该格有**己方**建筑。
+    // 擦除判定（`Simulation::demolishBuilding` 的入口）：格在界内 ∧ **格属于该势力**
+    //（擦除只作用于己方领土，§6.2）∧ 该格有**己方**建筑。
     static bool canErase(const Simulation& sim, int factionId, int cellIndex);
-    // EraseDemolish 入队校验 = canErase ∧ 该格不在本势力队列里。
-    static bool canEnqueueErase(const Simulation& sim, int factionId, int cellIndex);
-    // 该格是否已在某势力的建造/拆除队列中（任一 kind）。
+    // 该格是否已在某势力的建造队列中。
     static bool cellQueued(const Faction& faction, int cellIndex);
     // 该格是否有边邻是海（港口放置要求）。
     static bool hasSeaNeighbor(const Map& map, int cellIndex);

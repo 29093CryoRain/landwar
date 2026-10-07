@@ -169,6 +169,10 @@ public:
     bool enqueueBuildOrder(int factionId, const BuildOrder& order);
     // 擦除队列中的建造项（不入队、不涉及费用、不退款）。返回是否真的删了一项。
     bool eraseQueuedOrder(int factionId, int cellIndex);
+    // 擦除**已建成**建筑（规格 §6.6）：不走队列、**立即生效**、不返还经济、不触发 onDestroy。
+    // 校验：格属于该势力（己方领土）∧ 该格有该势力的建筑。返回是否真的拆了一座。
+    // 与 enqueueBuildOrder 一样是"改变模拟状态的显式 API"（进快照；不消耗 Rng）。
+    bool demolishBuilding(int factionId, int cellIndex);
     // 待拆建筑记录（SimStage::BuildingReconcile 消费；见 world/Faction.h 的 PendingDemolition）。
     std::vector<PendingDemolition>& pendingDemolitions() { return pendingDemolitions_; }
     const std::vector<PendingDemolition>& pendingDemolitions() const { return pendingDemolitions_; }

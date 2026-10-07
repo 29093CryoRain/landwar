@@ -319,9 +319,39 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
     }
     if (intent.kind == SelectKind::erase) {
         // 用户反馈（2026-10-07）：擦除模式"看不出在做什么" → 明确写出点击语义 + 队列规模。
-        ImGui::TextUnformatted("选择 擦除 · 左键点己方格：");
-        ImGui::TextWrapped("有排队项 → 直接删除该项；有己方建筑 → 入队拆除（不返还经济）；两者皆无 → 无动作。"
-                           "可擦除的格会有红 ❌。");
+        // 用户定夺：擦除**不排队**、立即生效。
+        ImGui::TextUnformatted("选择 擦除 · 左键点己方格，立即生效：");
+        ImGui::TextWrapped("有排队项 → 直接删除该项；有己方建筑 → 立即拆除（不返还经济）；"
+                           "两者皆无 → 无动作。可擦除的格有白色 ❌。");
+    } else if (intent.kind == SelectKind::building && intent.index >= 0
+               && intent.index < kBuildingTypeCount) {
+        // 两段式提示（长期思路 §16）：① 点选/拖选格 → ② 移动鼠标定方向 → 再按一次拖出并松手入队。
+        const bool needsFacing =
+            sim.config().buildingDef(static_cast<BuildingType>(intent.index)).needsFacing;
+        const int pending = controls ? controls->pendingBuildCells : 0;
+        const bool aiming = controls && controls->facingAim;
+        if (intent.cityX >= 0.0) {
+            std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (%.1f,%.1f)", typeName.c_str(),
+                          intent.cityX, intent.cityY);
+        } else {
+            std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (未选)", typeName.c_str());
+        }
+        ImGui::TextUnformatted(buf);
+        if (needsFacing) {
+            if (!aiming) {
+                ImGui::TextWrapped("第 1 步：左键点己方格选点（可按住拖选多个）；松开后进入第 2 步。");
+            } else {
+                // 提示文案含中文（3 字节/字），用独立大缓冲，避免 snprintf 截断告警（-Werror 构建）。
+                char hint[256];
+                std::snprintf(hint, sizeof(hint),
+                              "第 2 步：已选 %d 格 · 移动鼠标改朝向（箭头实时跟随）→ "
+                              "按住左键拖出方向、松手入队；ESC 取消。",
+                              pending);
+                ImGui::TextWrapped("%s", hint);
+            }
+        } else {
+            ImGui::TextUnformatted("左键点己方格（可按住拖拽连续放置）→ 入队，选择保持。");
+        }
     } else if (intent.cityX >= 0.0) {
         // 2026-08-07：意图坐标 = 城市几何中心（可为 .5）→ 保留一位小数。
         std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (%.1f,%.1f)", typeName.c_str(),

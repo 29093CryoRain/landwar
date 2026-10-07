@@ -222,8 +222,8 @@ void BuildingPlacement::decideAndEnqueue(Simulation& sim, int factionId) {
         if (candidates.empty()) continue;
         const int cell = choosePlacement(sim, faction, type, candidates);
         if (cell < 0) continue;  // 该类型此 tick 无合适落点（如弹药库找不到毗邻敌方的格）
-        sim.enqueueBuildOrder(factionId, BuildOrder{BuildOrder::Kind::Build, type, cell,
-                                                    chooseFacing(sim, faction, type, cell)});
+        sim.enqueueBuildOrder(factionId,
+                              BuildOrder{type, cell, chooseFacing(sim, faction, type, cell)});
         return;
     }
 }

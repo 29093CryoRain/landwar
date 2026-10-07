@@ -9,6 +9,7 @@
 #include <spdlog/spdlog.h>
 
 #include "core/Paths.h"
+#include "render/Renderer.h"
 #include "render/RendererUtil.h"
 
 namespace lw::render {
@@ -20,9 +21,6 @@ constexpr int kTerrainTexSize = 128;  // 与 CityRenderer 同档（城市/山/�
 constexpr const char* kInvalidName = "invalid";
 // 方向箭头长度（世界单位 U；1 格 = 1.0 U，故 0.9 U 略短于一格，不压到邻格）。
 constexpr double kArrowLenCells = 0.9;
-// 擦除标记（红 ❌）的固定颜色：**不随势力**（擦除是玩家模式，不属于任何势力色）；
-// 与 data/building/invalid.png（白色 ❌）相乘 → 红色 ❌。面板"擦除"按钮同用这张。
-constexpr std::array<int, 3> kEraseMarkColor = {229, 57, 53};
 
 std::string buildingPath(const std::string& dir, const std::string& name) {
     return dir + "/" + name + ".png";
@@ -57,11 +55,17 @@ void BuildingRenderer::bake(const Config& cfg) {
                   /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
     invalidW_ = invalid_.width();
     invalidH_ = invalid_.height();
-    // 红 ❌：同一张资产 + 固定红色（擦除标记 / 面板擦除图标）。同样不能传空颜色表。
-    invalidRed_.load(ren_, buildingPath(dir, kInvalidName), {kEraseMarkColor}, TintMode::Multiply,
-                     /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
-    eraseW_ = invalidRed_.width();
-    eraseH_ = invalidRed_.height();
+    // 擦除标记与面板"擦除"图标**复用这张白色 ❌**（用户定夺：不要红色 ×）。
+    // 方向箭头：与城市产兵方向箭头同一张资产（`data/arrow2.png`），按**产兵箭头色口径**烘焙
+    //（factionSpawnArrowColor：主:副:黑加权），下标与 colors_ 一致（= 势力 id）。
+    std::vector<std::array<int, 3>> arrowColors;
+    arrowColors.reserve(cfg.factions.size());
+    for (std::size_t id = 0; id < cfg.factions.size(); ++id)
+        arrowColors.push_back(cfg.factionSpawnArrowColor(static_cast<int>(id)));
+    arrowTint_.load(ren_, kArrowAssetPath, arrowColors, TintMode::Multiply,
+                    /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
+    arrowW_ = arrowTint_.width();
+    arrowH_ = arrowTint_.height();
 }
 
 void BuildingRenderer::setSourceSizeForTest(int buildingType, int srcW, int srcH) {
@@ -73,9 +77,6 @@ void BuildingRenderer::setSourceSizeForTest(int buildingType, int srcW, int srcH
 void BuildingRenderer::setInvalidSourceSizeForTest(int srcW, int srcH) {
     invalidW_ = srcW;
     invalidH_ = srcH;
-    // ❌ 与红 ❌ 是同一张资产 → 测试钩子同时设两处，几何用例无需 bake 也能算擦除标记。
-    eraseW_ = srcW;
-    eraseH_ = srcH;
 }
 
 SDL_Texture* BuildingRenderer::iconTexture(int buildingType, int factionId) const {
@@ -94,9 +95,9 @@ int BuildingRenderer::iconHeight(int buildingType) const {
     return srcH_[static_cast<size_t>(buildingType)];
 }
 
-SDL_Texture* BuildingRenderer::eraseIconTexture() const { return invalidRed_.texture(0); }
-int BuildingRenderer::eraseIconWidth() const { return eraseW_; }
-int BuildingRenderer::eraseIconHeight() const { return eraseH_; }
+SDL_Texture* BuildingRenderer::eraseIconTexture() const { return invalid_.texture(0); }
+int BuildingRenderer::eraseIconWidth() const { return invalidW_; }
+int BuildingRenderer::eraseIconHeight() const { return invalidH_; }
 
 BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& cfg,
                                                   const std::vector<int>& ghostCells,
@@ -148,7 +149,7 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
         s.colorIndex = req.colorIndex;
         s.cx = static_cast<int>(std::lround(cam_.toScreenX(wx)));
         s.cy = static_cast<int>(std::lround(cam_.toScreenY(wy)));
-        s.dstW = static_cast<int>(std::lround(kArrowLenCells * cellPx));  // 箭头长度（px）
+        s.dstW = static_cast<int>(std::lround(kArrowLenCells * cellPx));  // 箭头边长（px，方形 dst）
         s.dstH = s.dstW;                                                   // 未用（保留同宽便于调试）
         s.angleRad = req.angleRad;
         s.sizeIndex = 0;
@@ -196,18 +197,18 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
         double wx = 0.0, wy = 0.0;
         map.cellCenter(eraseMarkCell, wx, wy);
         const int dstW = std::max(1, static_cast<int>(std::lround(cellPx)));
-        const int dstH = (eraseW_ > 0 && eraseH_ > 0)
+        const int dstH = (invalidW_ > 0 && invalidH_ > 0)
                              ? static_cast<int>(
-                                   std::lround(static_cast<double>(dstW) * eraseH_ / eraseW_))
+                                   std::lround(static_cast<double>(dstW) * invalidH_ / invalidW_))
                              : dstW;
         Sprite s;
-        s.type = -1;  // ❌ 哨兵（绘制时走 eraseMarks 列表 → 红纹理）
+        s.type = -1;  // ❌ 哨兵（与"不可建造"同一张白色纹理）
         s.colorIndex = 0;
         s.cx = static_cast<int>(std::lround(cam_.toScreenX(wx)));
         s.cy = static_cast<int>(std::lround(cam_.toScreenY(wy)));
         s.dstW = dstW;
         s.dstH = dstH;
-        s.sizeIndex = invalidRed_.pickSizeIndex(dstW);
+        s.sizeIndex = invalid_.pickSizeIndex(dstW);
         frame.eraseMarks.push_back(s);
     }
     return frame;
@@ -228,10 +229,9 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
     if (ren_ == nullptr) return;
     const Uint8 ghostAlpha =
         static_cast<Uint8>(std::clamp(cfg.render.building.ghostAlpha, 0.0, 1.0) * 255.0 + 0.5);
-    const auto blit = [&](const Sprite& s, bool ghost, bool erase) {
-        TintCache& cache = erase ? invalidRed_ : invalid_;
-        if (s.type < 0) {  // ❌ 覆盖图（不 tint，单份纹理；erase=true → 红 ❌）
-            SDL_Texture* tex = cache.texture(0, s.sizeIndex);
+    const auto blit = [&](const Sprite& s, bool ghost) {
+        if (s.type < 0) {  // ❌ 覆盖图（不 tint，单份纹理）
+            SDL_Texture* tex = invalid_.texture(0, s.sizeIndex);
             if (tex == nullptr) return;
             const SDL_Rect dst{s.cx - s.dstW / 2, s.cy - s.dstH / 2, s.dstW, s.dstH};
             if (ghost && ghostAlpha < 255) SDL_SetTextureAlphaMod(tex, ghostAlpha);
@@ -247,48 +247,31 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
         SDL_RenderCopy(ren_, tex, nullptr, &dst);
         if (ghost && ghostAlpha < 255) SDL_SetTextureAlphaMod(tex, 255);
     };
-    for (const Sprite& s : frame.sprites) blit(s, /*ghost=*/false, /*erase=*/false);
-    for (const Sprite& s : frame.ghosts) blit(s, /*ghost=*/true, /*erase=*/false);
-    for (const Sprite& s : frame.invalidMarks) blit(s, /*ghost=*/true, /*erase=*/false);
+    for (const Sprite& s : frame.sprites) blit(s, /*ghost=*/false);
+    for (const Sprite& s : frame.ghosts) blit(s, /*ghost=*/true);
+    for (const Sprite& s : frame.invalidMarks) blit(s, /*ghost=*/true);
     // 擦除标记：**不透明**（是操作提示，不是规划项；半透明会看不清"能不能擦"）。
-    for (const Sprite& s : frame.eraseMarks) blit(s, /*ghost=*/false, /*erase=*/true);
-    // 方向箭头：实心三角形（尖端朝 angleRad 方向），颜色 = 势力色 × 0.8（与玩家指示同口径）。
+    for (const Sprite& s : frame.eraseMarks) blit(s, /*ghost=*/false);
+    // 方向箭头：`data/arrow2.png` 贴图旋转（复用城市产兵方向箭头的口径——同一张资产、同样
+    // 0.9 格的方形 dst、绕中心旋转、旋转角 = 90° − 世界角、alpha 235），颜色随势力。
+    if (frame.arrows.empty() || arrowTint_.count() == 0) return;
+    const SDL_Rect src{0, 0, arrowTint_.width(), arrowTint_.height()};
+    render::Renderer r(ren_);
     for (const Sprite& s : frame.arrows) {
         if (s.dstW <= 2) continue;
-        const double angle = s.angleRad;
-        const double len = static_cast<double>(s.dstW);
-        const double halfW = len * 0.35;
-        const double cx = static_cast<double>(s.cx), cy = static_cast<double>(s.cy);
-        const double dx = std::cos(angle), dy = std::sin(angle);
-        const double px = -dy, py = dx;  // 垂线
-        // 尖端在格中心 + len/2 处，尾端在中心 - len/2 处（箭头以格中心为轴）。
-        // 箭头形状：尖端（格中心 + len/2）+ 两个倒钩角（-len/10 处、±halfW）+ 尾凹（-len/2）。
-        const double tipX = cx + dx * len * 0.5, tipY = cy + dy * len * 0.5;
-        const double barbX = cx - dx * len * 0.1, barbY = cy - dy * len * 0.1;
-        const double tailX = cx - dx * len * 0.5, tailY = cy - dy * len * 0.5;
-        const std::array<int, 3> base =
-            s.colorIndex >= 0 && s.colorIndex < static_cast<int>(colors_.size())
-                ? scaledColor(colors_[static_cast<size_t>(s.colorIndex)], 0.8)
-                : std::array<int, 3>{255, 255, 255};
-        const SDL_Color col{static_cast<Uint8>(base[0]), static_cast<Uint8>(base[1]),
-                            static_cast<Uint8>(base[2]), 235};
-        const SDL_Vertex verts[4] = {
-            {{static_cast<float>(tipX), static_cast<float>(tipY)}, col, {0.0f, 0.0f}},
-            {{static_cast<float>(barbX + px * halfW), static_cast<float>(barbY + py * halfW)}, col,
-             {0.0f, 0.0f}},
-            {{static_cast<float>(tailX), static_cast<float>(tailY)}, col, {0.0f, 0.0f}},
-            {{static_cast<float>(barbX - px * halfW), static_cast<float>(barbY - py * halfW)}, col,
-             {0.0f, 0.0f}},
-        };
-        const int idx[6] = {0, 1, 2, 0, 2, 3};
-        SDL_RenderGeometry(ren_, nullptr, verts, 4, idx, 6);
+        if (s.colorIndex < 0 || s.colorIndex >= arrowTint_.count()) continue;
+        SDL_Texture* tex = arrowTint_.texture(s.colorIndex);
+        if (tex == nullptr) continue;
+        const double degrees = 90.0 - s.angleRad * 180.0 / kPi;
+        r.drawSpriteRotated(tex, src, s.cx - s.dstW / 2, s.cy - s.dstW / 2, s.dstW, s.dstW,
+                            degrees, s.dstW / 2, s.dstW / 2, 235);
     }
 }
 
 void BuildingRenderer::release() {
     for (TintCache& cache : textures_) cache.release();
     invalid_.release();
-    invalidRed_.release();
+    arrowTint_.release();
 }
 
 }  // namespace lw::render

@@ -145,7 +145,6 @@ void Faction::conquerIndex(ConquerContext& ctx, int index) {
             if (building.ownerId != this->id) {
                 PendingDemolition pd;
                 pd.buildingId = building.id;
-                pd.reason = DemolishReason::Conquered;
                 pd.conquerorFactionId = this->id;
                 pd.conquerorUnitType = ctx.attackerUnitType;
                 pd.sourceCategory = ctx.sourceCategory;

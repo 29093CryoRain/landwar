@@ -43,6 +43,8 @@ inline const std::string kFactionsConfigPath = "data/factions.jsonc";
 inline const std::string kUnitsConfigPath = "data/units.jsonc";
 // 建筑贴图目录（建筑系统规格 §7：每类型一张 <type>.png + invalid.png；正式贴图替换同名文件即可）。
 inline const std::string kBuildingAssetDir = "data/building";
+// 方向箭头贴图（尖端朝屏幕上方）：城市产兵方向箭头与建筑方向箭头共用同一张（规格 §7 的"复用口径"）。
+inline const std::string kArrowAssetPath = "data/arrow2.png";
 // 全部密铺城市等级/形状表（2026-08-26 起外置；P1.2 含 square/hex/tri；tools/gen_city_shapes_json.py 生成）。
 inline const std::string kCityShapesPath = "data/city_shapes.jsonc";
 // 城市贴图预计算缩放/竖直平移表（2026-08-26 自 config.jsonc render.city 外置；由

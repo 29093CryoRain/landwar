@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <exception>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "core/Simulation.h"
 #include "render/Camera.h"
 #include "sim/systems/BuildingRules.h"
+#include "render/BuildingRenderer.h"
 #include "world/Map.h"
 
 using namespace lw;
@@ -152,7 +154,8 @@ int main(int argc, char** argv) {
     std::printf("harbor: queued=%d built=%d\n", harborQueued, harborBuilt ? 1 : 0);
     ok = ok && harborQueued == 1 && harborBuilt;
 
-    // ---- 场景 C：擦除（在"未建建筑的空格"排队一项，再点同一格 → 队列项应被直接删除）----
+    // ---- 场景 C：擦除队列项（用户定夺：擦除**不入队**，直接生效）----
+    // 在空格排队一项，再点同一格 → 队列项应被直接删除，队列空。
     // 用一个空格：coastCell 已被港口占用 → 取它东邻。
     const int emptyCell = coastCell + 1;
     double ewx = 0.0, ewy = 0.0;
@@ -177,7 +180,7 @@ int main(int argc, char** argv) {
     std::printf("erase queued order: before=%zu after=%zu\n", beforeErase, afterErase);
     ok = ok && beforeErase == 1 && afterErase == 0;
 
-    // ---- 场景 D：队列幽灵**始终**渲染 + 擦除红 ❌ 标记（用户反馈 2026-10-07）----
+    // ---- 场景 D：队列幽灵**始终**渲染 + 擦除 ❌ 标记（用户反馈 2026-10-07）----
     // D1：重新排一项，然后切到"选兵种"（非建筑模式）→ 队列规划项仍应被收集为幽灵。
     app.debugSelectBuilding(static_cast<int>(BuildingType::ammo_depot));
     app.debugQueueMouseMove(esx, esy);
@@ -198,13 +201,73 @@ int main(int argc, char** argv) {
         && std::find(ghostsUnitMode.begin(), ghostsUnitMode.end(), emptyCell) != ghostsUnitMode.end();
     std::printf("queue ghosts in unit mode: queued=%zu ghosts=%zu visible=%d\n", queuedAgain,
                 ghostsUnitMode.size(), queueGhostVisible ? 1 : 0);
-    // D2：擦除模式下把鼠标移到有排队项的格 → 红 ❌ 标记落在该格。
+    // D2：擦除模式下把鼠标移到有排队项的格 → ❌ 标记落在该格。
     app.debugSelectErase();
     app.debugQueueMouseMove(esx, esy);
     app.debugFrameForTest();
     const int markCell = app.debugEraseMarkCell();
     std::printf("erase mark: hover=%d mark=%d\n", app.debugHoveredBuildCell(), markCell);
     ok = ok && queueGhostVisible && markCell == emptyCell;
+
+    // ---- 场景 E：擦除**已建成**建筑 → 立即拆除（不入队、不等 tick）----
+    // 场景 B 建的港口还在 coastCell 上；清空队列后点它，应立即消失且队列仍为空。
+    sim.faction(fid).buildQueue.clear();
+    double hwx = 0.0, hwy = 0.0;
+    sim.map().cellCenter(coastCell, hwx, hwy);
+    const int hsx = static_cast<int>(app.debugCamera().toScreenX(hwx));
+    const int hsy = static_cast<int>(app.debugCamera().toScreenY(hwy));
+    const int builtBefore = sim.map().buildingCountOf(fid);
+    app.debugSelectErase();
+    app.debugQueueMouseMove(hsx, hsy);
+    app.debugFrameForTest();
+    const int harborMark = app.debugEraseMarkCell();
+    app.debugQueueSyntheticClick(hsx, hsy);
+    app.debugFrameForTest();
+    const int builtAfter = sim.map().buildingCountOf(fid);
+    std::printf("erase built building: mark=%d built %d -> %d queue=%zu\n", harborMark, builtBefore,
+                builtAfter, sim.faction(fid).buildQueue.size());
+    ok = ok && harborMark == coastCell && builtAfter == builtBefore - 1
+         && sim.faction(fid).buildQueue.empty() && sim.faction(fid).buildingCount == builtAfter;
+
+    // ---- 场景 F：方向箭头的渲染时机（长期思路 §12/§13/§16）----
+    // F1：选兵种模式 + 鼠标在无关格 → 已建成的炮塔**不该**常显箭头。
+    {
+        PlayerIntent intent = sim.playerIntent();
+        intent.kind = SelectKind::unit;
+        intent.index = static_cast<int>(ArmyType::normal);
+        sim.setPlayerIntent(intent);
+    }
+    app.debugQueueMouseMove(esx + 60, esy + 60);
+    app.debugFrameForTest();
+    const std::size_t arrowsIdle = app.debugArrows().size();
+    // F2：点选炮塔所在格 → 恰好一个箭头，角度 = 建筑真实朝向（点选建筑的"详细信息"）。
+    double twx = 0.0, twy = 0.0;
+    sim.map().cellCenter(target, twx, twy);
+    const int tsx = static_cast<int>(app.debugCamera().toScreenX(twx));
+    const int tsy = static_cast<int>(app.debugCamera().toScreenY(twy));
+    const double turretFacing = sim.map().building(sim.map().buildingAt(target)).facingRad;
+    app.debugQueueMouseMove(tsx, tsy);
+    app.debugQueueSyntheticClick(tsx, tsy);
+    app.debugFrameForTest();
+    const std::vector<render::BuildingRenderer::ArrowRequest> arrowsSel = app.debugArrows();
+    const bool selectArrowOk = arrowsSel.size() == 1 && arrowsSel[0].cellIndex == target
+                               && std::fabs(arrowsSel[0].angleRad - turretFacing) < 1e-12;
+    // F3：选中炮塔工具 + 悬停合法格 → 预放置箭头（指向鼠标）。
+    // 注意 F2 的点选仍然有效（格点选不会因换工具而清空）→ 这里断言"悬停格有箭头"而不是总数。
+    app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
+    app.debugQueueMouseMove(esx, esy);
+    app.debugFrameForTest();
+    const std::vector<render::BuildingRenderer::ArrowRequest> arrowsHover = app.debugArrows();
+    const int hoverCellNow = app.debugHoveredBuildCell();
+    const bool hoverArrowOk =
+        std::any_of(arrowsHover.begin(), arrowsHover.end(),
+                    [&](const render::BuildingRenderer::ArrowRequest& a) {
+                        return a.cellIndex == hoverCellNow;
+                    });
+    std::printf("arrows: idle=%zu selected=%zu(facing ok=%d) hover=%zu(hoverArrow ok=%d)\n",
+                arrowsIdle, arrowsSel.size(), selectArrowOk ? 1 : 0, arrowsHover.size(),
+                hoverArrowOk ? 1 : 0);
+    ok = ok && arrowsIdle == 0 && selectArrowOk && hoverArrowOk;
 
     if (!shotPath.empty()) {
         app.debugFrameForTest();  // 先渲染一帧到当前交互状态

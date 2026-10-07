@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "core/GameDefs.h"
-#include "core/Simulation.h"  // SelectKind（建筑系统 §6.1：兵种/建筑/擦除互斥）
+#include "core/Simulation.h"  // PlayerIntent/SelectKind：面板直接读 sim 的唯一权威选择状态
 
 namespace lw {
 
@@ -27,9 +27,10 @@ struct UiControls {
     bool paused = false;
     float uiScale = 1.0f;  // UI 缩放（font 全局缩放 + 面板宽度）
     bool capitalDesignating = false;  // P15：玩家"指定首都"模式是否开启（Application 回写显示）
-    // 建筑系统 §6.1：当前选择类别（Application 由 PlayerIntent 回填，供面板高亮）。
-    SelectKind selectKind = SelectKind::none;
-    int selectIndex = -1;  // kind == unit → ArmyType；kind == building → BuildingType
+    // 建筑放置的中间态（Application 每帧回填，供面板给分步提示；长期思路 §16 的两段式）。
+    // 选择类别本身**不在这里**：面板直接读 sim.playerIntent()（唯一权威，避免两处副本）。
+    int pendingBuildCells = 0;  // ① 已选待放置的格数
+    bool facingAim = false;     // 已进入②"定向态"（箭头实时指鼠标，再松手定方向入队）
 };
 
 // 面板每帧请求（Application 消费）。

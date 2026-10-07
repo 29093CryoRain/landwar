@@ -19,26 +19,22 @@ namespace lw {
 class Map;     // 前向声明
 class Faction; // 前向声明（ConquerContext 先于 Faction 定义引用它）
 
-// 建筑事项（建筑系统规格 §4.1）：每势力一条队列，逐项结算。
-// Build = 建（扣费 + 落地）；EraseDemolish = 擦除已建成建筑（不返还经济、不触发 onDestroy）。
-// 「擦除队列中的建造项」不走队列（直接删项，见 Simulation::enqueueBuildOrder 的注释）。
+// 建筑事项（建筑系统规格 §4.1）：每势力一条队列，逐项结算，只有"建"一种事项。
+// **擦除不走队列**（规格 §6.6）：对已建成建筑直接生效（`Simulation::demolishBuilding`），
+// 对队列中的建造项直接删项（`Simulation::eraseQueuedOrder`）。
 struct BuildOrder {
-    enum class Kind { Build, EraseDemolish };
-    Kind kind = Kind::Build;
     BuildingType type = BuildingType::turret;
     int cellIndex = -1;
     double facingRad = 0.0;  // 需方向的建筑（炮塔/转向塔）的朝向；其余恒 0
 };
 
-// 待拆建筑记录（建筑系统规格 §3）：格易主时**只记录**，由 SimStage::BuildingReconcile 消费。
-// 绝不在 MovementSystem/CombatEffectSystem 遍历实体时就地销毁建筑。
-// 拆除原因区分：Conquered（敌方占领 → 触发 onDestroy 效果）/ Erased（己方擦除 → 不触发）。
-enum class DemolishReason { Conquered, Erased };
-
+// 待拆建筑记录（建筑系统规格 §3）：格**被敌方占领**时只记录，由 SimStage::BuildingReconcile 消费，
+// 触发 onDestroy 效果。绝不在 MovementSystem/CombatEffectSystem 遍历实体时就地销毁建筑。
+// 注意：己方擦除**不走这里**（规格 §6.6：`Simulation::demolishBuilding` 立即拆除、不触发 onDestroy），
+// 所以这里只有"被攻占"一种来源，没有原因字段。
 struct PendingDemolition {
     int buildingId = -1;         // Map 建筑注册表下标
-    DemolishReason reason = DemolishReason::Conquered;
-    int conquerorFactionId = 0;  // 攻占者势力（Erased 时为建筑所属势力）
+    int conquerorFactionId = 0;  // 攻占者势力
     int conquerorUnitType = -1;  // 攻占者兵种（>=0 才有；特效路径 = 创建者兵种）
     int sourceCategory = 0;      // credit 来源类别（kCreditFromUnit / kCreditFromBuilding）
     double conquerorX = 0.0;     // 攻占者位置（弹药库 onDestroy 效果的位置/方向）

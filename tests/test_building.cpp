@@ -122,9 +122,9 @@ TEST(Building, DuplicateQueueOnSameCellRejected) {
     ownArea(sim, 10, 10, 6, 6, 1);
     const int cell = cellAt(sim, 12, 12);
     EXPECT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cell, 0.0}));
+        1, BuildOrder{BuildingType::turret, cell, 0.0}));
     EXPECT_FALSE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cell, 0.0}))
+        1, BuildOrder{BuildingType::turret, cell, 0.0}))
         << "同格重复入队必须被拒（规格 §4.2）";
     EXPECT_EQ(sim.faction(1).buildQueue.size(), 1u);
 }
@@ -145,7 +145,7 @@ TEST(Building, QueueLimitRejectsWithWarning) {
         const int y = 1 + i / 8;  // 8×9 = 72 > limit(64)，保证先撞上限而不是先撞重复
         ++tried;
         if (sim.enqueueBuildOrder(
-                1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cellAt(sim, x, y),
+                1, BuildOrder{BuildingType::turret, cellAt(sim, x, y),
                               0.0}))
             ++enqueued;
     }
@@ -166,7 +166,7 @@ TEST(Building, SettlementPaysAndBuilds) {
         const int cell = cellAt(sim, 12, 12);
         if (queue) {
             EXPECT_TRUE(sim.enqueueBuildOrder(
-                1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cell, 1.0}));
+                1, BuildOrder{BuildingType::turret, cell, 1.0}));
         }
         return cell;
     };
@@ -198,7 +198,7 @@ TEST(Building, InsufficientEconomyWaitsAtHead) {
     sim.faction(1).economy = 0.0;
     const int cell = cellAt(sim, 12, 12);
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cell, 0.0}));
+        1, BuildOrder{BuildingType::turret, cell, 0.0}));
     sim.tick();
     EXPECT_EQ(sim.faction(1).buildQueue.size(), 1u) << "经济不足 → 队首等待（不跳过）";
     EXPECT_EQ(sim.map().buildingCountOf(1), 0);
@@ -215,7 +215,7 @@ TEST(Building, InvalidHeadIsDroppedWithoutRefund) {
     sim.faction(1).economy = 1000.0;
     const int cell = cellAt(sim, 12, 12);
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cell, 0.0}));
+        1, BuildOrder{BuildingType::turret, cell, 0.0}));
     // 入队后格易主（模拟"排队期间领土丢了"）。
     lwtest::atXY(sim.map(), 12, 12).belongi = 2;
     const double before = sim.faction(1).economy;
@@ -233,11 +233,11 @@ TEST(Building, AtMostOneItemPerTick) {
     sim.faction(1).alive = true;
     sim.faction(1).economy = 100000.0;
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cellAt(sim, 11, 11), 0.0}));
+        1, BuildOrder{BuildingType::turret, cellAt(sim, 11, 11), 0.0}));
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cellAt(sim, 12, 12), 0.0}));
+        1, BuildOrder{BuildingType::turret, cellAt(sim, 12, 12), 0.0}));
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cellAt(sim, 13, 13), 0.0}));
+        1, BuildOrder{BuildingType::turret, cellAt(sim, 13, 13), 0.0}));
     sim.tick();
     EXPECT_EQ(sim.map().buildingCountOf(1), 1) << "每 tick 至多结算队首 1 项";
     sim.tick();
@@ -255,7 +255,7 @@ TEST(Building, EraseQueuedOrderRemovesWithoutCost) {
     sim.faction(1).economy = 0.0;  // 让项留在队列里
     const int cell = cellAt(sim, 12, 12);
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cell, 0.0}));
+        1, BuildOrder{BuildingType::turret, cell, 0.0}));
     EXPECT_TRUE(sim.eraseQueuedOrder(1, cell));
     EXPECT_TRUE(sim.faction(1).buildQueue.empty());
     sim.faction(1).economy = 1000.0;
@@ -268,17 +268,22 @@ TEST(Building, EraseRequiresOwnBuilding) {
     ownArea(sim, 10, 10, 6, 6, 1);
     sim.faction(1).alive = true;
     const int empty = cellAt(sim, 12, 12);
-    EXPECT_FALSE(BuildingRules::canEnqueueErase(sim, 1, empty)) << "无建筑被拒";
+    EXPECT_FALSE(BuildingRules::canErase(sim, 1, empty)) << "无建筑被拒";
     const int withBuilding = cellAt(sim, 13, 13);
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 1, withBuilding, 0.0), 0);
-    EXPECT_TRUE(BuildingRules::canEnqueueErase(sim, 1, withBuilding));
+    EXPECT_TRUE(BuildingRules::canErase(sim, 1, withBuilding));
     // 敌方建筑不可擦除。
     const int enemy = cellAt(sim, 14, 14);
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 2, enemy, 0.0), 0);
-    EXPECT_FALSE(BuildingRules::canEnqueueErase(sim, 1, enemy));
+    EXPECT_FALSE(BuildingRules::canErase(sim, 1, enemy));
+    // 己方建筑在**敌方领土**上也不可擦除（只作用于己方领土，规格 §6.2）。
+    const int enemyLand = cellAt(sim, 30, 30);
+    ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 1, enemyLand, 0.0), 0);
+    EXPECT_FALSE(BuildingRules::canErase(sim, 1, enemyLand));
 }
 
-TEST(Building, SelfEraseDemolishesWithoutOnDestroy) {
+// 擦除**已建成**建筑：直接生效（不走队列）、不触发 onDestroy、不返还经济（规格 §6.6）。
+TEST(Building, EraseDemolishesImmediatelyWithoutOnDestroy) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 8, 8, 1);
     sim.faction(1).alive = true;
@@ -286,13 +291,29 @@ TEST(Building, SelfEraseDemolishesWithoutOnDestroy) {
     const int cell = cellAt(sim, 12, 12);
     ASSERT_GE(sim.map().addBuilding(BuildingType::ammo_depot, 1, cell, 0.0), 0);
     sim.faction(1).buildingCount = 1;
-    ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::EraseDemolish, BuildingType::turret, cell, 0.0}));
     const int effectsBefore = sim.countEffects(1);
+    const double economyBefore = sim.faction(1).economy;
+    EXPECT_TRUE(sim.demolishBuilding(1, cell));
+    EXPECT_LT(sim.map().buildingAt(cell), 0) << "立即消失，不用等 tick";
+    EXPECT_TRUE(sim.faction(1).buildQueue.empty()) << "擦除不入队";
+    EXPECT_EQ(sim.faction(1).buildingCount, 0) << "建筑数双簿记就地同步";
+    EXPECT_EQ(sim.faction(1).economy, economyBefore) << "不返还经济（规格 §6.6）";
+    EXPECT_EQ(sim.countEffects(1), effectsBefore) << "己方擦除**不触发** onDestroy";
     sim.tick();
-    EXPECT_LT(sim.map().buildingAt(cell), 0) << "己方擦除 → 建筑消失";
-    EXPECT_EQ(sim.countEffects(1), effectsBefore) << "己方擦除**不触发** onDestroy（规格 §4.3）";
-    EXPECT_EQ(sim.faction(1).buildingCount, 0);
+    EXPECT_EQ(sim.countEffects(1), effectsBefore) << "tick 后也不会补触发（不入队、无待拆记录）";
+}
+
+// 擦除的失败路径：空格 / 敌方建筑 / 已拆除（墓碑）都不生效。
+TEST(Building, EraseRejectsInvalidTargets) {
+    Simulation sim = makeCleanSim();
+    ownArea(sim, 10, 10, 8, 8, 1);
+    sim.faction(1).alive = true;
+    sim.faction(2).alive = true;
+    EXPECT_FALSE(sim.demolishBuilding(1, cellAt(sim, 12, 12))) << "空格无可擦";
+    const int enemy = cellAt(sim, 13, 13);
+    ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 2, enemy, 0.0), 0);
+    EXPECT_FALSE(sim.demolishBuilding(1, enemy)) << "敌方建筑不可擦";
+    EXPECT_GE(sim.map().buildingAt(enemy), 0) << "敌方建筑应原样保留";
 }
 
 // ---- 拆除对账 + onDestroy（规格 §3/§10）----
@@ -465,7 +486,7 @@ TEST(Building, SnapshotRoundTripsBuildingsAndQueue) {
     ASSERT_GE(sim.map().addBuilding(BuildingType::turret, 1, cellAt(sim, 12, 12), 1.25), 0);
     sim.faction(1).buildingCount = 1;
     ASSERT_TRUE(sim.enqueueBuildOrder(
-        1, BuildOrder{BuildOrder::Kind::Build, BuildingType::turret, cellAt(sim, 14, 14), 0.0}));
+        1, BuildOrder{BuildingType::turret, cellAt(sim, 14, 14), 0.0}));
     const std::string json = Snapshot::serialize(sim);
     Simulation loaded;
     std::string err;

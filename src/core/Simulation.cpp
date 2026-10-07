@@ -279,18 +279,10 @@ bool Simulation::enqueueBuildOrder(int factionId, const BuildOrder& order) {
                      factionId, faction.buildQueue.size());
         return false;
     }
-    if (order.kind == BuildOrder::Kind::Build) {
-        if (!BuildingRules::canEnqueue(*this, factionId, order.type, order.cellIndex)) {
-            spdlog::debug("enqueueBuildOrder rejected: faction {} building {} cell {}", factionId,
-                          static_cast<int>(order.type), order.cellIndex);
-            return false;
-        }
-    } else {
-        if (!BuildingRules::canEnqueueErase(*this, factionId, order.cellIndex)) {
-            spdlog::debug("enqueueBuildOrder (erase) rejected: faction {} cell {}", factionId,
-                          order.cellIndex);
-            return false;
-        }
+    if (!BuildingRules::canEnqueue(*this, factionId, order.type, order.cellIndex)) {
+        spdlog::debug("enqueueBuildOrder rejected: faction {} building {} cell {}", factionId,
+                      static_cast<int>(order.type), order.cellIndex);
+        return false;
     }
     faction.buildQueue.push_back(order);
     return true;
@@ -306,6 +298,22 @@ bool Simulation::eraseQueuedOrder(int factionId, int cellIndex) {
         return true;
     }
     return false;
+}
+
+// 擦除**已建成**建筑（规格 §6.6）：不走队列、立即生效（用户定夺："不应入队拆除，直接生效"）。
+// 不返还经济、不触发 onDestroy；建筑数双簿记在此就地同步（下一 tick 的对账会再收敛一次）。
+bool Simulation::demolishBuilding(int factionId, int cellIndex) {
+    if (factionId <= 0 || factionId >= factionCount()) return false;
+    Faction& faction = factions_[static_cast<size_t>(factionId)];
+    if (!faction.alive) return false;
+    if (!BuildingRules::canErase(*this, factionId, cellIndex)) return false;
+    const int buildingId = map_.buildingAt(cellIndex);
+    if (buildingId < 0) return false;
+    map_.removeBuilding(buildingId);
+    faction.buildingCount = map_.buildingCountOf(factionId);
+    spdlog::debug("demolishBuilding: faction {} erased building {} at cell {}", factionId,
+                  buildingId, cellIndex);
+    return true;
 }
 
 void Simulation::processPendingSpawns() {

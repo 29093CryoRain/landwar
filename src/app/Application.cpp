@@ -35,6 +35,9 @@ namespace lw {
 
 namespace {
 constexpr double kZoomStep = 1.1;  // 每次滚轮缩放的倍率
+// 需方向建筑"定向态"确认方向的最小距离（世界单位 U；1 格 = 1 U）：松手点离锚点格中心
+// 小于这个距离就当作"没在指定方向"（原地再点一下不该以随机朝向入队）。0.6 U ≈ 出格距离。
+constexpr double kFacingConfirmMinCells = 0.6;
 }  // namespace
 
 Application::Application(std::uint32_t seed, std::string configPath, std::string optionsPath,
@@ -232,6 +235,12 @@ std::vector<int> Application::debugGhostCells() const {
     return cells;
 }
 
+std::vector<render::BuildingRenderer::ArrowRequest> Application::debugArrows() const {
+    std::vector<render::BuildingRenderer::ArrowRequest> arrows;
+    collectBuildingArrows(arrows);
+    return arrows;
+}
+
 int Application::debugEraseMarkCell() const {
     std::vector<int> cells, types;
     std::vector<char> invalid;
@@ -317,7 +326,11 @@ void Application::applyInputs() {
     const bool playerActive = (playerFactionId() > 0);
     const bool researchPending = playerActive
         && sim_.faction(playerFactionId()).tech.researchPending;
-    switch (app::escapeAction(a.escape, exitConfirm_)) {
+    // ESC 优先取消"未完成的建筑放置"（已选格/定向态）——与通行的"ESC 取消当前操作"一致；
+    // 没有待放置时才按原语义处理（暂停并打开退出确认）。这样玩家不必靠切换图标来撤销选格。
+    const bool cancelPlacement = a.escape && !pendingPlaceCells_.empty();
+    if (cancelPlacement) cancelPendingPlacement();
+    switch (app::escapeAction(a.escape && !cancelPlacement, exitConfirm_)) {
         case app::EscapeAction::ResumeGame:
             // 确认面板打开时再次按 ESC = 取消退出并继续游戏。
             exitConfirm_ = false;
@@ -385,20 +398,9 @@ void Application::renderFrame() {
         std::vector<char> invalidFlags;
         int eraseMarkCell = -1;
         collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, eraseMarkCell);
-        // 方向箭头（规格 §6.5）：已建成的需方向建筑画朝向；方向拖拽阶段为每个已选格
-        // 各画一个指向同一鼠标点的箭头（实时更新）。
+        // 方向箭头：只按"建筑详细信息"的时机渲染（长期思路 §12/§13/§16）——见 collectBuildingArrows。
         std::vector<render::BuildingRenderer::ArrowRequest> arrows;
-        const auto& map = sim_.map();
-        for (int id = 0; id < map.buildingCount(); ++id) {
-            const Building& b = map.building(id);
-            if (b.id < 0) continue;
-            if (!sim_.config().buildingDef(b.type).needsFacing) continue;
-            arrows.push_back({b.cellIndex, b.facingRad, b.ownerId});
-        }
-        if (directionDragging_) {
-            for (int cell : pendingPlaceCells_)
-                arrows.push_back({cell, directionRad_, playerFactionId()});
-        }
+        collectBuildingArrows(arrows);
         buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags,
                                arrows, playerFactionId(), eraseMarkCell);
     }
@@ -459,6 +461,8 @@ void Application::renderFrame() {
     const int techPlayer = playerFactionId();
     if (techPlayer > 0 && sim_.faction(techPlayer).tech.researchPending) paused_ = true;
     ui::UiControls ctrl{speed_, paused_, uiScale_, capitalDesignationMode_};
+    ctrl.pendingBuildCells = static_cast<int>(pendingPlaceCells_.size());
+    ctrl.facingAim = aiming_;
     ui::UiRequests req;
     ui::PanelCtx pctx;
     pctx.sim = &sim_;
@@ -664,8 +668,7 @@ bool Application::buildingNeedsFacing(int type) const {
 
 void Application::cancelPendingPlacement() {
     pendingPlaceCells_.clear();
-    directionDragging_ = false;
-    directionRad_ = 0.0;
+    aiming_ = false;
     lastHoverCell_ = -1;
 }
 
@@ -694,38 +697,44 @@ void Application::updateBuildingInteraction() {
     if ((a.leftUp || a.click) && clickCell >= 0) appendCellWithPath(pendingPlaceCells_, clickCell);
     if (!a.leftHeld && !a.leftUp && !a.click) lastHoverCell_ = -1;  // 空闲帧：重置插值起点
 
-    // ---- 需方向的建筑（炮塔/转向塔）：规格 §6.3 ----
-    // 一次按下-拖拽-松手就完成：[按下时所在格] 起、沿途扫过的格都选中，朝向 = 格中心 → 松手点。
-    // 只点一下（没拖动）则进入"待定向"状态，等第二次按住拖出方向、松手入队。
+    // ---- 需方向的建筑（炮塔/转向塔）：规格 §6.3 + 长期思路 §16 ----
+    // 两段式：① 点选/拖选地图格（松手后进入"定向态"）→ ② 箭头实时指向鼠标，
+    // 下一次按下-拖拽-松手定方向并入队。箭头本身在 renderFrame 里按鼠标实时算（无状态）。
     if (needsFacing) {
-        if (!directionDragging_) {
-            if (a.leftUp || a.click) {
-                if (pendingPlaceCells_.empty()) return;  // 没选到任何合法格：忽略
-                directionDragging_ = true;               // 进入"待定向"：下一次拖拽定方向
-                directionRad_ = 0.0;
+        const double mouseWX = camera_.toWorldX(a.mouseX);
+        const double mouseWY = camera_.toWorldY(a.mouseY);
+        if (!aiming_) {
+            // 阶段 ①：累积已选格（顺序 = 鼠标落点顺序、去重）。
+            if (a.leftHeld && hoverCell >= 0) appendCellWithPath(pendingPlaceCells_, hoverCell);
+            if ((a.leftUp || a.click) && clickCell >= 0)
+                appendCellWithPath(pendingPlaceCells_, clickCell);
+            if (!a.leftHeld && !a.leftUp && !a.click) lastHoverCell_ = -1;
+            if ((a.leftUp || a.click) && !pendingPlaceCells_.empty()) {
+                aiming_ = true;  // 选格手势结束 → 进入定向态
+                lastHoverCell_ = -1;
             }
             return;
         }
-        // 待定向：箭头实时跟随鼠标；松手（或本次拖拽结束）入队。
-        {
-            const std::size_t n = pendingPlaceCells_.size();
-            const int anchor = n > 0 ? pendingPlaceCells_[0] : hoverCell;
-            if (anchor >= 0 && (a.leftHeld || a.leftUp)) {
-                double wx = 0.0, wy = 0.0;
-                sim_.map().cellCenter(anchor, wx, wy);
-                directionRad_ = std::atan2(camera_.toWorldY(a.mouseY) - wy,
-                                           camera_.toWorldX(a.mouseX) - wx);
-            }
-        }
-        if (a.leftUp) {
+        // 阶段 ②：定向态。松手点离**锚点格**（第一个已选格）中心足够远才算"指定了方向"。
+        // 否则保持定向态（"在原地再点一下"不该以一个近乎随机的朝向入队 —— 这正是用户反馈
+        // "方向功能不太能用"的主因）。判定用世界单位，与缩放/密铺无关。
+        double ax = 0.0, ay = 0.0;
+        sim_.map().cellCenter(pendingPlaceCells_[0], ax, ay);
+        const double anchorDX = mouseWX - ax, anchorDY = mouseWY - ay;
+        if (a.leftUp || a.click) {
+            if (std::hypot(anchorDX, anchorDY) < kFacingConfirmMinCells) return;  // 太近：继续定向
+            const double anchorFacing = std::atan2(anchorDY, anchorDX);
             for (int cell : pendingPlaceCells_) {
                 double wx = 0.0, wy = 0.0;
                 sim_.map().cellCenter(cell, wx, wy);
-                const double facing = std::atan2(camera_.toWorldY(a.mouseY) - wy,
-                                                 camera_.toWorldX(a.mouseX) - wx);
+                const double vx = mouseWX - wx, vy = mouseWY - wy;
+                // 单格退化（鼠标正压在某个已选格上）→ 用锚点方向，避免 atan2(0,0) 的随机朝向。
+                const double facing = std::hypot(vx, vy) >= kFacingConfirmMinCells
+                                          ? std::atan2(vy, vx)
+                                          : anchorFacing;
                 sim_.enqueueBuildOrder(
-                    playerFid, BuildOrder{BuildOrder::Kind::Build,
-                                          static_cast<BuildingType>(intent.index), cell, facing});
+                    playerFid,
+                    BuildOrder{static_cast<BuildingType>(intent.index), cell, facing});
             }
             cancelPendingPlacement();
         }
@@ -737,8 +746,7 @@ void Application::updateBuildingInteraction() {
         if (a.leftUp || a.click) {
             for (int cell : pendingPlaceCells_) {
                 sim_.enqueueBuildOrder(
-                    playerFid, BuildOrder{BuildOrder::Kind::Build,
-                                          static_cast<BuildingType>(intent.index), cell, 0.0});
+                    playerFid, BuildOrder{static_cast<BuildingType>(intent.index), cell, 0.0});
             }
         }
         if (!a.leftHeld && !a.leftUp) pendingPlaceCells_.clear();  // 空闲帧清理
@@ -746,13 +754,11 @@ void Application::updateBuildingInteraction() {
     }
 
     // ---- 擦除（规格 §6.6）：队列中有建造项 → 直接删除该项（优先级高于建筑）；
-    //      该格已有己方建筑 → 入队 EraseDemolish；两者皆无 → 无动作。均不返还经济。----
+    //      该格已有己方建筑 → **立即拆除**（不走队列）；两者皆无 → 无动作。均不返还经济。----
     if (intent.kind == SelectKind::erase) {
         if ((a.leftUp || a.click) && clickCell >= 0
             && !sim_.eraseQueuedOrder(playerFid, clickCell)) {
-            sim_.enqueueBuildOrder(playerFid,
-                                   BuildOrder{BuildOrder::Kind::EraseDemolish,
-                                              BuildingType::turret, clickCell, 0.0});
+            sim_.demolishBuilding(playerFid, clickCell);
         }
         if (!a.leftHeld && !a.leftUp) pendingPlaceCells_.clear();
     }
@@ -785,7 +791,8 @@ void Application::appendCellWithPath(std::vector<int>& out, int cell) {
 //      这些项按**结算口径**（canPlace，不含队列成员资格）判 ❌：❌ 表示"轮到它时会被丢弃"。
 //   2) 预放置幽灵：仅选中建筑时。鼠标所指格（或需方向建筑的已选格），按**入队口径**
 //      （canEnqueue，含队列成员资格）判 ❌：❌ 表示"这一击不会入队"。
-//   3) 擦除标记：擦除模式下鼠标所指且该格有可擦除对象（队列项或己方建筑）→ 红 ❌。
+//   3) 擦除标记：擦除模式下鼠标所指且该格有可擦除对象（队列项或己方建筑）→ ❌
+//      （与"不可建造"同一张白色 ❌，用户定夺"换成预放置不可放时渲染的白色 ×"）。
 void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
                                        std::vector<char>& invalid, int& eraseMarkCell) const {
     cells.clear();
@@ -795,9 +802,8 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
     const PlayerIntent& intent = sim_.playerIntent();
-    // 队列规划项：始终渲染。
+    // 队列规划项：始终渲染（队列里只有"建"一种事项）。
     for (const BuildOrder& order : sim_.faction(playerFid).buildQueue) {
-        if (order.kind != BuildOrder::Kind::Build) continue;
         if (order.cellIndex < 0) continue;
         cells.push_back(order.cellIndex);
         types.push_back(static_cast<int>(order.type));
@@ -830,6 +836,48 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
     }
     const int hover = hoveredBuildCell();
     if (hover >= 0) pushHover(hover);
+}
+
+// 收集方向箭头（规格 §7 + 长期思路 §12/§13/§16）。箭头是"建筑详细信息"的一部分，只在
+// 它的两个渲染时机画，**不是**每座已建成建筑常显：
+//   ① 点选建筑时：被点选的格上有需方向建筑 → 画它的真实朝向（任何势力都画，规格 §6.5）；
+//   ② 玩家预放置时：需方向建筑选中期间，悬停格（还没选格）或全部已选格 → 每格一个箭头，
+//      方向 = 该格中心 → 当前鼠标位置（实时更新；多格时为"指向同一点的不同方向箭头"）。
+void Application::collectBuildingArrows(
+    std::vector<render::BuildingRenderer::ArrowRequest>& arrows) const {
+    const Map& map = sim_.map();
+    const Config& cfg = sim_.config();
+    // ① 点选建筑。
+    if (selection_.kind == app::Selection::Kind::Cell && selection_.cellIndex >= 0
+        && selection_.cellIndex < map.cellCount()) {
+        const MapCell& cell = map.atIndex(selection_.cellIndex);
+        if (cell.buildingId >= 0) {
+            const Building& b = map.building(cell.buildingId);
+            if (cfg.buildingDef(b.type).needsFacing)
+                arrows.push_back({b.cellIndex, b.facingRad, b.ownerId});
+        }
+    }
+    // ② 预放置（悬停 / 已选格）。
+    const int playerFid = playerFactionId();
+    if (playerFid <= 0) return;
+    const PlayerIntent& intent = sim_.playerIntent();
+    if (intent.kind != SelectKind::building || !buildingNeedsFacing(intent.index)) return;
+    std::vector<int> previewCells;
+    if (!pendingPlaceCells_.empty()) {
+        previewCells = pendingPlaceCells_;
+    } else {
+        const int hover = hoveredBuildCell();
+        if (hover >= 0) previewCells.push_back(hover);
+    }
+    if (previewCells.empty()) return;
+    const app::InputActions& a = input_.actions();
+    const double mouseWX = camera_.toWorldX(a.mouseX);
+    const double mouseWY = camera_.toWorldY(a.mouseY);
+    for (int cell : previewCells) {
+        double wx = 0.0, wy = 0.0;
+        map.cellCenter(cell, wx, wy);
+        arrows.push_back({cell, std::atan2(mouseWY - wy, mouseWX - wx), playerFid});
+    }
 }
 
 int Application::playerFactionId() const {

@@ -123,17 +123,15 @@ bool BuildingRules::canEnqueue(const Simulation& sim, int factionId, BuildingTyp
     return !cellQueued(sim.faction(factionId), cellIndex);
 }
 
+// 擦除判定（规格 §6.2/§6.6）：格在界内 ∧ **格属于该势力**（擦除只作用于己方领土，盟友也不行）
+// ∧ 该格有该势力的建筑。
 bool BuildingRules::canErase(const Simulation& sim, int factionId, int cellIndex) {
     if (factionId <= 0 || factionId >= sim.factionCount()) return false;
     if (cellIndex < 0 || cellIndex >= sim.map().cellCount()) return false;
+    if (sim.map().atIndex(cellIndex).belongi != factionId) return false;
     const int bid = sim.map().buildingAt(cellIndex);
     if (bid < 0) return false;
     return sim.map().building(bid).ownerId == factionId;
-}
-
-bool BuildingRules::canEnqueueErase(const Simulation& sim, int factionId, int cellIndex) {
-    if (!canErase(sim, factionId, cellIndex)) return false;
-    return !cellQueued(sim.faction(factionId), cellIndex);
 }
 
 double BuildingRules::price(const Simulation& sim, int factionId, BuildingType type) {
@@ -151,36 +149,23 @@ void BuildingSystem::settleHead(Simulation& sim, int factionId) {
     auto it = faction.buildQueue.begin();
     const BuildOrder& order = *it;
 
-    if (order.kind == BuildOrder::Kind::Build) {
-        // 队首不可建（除"队列成员资格"外按 §4.2 判定）→ 出队丢弃，**不退款**。
-        if (!BuildingRules::canPlace(sim, factionId, order.type, order.cellIndex)) {
-            faction.buildQueue.erase(it);
-            return;
-        }
-        // 经济不足 → 队首等待（不跳过，保持"解决队首"语义）。
-        const double cost = BuildingRules::price(sim, factionId, order.type);
-        if (faction.economy < cost) return;
-        const int id =
-            sim.map().addBuilding(order.type, factionId, order.cellIndex, order.facingRad);
-        if (id < 0) {  // 防御：canPlace 已排除；竞态不可能存在（单线程）
-            faction.buildQueue.erase(it);
-            return;
-        }
-        faction.economy -= cost;
-        ++faction.buildingCount;
-        faction.buildingProducedCost[static_cast<size_t>(static_cast<int>(order.type))] += cost;
+    // 队列只有"建"一种事项（擦除直接生效，见 Simulation::demolishBuilding）。
+    // 队首不可建（除"队列成员资格"外按 §4.2 判定）→ 出队丢弃，**不退款**。
+    if (!BuildingRules::canPlace(sim, factionId, order.type, order.cellIndex)) {
         faction.buildQueue.erase(it);
         return;
     }
-
-    // EraseDemolish：己方擦除 → 销毁己方建筑（Erased，**不触发** onDestroy）；不返还经济。
-    if (!BuildingRules::canErase(sim, factionId, order.cellIndex)) {
-        faction.buildQueue.erase(it);  // 建筑已不存在/已易主 → 出队丢弃
+    // 经济不足 → 队首等待（不跳过，保持"解决队首"语义）。
+    const double cost = BuildingRules::price(sim, factionId, order.type);
+    if (faction.economy < cost) return;
+    const int id = sim.map().addBuilding(order.type, factionId, order.cellIndex, order.facingRad);
+    if (id < 0) {  // 防御：canPlace 已排除；竞态不可能存在（单线程）
+        faction.buildQueue.erase(it);
         return;
     }
-    const int bid = sim.map().buildingAt(order.cellIndex);
-    sim.map().removeBuilding(bid);
-    faction.buildingCount = sim.map().buildingCountOf(factionId);
+    faction.economy -= cost;
+    ++faction.buildingCount;
+    faction.buildingProducedCost[static_cast<size_t>(static_cast<int>(order.type))] += cost;
     faction.buildQueue.erase(it);
 }
 
@@ -279,10 +264,8 @@ void BuildingReconcileSystem::update(Simulation& sim) {
         if (pending.buildingId < 0 || pending.buildingId >= map.buildingCount()) continue;
         const Building& b = map.building(pending.buildingId);
         if (b.id < 0) continue;  // 已被兜底扫描清掉
-        if (pending.reason == DemolishReason::Conquered
-            && pending.conquerorFactionId != b.ownerId) {
-            spawnOnDestroyEffects(sim, b, pending);
-        }
+        // 攻占者不是建筑拥有者才触发 onDestroy（防御：记录只会在格易主时产生）。
+        if (pending.conquerorFactionId != b.ownerId) spawnOnDestroyEffects(sim, b, pending);
         map.removeBuilding(b.id);
     }
     sim.pendingDemolitions().clear();

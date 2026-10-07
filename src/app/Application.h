@@ -70,7 +70,9 @@ public:
     std::size_t debugPendingCells() const { return pendingPlaceCells_.size(); }
     void debugSelectErase();                     // 等价于点主面板"擦除"
     std::vector<int> debugGhostCells() const;    // 当前帧会画的幽灵格（含队列规划项）
-    bool debugDirectionDragging() const { return directionDragging_; }
+    // 当前帧会画的方向箭头（QA 探针断言渲染时机：点选建筑 / 预放置）。
+    std::vector<render::BuildingRenderer::ArrowRequest> debugArrows() const;
+    bool debugDirectionDragging() const { return aiming_; }
 
     int run();  // 返回进程退出码（0 = 正常退出）。
 
@@ -129,14 +131,16 @@ private:
     void updateBuildingInteraction();
     // 需要方向的建筑的第二阶段（箭头拖拽）判定。
     bool buildingNeedsFacing(int type) const;
-    // 清空未完成的放置状态（切换选择/退出模式时调用）。
+    // 清空未完成的放置状态（切换选择/退出模式/ESC 取消时调用）。
     void cancelPendingPlacement();
     // 把"当前鼠标落点格"追加进收集列表（含与上一帧落点之间的逐格补齐 + 去重）。
     void appendCellWithPath(std::vector<int>& out, int cell);
     // 收集本帧幽灵（预放置 + **始终渲染的**队列规划项）与 ❌ 标记，供 BuildingRenderer。
-    // eraseMarkCell：擦除模式下"鼠标所指且可擦除"的格（-1 = 不画红 ❌）。
+    // eraseMarkCell：擦除模式下"鼠标所指且可擦除"的格（-1 = 不画 ❌）。
     void collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
                                std::vector<char>& invalid, int& eraseMarkCell) const;
+    // 收集本帧方向箭头（建筑详细信息的渲染时机：点选建筑 / 玩家预放置 + 定向态）。
+    void collectBuildingArrows(std::vector<render::BuildingRenderer::ArrowRequest>& arrows) const;
 
     bool ensureSimulation();  // 确保 sim_ 就绪（prebuilt 或从 options 构建）
     bool buildSimulation();   // 按 options_/mapOverride_/configPath_ 构建 Simulation
@@ -172,10 +176,9 @@ private:
     int selCityId_ = -1;     // 选中产兵城（旋转环指示；与 PlayerIntent 中心坐标同步）
     bool capitalDesignationMode_ = false;  // P15：玩家"指定首都"模式（点击己方城指定候补新都）
     // ---- 建筑系统 §6：玩家放置/擦除交互状态 ----
-    // 方向二段式：第一阶段选格（点击或拖拽连续选），第二阶段按下拖出方向箭头，松手入队。
-    std::vector<int> pendingPlaceCells_;   // 第一阶段已选格（顺序 = 鼠标落点顺序）
-    bool directionDragging_ = false;       // 第二阶段进行中（箭头实时跟随鼠标）
-    double directionRad_ = 0.0;            // 当前箭头方向（松手时入队）
+    // 方向二段式（长期思路 §16）：① 点选/拖选格 → ② 箭头实时指向鼠标，再次按下-拖出-松手入队。
+    std::vector<int> pendingPlaceCells_;   // ① 已选格（顺序 = 鼠标落点顺序）
+    bool aiming_ = false;                  // 已进入②"定向态"（下一次松手 = 定方向并入队）
     int lastHoverCell_ = -1;               // 上一帧鼠标所在格（拖拽连续放置的落点插值用）
     ui::PanelManager panels_;    // 面板管理器（P3：主面板 + 可移动面板）
     ui::MessagePanel* messagePanel_ = nullptr;  // 消息面板（P4；PanelManager 持有，仅存指针）

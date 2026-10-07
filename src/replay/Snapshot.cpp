@@ -25,7 +25,8 @@ namespace lw {
 namespace {
 using Json = nlohmann::json;
 
-constexpr int kSnapshotVersion = 16;  // v16：建筑注册表 + 每势力建筑事项队列（建筑系统 §4.1）
+constexpr int kSnapshotVersion = 17;  // v17：建造事项去掉 kind（擦除不再入队 → 记录为 3 元组，规格 §6.6）
+                                      // v16：建筑注册表 + 每势力建筑事项队列（建筑系统 §4.1）
                                       // v14：盟友 allianceId；v11：三种规则密铺统一使用周期块索引
                                       // v12：map.rivers（河流系统 §5.3）
                                       // v13：兵组件 moveCarry（过河停顿结转，二期反馈）
@@ -280,11 +281,11 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
         if (!faction["buildQueue"].is_array() || !faction["buildingCount"].is_number_integer())
             return fail("bad faction buildQueue");
         for (const auto& order : faction["buildQueue"]) {
-            if (!order.is_array() || order.size() != 4) return fail("bad build order record");
-            for (size_t i = 0; i < order.size(); ++i)
-                if (i != 3 && !order[i].is_number_integer())
-                    return fail("bad build order integer");
-            if (!order[3].is_number()) return fail("bad build order facing");
+            // v17：3 元组 {type, cellIndex, facingRad}（kind 已删除：擦除直接生效，不入队）。
+            if (!order.is_array() || order.size() != 3) return fail("bad build order record");
+            if (!order[0].is_number_integer() || !order[1].is_number_integer())
+                return fail("bad build order integer");
+            if (!order[2].is_number()) return fail("bad build order facing");
         }
         for (const auto& key : {"buildingCost", "buildingProducedCost", "buildingPreference"}) {
             const Json& arr = faction[key];
@@ -537,9 +538,8 @@ std::string Snapshot::serialize(const Simulation& sim) {
         }
         fj["buildQueue"] = Json::array();
         for (const BuildOrder& order : f.buildQueue)
-            fj["buildQueue"].push_back({static_cast<int>(order.kind),
-                                        static_cast<int>(order.type), order.cellIndex,
-                                        order.facingRad});
+            fj["buildQueue"].push_back(
+                {static_cast<int>(order.type), order.cellIndex, order.facingRad});
         // P8：科技状态（buffs 不入快照，读档由 techBuffs(cfg, levels) 重建）。
         fj["tech"] = {{"points", f.tech.points},
                       {"threshold", f.tech.threshold},
@@ -779,10 +779,9 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
         f.buildQueue.clear();
         for (const auto& order : fj.at("buildQueue")) {
             BuildOrder o;
-            o.kind = static_cast<BuildOrder::Kind>(order[0].get<int>());
-            o.type = static_cast<BuildingType>(order[1].get<int>());
-            o.cellIndex = order[2].get<int>();
-            o.facingRad = order[3].get<double>();
+            o.type = static_cast<BuildingType>(order[0].get<int>());
+            o.cellIndex = order[1].get<int>();
+            o.facingRad = order[2].get<double>();
             f.buildQueue.push_back(o);
         }
         // P8：科技状态。
