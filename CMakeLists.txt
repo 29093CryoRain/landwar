@@ -239,8 +239,11 @@ landwar_warnings(landwar)
 # 与项目同警告级别；仅依赖 landwar_core（纯逻辑，无 SDL）。
 # ---------------------------------------------------------------------------
 # 交互 QA 探针（建筑放置：SDL 事件序列 + ImGui 捕获，单测覆盖不到）。
-# 注意：Application 只编进 landwar（不是库）→ 这里要重复它的 ui/app 源文件列表。
-add_executable(landwar_qa_building
+# **不进默认构建**（EXCLUDE_FROM_ALL）：它要重复编译 Application 与其全部 UI 源文件，
+# 日常 `cmake --build --preset release`（含编译landwar.bat）不该为此多花时间。
+# 需要时显式构建：cmake --build --preset release --target landwar_qa_building
+# 运行：SDL_VIDEODRIVER=dummy ./build-linux/landwar_qa_building（Windows 直接双击亦可）
+add_executable(landwar_qa_building EXCLUDE_FROM_ALL
     tools/qa_building_click.cpp
     src/app/Application.cpp
     src/ui/DebugPanel.cpp

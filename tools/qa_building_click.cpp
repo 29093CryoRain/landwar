@@ -3,6 +3,11 @@
 // 按帧轮询式的单测覆盖不到。这里起真窗口、合成鼠标事件、走完整 Application 帧循环，
 // 断言"点击己方空格 → 建造项入队 → 结算落地"。无显示器时用 SDL_VIDEODRIVER=dummy 亦可跑
 //（只验证输入→状态链路，不验证画面）。
+// 与 src/main.cpp / tools/map_editor.cpp 同款：自己提供 main()，不链接 SDL2main。
+// 不写这行时 MinGW 会去找 WinMain（SDL 的 SDL_main.h 把 main 改名成 SDL_main），
+// 链接期报 "undefined reference to `WinMain'"。
+#define SDL_MAIN_HANDLED
+
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
