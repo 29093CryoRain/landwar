@@ -192,7 +192,12 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
     const float availW = mainPanelWidth(uiScaleF) - 2.0f * ImGui::GetStyle().WindowPadding.x
                          - scrollW;
     const float gap = scaled(4.0f, uiScaleF);   // 列间距（随缩放；列间与首尾一致）
-    const float iconSize = std::max(8.0f, (availW - 8.0f * gap) / 9.0f);
+    // 列数 = 兵种数 + 1（最左"不选"空框）；**由 kArmyTypeCount 推导**，不写死 9 —— 加兵种时
+    // 这一行仍旧恰好占满整行（长期思路 §7 要求"选择界面未来可能变多行，代码保持可拓展性"；
+    // 真要变多行时，把下面的单行布局换成"列数上限 + 换行"即可，尺寸公式不用动）。
+    constexpr int kUnitCols = kArmyTypeCount + 1;
+    const float iconSize = std::max(
+        8.0f, (availW - static_cast<float>(kUnitCols - 1) * gap) / static_cast<float>(kUnitCols));
     char idBuf[24];
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
     const float x0 = ImGui::GetCursorPosX();
@@ -239,7 +244,12 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
     // 列顺序 = **擦除在最左**（对应兵种行最左的"不选"空框），其后依次是各建筑类型；
     // 擦除图标 = 固定红色 ❌（与地图上的擦除标记同源）。
     const float yBuild = yCost + ImGui::GetTextLineHeight() + scaled(3.0f, uiScaleF);
-    const float bIconSize = iconSize;
+    // 建筑列数 = 擦除 + 各类型；尺寸取兵种行同款（用户要求同大小），但**不超过本行可用宽**
+    //（类型变多时自动缩小而不是溢出面板）。
+    constexpr int kBuildCols = kBuildingTypeCount + 1;
+    const float bIconSize =
+        std::min(iconSize, std::max(8.0f, (availW - static_cast<float>(kBuildCols - 1) * gap)
+                                               / static_cast<float>(kBuildCols)));
     const auto colX = [&](int col) { return x0 + static_cast<float>(col) * (bIconSize + gap); };
     // 最左列 = 擦除（模式，不是 BuildingType）：再点一次退出（Application 处理语义）。
     {

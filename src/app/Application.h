@@ -59,6 +59,8 @@ public:
     void debugSelectBuilding(int buildingType);  // 等价于点主面板建筑图标
     void debugQueueSyntheticClick(int x, int y); // 合成一次左键按下+松开
     void debugQueueMouseMove(int x, int y);      // 合成一次鼠标移动（定悬停格）
+    void debugQueueMouseDown(int x, int y);      // 合成一次左键按下（配合 move/up 表达拖拽）
+    void debugQueueMouseUp(int x, int y);        // 合成一次左键松开
     void debugFrameForTest();                    // 走一帧 processEvents/applyInputs/renderFrame
     // 把当前帧存成 PNG（QA 视觉核对用；无显示器时配 SDL_VIDEODRIVER=offscreen 亦可出图）。
     void debugSaveScreenshot(const std::string& path);
@@ -133,8 +135,8 @@ private:
     bool buildingNeedsFacing(int type) const;
     // 清空未完成的放置状态（切换选择/退出模式/ESC 取消时调用）。
     void cancelPendingPlacement();
-    // 把"当前鼠标落点格"追加进收集列表（含与上一帧落点之间的逐格补齐 + 去重）。
-    void appendCellWithPath(std::vector<int>& out, int cell);
+    // 把鼠标从 (fromX,fromY) 到 (toX,toY) 实际经过的格按顺序追加（世界坐标线段采样 + 去重）。
+    void appendMousePath(std::vector<int>& out, double fromX, double fromY, double toX, double toY);
     // 收集本帧幽灵（预放置 + **始终渲染的**队列规划项）与 ❌ 标记，供 BuildingRenderer。
     // eraseMarkCell：擦除模式下"鼠标所指且可擦除"的格（-1 = 不画 ❌）。
     void collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
@@ -179,7 +181,9 @@ private:
     // 方向二段式（长期思路 §16）：① 点选/拖选格 → ② 箭头实时指向鼠标，再次按下-拖出-松手入队。
     std::vector<int> pendingPlaceCells_;   // ① 已选格（顺序 = 鼠标落点顺序）
     bool aiming_ = false;                  // 已进入②"定向态"（下一次松手 = 定方向并入队）
-    int lastHoverCell_ = -1;               // 上一帧鼠标所在格（拖拽连续放置的落点插值用）
+    // 上一帧鼠标的世界坐标（拖拽选格时与当前点连成线段采样；跨手势由 leftDown 重新播种）。
+    double lastMouseWorldX_ = 0.0;
+    double lastMouseWorldY_ = 0.0;
     ui::PanelManager panels_;    // 面板管理器（P3：主面板 + 可移动面板）
     ui::MessagePanel* messagePanel_ = nullptr;  // 消息面板（P4；PanelManager 持有，仅存指针）
 

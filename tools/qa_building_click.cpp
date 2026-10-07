@@ -109,23 +109,40 @@ int main(int argc, char** argv) {
     app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
     std::printf("intent kind=%d index=%d\n", static_cast<int>(sim.playerIntent().kind),
                 sim.playerIntent().index);
-    // 第一段：点击选格（炮塔需方向 → 进入"待定向"）
-    app.debugQueueSyntheticClick(sx, sy);
+    // 第一段：点选格（炮塔需方向 → 进入"定向态"）。用**真实事件序列**：move → down → up。
+    app.debugQueueMouseMove(sx, sy);
     app.debugFrameForTest();
-    std::printf("after click1: pendingCells=%zu dirDragging=%d queue=%zu\n",
-                app.debugPendingCells(), app.debugDirectionDragging() ? 1 : 0,
+    app.debugQueueMouseDown(sx, sy);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(sx, sy);
+    app.debugFrameForTest();
+    const std::size_t pending1 = app.debugPendingCells();
+    const bool aiming1 = app.debugDirectionDragging();
+    std::printf("after click1: pendingCells=%zu aiming=%d queue=%zu\n", pending1, aiming1 ? 1 : 0,
                 sim.faction(fid).buildQueue.size());
-    // 第二段：在别处按下-拖拽-松手 → 定方向并入队
-    app.debugQueueSyntheticClick(sx + 40, sy + 40);
+    // 第二段：在**另一个合法格**按下-拖拽-松手 → 定方向并入队。
+    // 回归点（用户实测）：这一次按下-松手只准发出**一个**建造请求（= 第一段选的格），
+    // 落点格绝不能被当成新的待放置格（曾经的 bug：两次点击排了两个炮塔）。
+    app.debugQueueMouseMove(sx + 40, sy + 40);
     app.debugFrameForTest();
-    std::printf("after 1 frame: queue=%zu buildings=%d (economy=%.0f)\n",
-                sim.faction(fid).buildQueue.size(), sim.map().buildingCountOf(fid),
-                sim.faction(fid).economy);
+    app.debugQueueMouseDown(sx + 40, sy + 40);
+    app.debugFrameForTest();
+    app.debugQueueMouseMove(sx + 56, sy + 56);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(sx + 56, sy + 56);
+    app.debugFrameForTest();
+    const std::vector<BuildOrder>& queueAfterAim = sim.faction(fid).buildQueue;
+    const bool aimSendsOneRequest =
+        queueAfterAim.size() == 1 && queueAfterAim[0].cellIndex == target
+        && app.debugPendingCells() == 0 && !app.debugDirectionDragging();
+    std::printf("after aim-drag: queue=%zu firstCell=%d (oneRequest ok=%d) pending=%zu\n",
+                queueAfterAim.size(), queueAfterAim.empty() ? -1 : queueAfterAim[0].cellIndex,
+                aimSendsOneRequest ? 1 : 0, app.debugPendingCells());
     for (int i = 0; i < 3; ++i) sim.tick();
     const int built = sim.map().buildingCountOf(fid);
     std::printf("after 3 ticks: queue=%zu buildings=%d\n", sim.faction(fid).buildQueue.size(),
                 built);
-    bool ok = built > 0;
+    bool ok = built > 0 && pending1 == 1 && aiming1 && aimSendsOneRequest;
 
     // ---- 场景 B：不需方向的建筑（港口）——一次点击即入队 ----
     // 港口要求临海：在合成陆块西侧铺一格海（同时把该格也划给玩家 → 港口格西邻为海）。
@@ -268,6 +285,42 @@ int main(int argc, char** argv) {
                 arrowsIdle, arrowsSel.size(), selectArrowOk ? 1 : 0, arrowsHover.size(),
                 hoverArrowOk ? 1 : 0);
     ok = ok && arrowsIdle == 0 && selectArrowOk && hoverArrowOk;
+
+    // ---- 场景 G：按住拖拽一次排多个建造请求（长期思路 §9"鼠标拖拽以连续选择多个"）----
+    // 港口（不需方向）：按下 → 沿一列拖过 3 格 → 松手 → 三格按**鼠标落点顺序**入队。
+    sim.faction(fid).buildQueue.clear();
+    const int dragA = 27 * sim.map().width() + 25;  // (25,27)：临海（第 24 列是海）
+    const int dragB = dragA + sim.map().width();    // (25,28)
+    const int dragC = dragB + sim.map().width();    // (25,29)
+    const auto screenOf = [&](int cell, int& ox, int& oy) {
+        double cwx = 0.0, cwy = 0.0;
+        sim.map().cellCenter(cell, cwx, cwy);
+        ox = static_cast<int>(app.debugCamera().toScreenX(cwx));
+        oy = static_cast<int>(app.debugCamera().toScreenY(cwy));
+    };
+    int gax = 0, gay = 0, gbx = 0, gby = 0, gcx = 0, gcy = 0;
+    screenOf(dragA, gax, gay);
+    screenOf(dragB, gbx, gby);
+    screenOf(dragC, gcx, gcy);
+    app.debugSelectBuilding(static_cast<int>(BuildingType::harbor));
+    app.debugQueueMouseMove(gax, gay);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(gax, gay);
+    app.debugFrameForTest();
+    app.debugQueueMouseMove(gbx, gby);
+    app.debugFrameForTest();
+    app.debugQueueMouseMove(gcx, gcy);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(gcx, gcy);
+    app.debugFrameForTest();
+    const std::vector<BuildOrder>& dragQueue = sim.faction(fid).buildQueue;
+    const bool dragOk = dragQueue.size() == 3 && dragQueue[0].cellIndex == dragA
+                        && dragQueue[1].cellIndex == dragB && dragQueue[2].cellIndex == dragC;
+    std::printf("drag place x3: queue=%zu cells=%d,%d,%d (order ok=%d)\n", dragQueue.size(),
+                dragQueue.size() > 0 ? dragQueue[0].cellIndex : -1,
+                dragQueue.size() > 1 ? dragQueue[1].cellIndex : -1,
+                dragQueue.size() > 2 ? dragQueue[2].cellIndex : -1, dragOk ? 1 : 0);
+    ok = ok && dragOk;
 
     if (!shotPath.empty()) {
         app.debugFrameForTest();  // 先渲染一帧到当前交互状态

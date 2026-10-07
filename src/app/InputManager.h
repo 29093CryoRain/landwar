@@ -51,7 +51,8 @@ struct InputActions {
     // 均已被 ImGui 捕获过滤（按下落在面板上不置位）。
     bool leftDown = false;        // 本帧发生按下
     bool leftUp = false;          // 本帧发生松开
-    bool leftHeld = false;        // 当前左键是否按住（跨帧状态；含按下那一帧）
+    bool leftHeld = false;        // 当前左键是否按住（**跨帧物理状态**，每帧由 mouseDown_ 恢复；
+                                  // 不含"按下/松开"边沿——边沿看 leftDown/leftUp）
     bool leftDrag = false;        // 本次按下过程中移动超过阈值（松手帧给出）——
                                   // 需方向建筑据此区分"点一下"与"按着拖出方向"
 };
@@ -63,9 +64,14 @@ public:
     // 否则玩家悬停指示会随"有/无 motion 事件"闪烁（P2 修正）。
     void beginFrame() {
         const int mx = actions_.mouseX, my = actions_.mouseY;
+        // 左键"按住"是**跨帧物理状态**（拖拽连续放置/方向拖拽都靠它）：必须从 mouseDown_ 恢复，
+        // 否则被下面的整体重置抹掉 → leftHeld 只在"按下那一帧"为真，按住拖拽只能拿到按下帧与
+        // 松手帧两个格（实测 bug：拖拽放一排建筑只排上两格）。
+        const bool held = mouseDown_;
         actions_ = InputActions{};
         actions_.mouseX = mx;
         actions_.mouseY = my;
+        actions_.leftHeld = held;
     }
 
     // 处理单个 SDL 事件（翻译进 actions_）。
