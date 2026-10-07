@@ -669,7 +669,7 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
         lw::TilingType::Arch488,    lw::TilingType::Laves3636,  lw::TilingType::Laves31212,
         lw::TilingType::Laves4612,  lw::TilingType::Laves488,   lw::TilingType::Laves33434,
         lw::TilingType::Laves33336, lw::TilingType::Laves3464};
-    int maxIslands = 0, maxDotsPct = 0;
+    int maxIslands = 0, maxDotsPct = 0, maxComponents = 0;
     std::vector<double> largestShares;
     for (const lw::TilingType tiling : tilings) {
         for (const double sea : {0.30, 0.45}) {
@@ -751,6 +751,7 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
                     // 形状体检（诊断，不作断言）：山地的连通块结构。
                     if (mountains > 40) {
                         maxIslands = std::max(maxIslands, islands);
+                        maxComponents = std::max(maxComponents, components);
                         maxDotsPct = std::max(maxDotsPct, 100 * dots / mountains);
                         largestShares.push_back(100.0 * static_cast<double>(largest) / mountains);
                     }
@@ -760,9 +761,9 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
     }
     // 一行汇总（诊断用：判断口径/权重改动是否把山地形状带偏）。
     std::sort(largestShares.begin(), largestShares.end());
-    std::printf("[mountain shape] max islands=%d, max dots=%.1f%%, largest-component share "
-                "median=%.0f%%\n",
-                maxIslands, static_cast<double>(maxDotsPct),
+    std::printf("[mountain shape] max islands=%d, max dots=%.1f%%, max components=%d, "
+                "largest-component share median=%.0f%%\n",
+                maxIslands, static_cast<double>(maxDotsPct), maxComponents,
                 largestShares.empty() ? 0.0 : largestShares[largestShares.size() / 2]);
 }
 
