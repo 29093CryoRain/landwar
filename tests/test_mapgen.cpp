@@ -656,10 +656,10 @@ TEST(MapGen, SeaRatioIsExactCellCountQuantile) {
 // 回归护栏：碎格数量必须保持在"与方形同量级"，不允许回到 arch 特有的成片孤岛/孤山。
 // 口径变更（2026-10-07）：山从"海拔前 40% ∪ |∇h| 前 60%"（坡度选山 → 等值线细带 + 孤山）
 // 改为"**高地 + 脊线**的合成地形上取前 K"（`MapGenerator.cpp` 的 ridgeFbm + kMountainRidgeWeight
-// = 0.35，用户指定）。w 扫描参考实测（17 密铺 × 种子 × 山密度，forceCoast=1）：
+// = 0.45，用户指定）。w 扫描参考实测（17 密铺 × 种子 × 山密度，forceCoast=1）：
 //   w=0.00 孤山 0.1~0.6%、最大连通块 53~62%；w=0.25 孤山 0.3~1.0%、最大块 50~54%；
 //   w=0.50 孤山 4.1~15.6%、最大块 23~24%；w=0.75 孤山 3.8~21%、最大块 26~28%。
-// 下面的阈值沿用旧口径留出的余量，未随新口径收紧（w=0.35 未单独扫）。
+// 下面的阈值沿用旧口径留出的余量，未随新口径收紧（w=0.45 未单独扫）。
 TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
     const lw::Config cfg = lwtest::loadCfg();
     const std::vector<lw::TilingType> tilings = {
