@@ -120,15 +120,15 @@ TEST(BuildingRender, OffscreenBuildingsCulled) {
         << "保留的是近处那一个";
 }
 
-// 擦除标记（规格 §6.6）：eraseMarkCell ≥ 0 → 该格一张**整格大小**的红 ❌；缺省不画。
+// 擦除标记（规格 §6.6）：eraseMarkCells 里的每一格一张**整格大小**的白色 ❌；缺省不画。
 TEST(BuildingRender, EraseMarkIsOneCellBig) {
     BuildingRenderFixture f;
     f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
     const int c = f.cell(50, 50);
-    // 默认（不传 eraseMarkCell）→ 无标记。
+    // 默认（不传 eraseMarkCells）→ 无标记。
     EXPECT_TRUE(f.renderer.compute(f.map, f.cfg).eraseMarks.empty());
     const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, /*ghostOwner=*/0,
-                                          /*eraseMarkCell=*/c);
+                                          /*eraseMarkCells=*/{c});
     ASSERT_EQ(frame.eraseMarks.size(), 1u);
     const auto& m = frame.eraseMarks[0];
     EXPECT_EQ(m.type, -1) << "复用 ❌ 哨兵（绘制时走红色纹理）";
@@ -145,10 +145,22 @@ TEST(BuildingRender, EraseMarkIsSeparateFromInvalidMarks) {
     BuildingRenderFixture f;
     f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
     const int c = f.cell(50, 50);
-    const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, 0, c);
+    const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, 0, {c});
     EXPECT_TRUE(frame.invalidMarks.empty());
     EXPECT_TRUE(frame.ghosts.empty());
     EXPECT_EQ(frame.eraseMarks.size(), 1u);
+}
+
+// 擦除也支持拖拽多选（长期思路 §18"擦除交互与建筑一致"）：多格各一张标记。
+TEST(BuildingRender, EraseMarksForMultipleCells) {
+    BuildingRenderFixture f;
+    f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
+    const int a = f.cell(50, 50);
+    const int b = f.cell(51, 50);
+    const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, 0, {a, b});
+    ASSERT_EQ(frame.eraseMarks.size(), 2u);
+    EXPECT_NE(frame.eraseMarks[0].cx, frame.eraseMarks[1].cx);
+    EXPECT_EQ(frame.eraseMarks[0].dstW, frame.eraseMarks[1].dstW);
 }
 
 // 墓碑（已拆除）不生成绘制项。

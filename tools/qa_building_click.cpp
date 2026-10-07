@@ -222,7 +222,8 @@ int main(int argc, char** argv) {
     app.debugSelectErase();
     app.debugQueueMouseMove(esx, esy);
     app.debugFrameForTest();
-    const int markCell = app.debugEraseMarkCell();
+    const std::vector<int> marks = app.debugEraseMarkCells();
+    const int markCell = marks.size() == 1 ? marks[0] : -1;
     std::printf("erase mark: hover=%d mark=%d\n", app.debugHoveredBuildCell(), markCell);
     ok = ok && queueGhostVisible && markCell == emptyCell;
 
@@ -237,7 +238,8 @@ int main(int argc, char** argv) {
     app.debugSelectErase();
     app.debugQueueMouseMove(hsx, hsy);
     app.debugFrameForTest();
-    const int harborMark = app.debugEraseMarkCell();
+    const std::vector<int> harborMarks = app.debugEraseMarkCells();
+    const int harborMark = harborMarks.size() == 1 ? harborMarks[0] : -1;
     app.debugQueueSyntheticClick(hsx, hsy);
     app.debugFrameForTest();
     const int builtAfter = sim.map().buildingCountOf(fid);
@@ -321,6 +323,28 @@ int main(int argc, char** argv) {
                 dragQueue.size() > 1 ? dragQueue[1].cellIndex : -1,
                 dragQueue.size() > 2 ? dragQueue[2].cellIndex : -1, dragOk ? 1 : 0);
     ok = ok && dragOk;
+
+    // ---- 场景 H：擦除也支持按住拖拽多选（用户："擦除的交互逻辑与正常建筑完全一致"）----
+    // 现成的靶子：场景 G 刚排了 3 个港口（dragA/dragB/dragC，尚未结算）。按住拖过这三格 → 全删。
+    const int eraseQueueBefore = static_cast<int>(sim.faction(fid).buildQueue.size());
+    app.debugSelectErase();
+    app.debugQueueMouseMove(gax, gay);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(gax, gay);
+    app.debugFrameForTest();
+    // 拖拽过程中：三格都应带 ❌ 标记（拖到第二格时只应有两格）。
+    app.debugQueueMouseMove(gbx, gby);
+    app.debugFrameForTest();
+    const std::size_t marksMid = app.debugEraseMarkCells().size();
+    app.debugQueueMouseMove(gcx, gcy);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(gcx, gcy);
+    app.debugFrameForTest();
+    const int eraseQueueAfter = static_cast<int>(sim.faction(fid).buildQueue.size());
+    const bool eraseDragOk = eraseQueueBefore == 3 && eraseQueueAfter == 0 && marksMid == 2;
+    std::printf("erase drag x3: queue %d -> %d marksMid=%zu (ok=%d)\n", eraseQueueBefore,
+                eraseQueueAfter, marksMid, eraseDragOk ? 1 : 0);
+    ok = ok && eraseDragOk;
 
     if (!shotPath.empty()) {
         app.debugFrameForTest();  // 先渲染一帧到当前交互状态

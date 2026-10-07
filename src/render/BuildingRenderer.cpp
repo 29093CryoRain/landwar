@@ -104,7 +104,8 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
                                                   const std::vector<int>& ghostTypes,
                                                   const std::vector<char>& invalidFlags,
                                                   const std::vector<ArrowRequest>& arrows,
-                                                  int ghostOwner, int eraseMarkCell) const {
+                                                  int ghostOwner,
+                                                  const std::vector<int>& eraseMarkCells) const {
     Frame frame;
     const double cellPx = cam_.cellPx();
     const auto pushSprite = [&](std::vector<Sprite>& out, int type, int owner, int cellIndex) {
@@ -191,9 +192,10 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
             frame.invalidMarks.push_back(s);
         }
     }
-    // 擦除标记（红色 ❌，规格 §6.6）：擦除模式下鼠标所指、且该格**有可擦除对象**（队列项/己方建筑）
-    // 时画一个整格大小的红 ❌ —— 没有可擦除对象就不画，避免"看不出这个模式在做什么"。
-    if (eraseMarkCell >= 0 && eraseMarkCell < map.cellCount()) {
+    // 擦除标记（白色 ❌，规格 §6.6）：擦除模式下**待擦除的格**（悬停格 + 拖拽扫过的格）各画一个
+    // 整格大小的 ❌；调用方已过滤掉"没有可擦除对象"的格。
+    for (int eraseMarkCell : eraseMarkCells) {
+        if (eraseMarkCell < 0 || eraseMarkCell >= map.cellCount()) continue;
         double wx = 0.0, wy = 0.0;
         map.cellCenter(eraseMarkCell, wx, wy);
         const int dstW = std::max(1, static_cast<int>(std::lround(cellPx)));
@@ -219,9 +221,9 @@ void BuildingRenderer::draw(const Map& map, const Config& cfg,
                             const std::vector<int>& ghostTypes,
                             const std::vector<char>& invalidFlags,
                             const std::vector<ArrowRequest>& arrows, int ghostOwner,
-                            int eraseMarkCell) {
+                            const std::vector<int>& eraseMarkCells) {
     drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows, ghostOwner,
-                      eraseMarkCell),
+                      eraseMarkCells),
               cfg);
 }
 

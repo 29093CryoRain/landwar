@@ -69,7 +69,7 @@ public:
         std::vector<Sprite> sprites;       // 已建成建筑
         std::vector<Sprite> ghosts;        // 半透明（预放置幽灵 + 队列中未建成的规划项）
         std::vector<Sprite> invalidMarks;  // ❌ 覆盖图（不可建造的幽灵位置）
-        std::vector<Sprite> eraseMarks;    // 擦除标记（白色 ❌：该格有排队项/己方建筑可擦除）
+        std::vector<Sprite> eraseMarks;    // 擦除标记（白色 ❌：这些格有排队项/己方建筑可擦除）
         std::vector<Sprite> arrows;        // 方向箭头（type 复用为 colorIndex，见 drawFrame）
     };
     // 计算当前相机/配置下的绘制命令。
@@ -77,18 +77,18 @@ public:
     // invalidFlags：与 ghostCells 等长；true → 该幽灵额外叠 ❌。
     // arrows：方向箭头（已建成建筑的朝向 + 预放置方向拖拽）。
     // ghostOwner = 幽灵的势力色下标（玩家势力；队列规划项也是玩家自己的）。
-    // eraseMarkCell ≥ 0 → 在该格画一个红色 ❌（擦除模式的悬停反馈）。
+    // eraseMarkCells：擦除模式下要画 ❌ 的格（悬停格 + 拖拽多选时扫过的格；空 = 不画）。
     Frame compute(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
                   const std::vector<int>& ghostTypes = {},
                   const std::vector<char>& invalidFlags = {},
                   const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0,
-                  int eraseMarkCell = -1) const;
+                  const std::vector<int>& eraseMarkCells = {}) const;
 
     void draw(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
               const std::vector<int>& ghostTypes = {},
               const std::vector<char>& invalidFlags = {},
               const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0,
-              int eraseMarkCell = -1);
+              const std::vector<int>& eraseMarkCells = {});
     void drawFrame(const Frame& frame, const Config& cfg);
 
     void release();

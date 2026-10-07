@@ -38,7 +38,7 @@ constexpr double kZoomStep = 1.1;  // 每次滚轮缩放的倍率
 // 需方向建筑"定向态"确认方向的最小距离（世界单位 U；1 格 = 1 U）：松手点离锚点格中心
 // 小于这个距离就当作"没在指定方向"（原地再点一下不该以随机朝向入队）。0.6 U ≈ 出格距离。
 constexpr double kFacingConfirmMinCells = 0.6;
-// 拖拽选格的世界坐标采样步长（U）：≤1/4 格，保证任何密铺下"鼠标扫过的格"都不漏。
+// 拖拽取格的采样步长（世界单位 U）：1/4 格 ≪ 任何密铺的格尺寸 → "鼠标扫过的格"不会漏。
 constexpr double kPathSampleStepCells = 0.25;
 // 单次手势的待放置格上限（防御：快速长距离拖拽 / 合成事件跳跃）。
 constexpr int kMaxPendingCells = 256;
@@ -232,10 +232,9 @@ void Application::debugSelectErase() {
 }
 
 std::vector<int> Application::debugGhostCells() const {
-    std::vector<int> cells, types;
+    std::vector<int> cells, types, eraseMarkCells;
     std::vector<char> invalid;
-    int eraseMarkCell = -1;
-    collectBuildingGhosts(cells, types, invalid, eraseMarkCell);
+    collectBuildingGhosts(cells, types, invalid, eraseMarkCells);
     return cells;
 }
 
@@ -245,12 +244,11 @@ std::vector<render::BuildingRenderer::ArrowRequest> Application::debugArrows() c
     return arrows;
 }
 
-int Application::debugEraseMarkCell() const {
-    std::vector<int> cells, types;
+std::vector<int> Application::debugEraseMarkCells() const {
+    std::vector<int> cells, types, eraseMarkCells;
     std::vector<char> invalid;
-    int eraseMarkCell = -1;
-    collectBuildingGhosts(cells, types, invalid, eraseMarkCell);
-    return eraseMarkCell;
+    collectBuildingGhosts(cells, types, invalid, eraseMarkCells);
+    return eraseMarkCells;
 }
 
 void Application::debugQueueSyntheticClick(int x, int y) {
@@ -426,13 +424,13 @@ void Application::renderFrame() {
     if (buildingRenderer_) {
         std::vector<int> ghostCells, ghostTypes;
         std::vector<char> invalidFlags;
-        int eraseMarkCell = -1;
-        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, eraseMarkCell);
+        std::vector<int> eraseMarkCells;
+        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, eraseMarkCells);
         // 方向箭头：只按"建筑详细信息"的时机渲染（长期思路 §12/§13/§16）——见 collectBuildingArrows。
         std::vector<render::BuildingRenderer::ArrowRequest> arrows;
         collectBuildingArrows(arrows);
         buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags,
-                               arrows, playerFactionId(), eraseMarkCell);
+                               arrows, playerFactionId(), eraseMarkCells);
     }
     armyRenderer_->draw(sim_);  // （2026-08 废除环绕：仅主位置单绘制）
     projectileRenderer_->draw(sim_);  // P9：子弹（兵上、特效下）
@@ -717,20 +715,18 @@ void Application::updateBuildingInteraction() {
     const app::InputActions& a = input_.actions();
     const double mouseWX = camera_.toWorldX(a.mouseX);
     const double mouseWY = camera_.toWorldY(a.mouseY);
-    const int hoverCell = hoveredBuildCell();
     const bool needsFacing = (intent.kind == SelectKind::building)
                              && buildingNeedsFacing(intent.index);
     const bool pressed = a.leftDown || a.leftHeld;
     const bool released = a.leftUp || a.click;
-    // 选格手势（按下→拖拽→松手）期间累积"鼠标实际经过的格"，顺序 = 鼠标落点顺序（长期思路 §9）。
+    // 选格手势（按下→拖拽→松手）期间累积"鼠标扫过的格"，顺序 = 鼠标落点顺序（长期思路 §9）。
+    // 起点 = 按下那一帧的所在格；之后每帧把"上一帧位置 → 这一帧位置"之间的格补上。
     // **定向态绝不累积**：规格 §6.3/长期思路 §16 规定第二阶段只定方向，不再改待放置列表
     //（曾经的 bug：累积跑在两段式判断之外，"定方向"的落点格也被排进了队列 → 两次点击发两个请求）。
     if ((pressed || released) && !(needsFacing && aiming_)) {
-        if (a.leftDown) {
-            appendMousePath(pendingPlaceCells_, mouseWX, mouseWY, mouseWX, mouseWY);  // 手势起点
-        } else {
-            appendMousePath(pendingPlaceCells_, lastMouseWorldX_, lastMouseWorldY_, mouseWX, mouseWY);
-        }
+        const double fromX = a.leftDown ? mouseWX : lastMouseWorldX_;
+        const double fromY = a.leftDown ? mouseWY : lastMouseWorldY_;
+        appendMousePath(pendingPlaceCells_, fromX, fromY, mouseWX, mouseWY);
     }
     lastMouseWorldX_ = mouseWX;
     lastMouseWorldY_ = mouseWY;
@@ -765,45 +761,48 @@ void Application::updateBuildingInteraction() {
         return;
     }
 
-    // ---- 不需方向的建筑：一次完整点击（或按住拖拽扫过的格）全部入队，随后继续可放 ----
-    if (intent.kind == SelectKind::building) {
+    // ---- 不需方向的建筑 / 擦除：**同一套交互**（长期思路 §18"擦除只是玩家交互类似于建筑"）----
+    // 点击 = 一格；按住拖拽 = 鼠标扫过的每一格（顺序 = 鼠标落点顺序），松手时统一应用。
+    //   建筑：逐格入队；擦除：逐格"队列中有建造项 → 删除该项（优先级高于建筑）；有己方建筑 →
+    //   立即拆除；两者皆无 → 无动作"，均不返还经济（规格 §6.6）。
+    if (intent.kind == SelectKind::building || intent.kind == SelectKind::erase) {
         if (released) {
             for (int cell : pendingPlaceCells_) {
-                sim_.enqueueBuildOrder(
-                    playerFid, BuildOrder{static_cast<BuildingType>(intent.index), cell, 0.0});
+                if (intent.kind == SelectKind::erase) {
+                    if (!sim_.eraseQueuedOrder(playerFid, cell)) sim_.demolishBuilding(playerFid, cell);
+                } else {
+                    sim_.enqueueBuildOrder(
+                        playerFid,
+                        BuildOrder{static_cast<BuildingType>(intent.index), cell, 0.0});
+                }
             }
         }
         if (!pressed && !released) pendingPlaceCells_.clear();  // 空闲帧清理
         return;
     }
-
-    // ---- 擦除（规格 §6.6）：队列中有建造项 → 直接删除该项（优先级高于建筑）；
-    //      该格已有己方建筑 → **立即拆除**（不走队列）；两者皆无 → 无动作。均不返还经济。----
-    if (intent.kind == SelectKind::erase) {
-        const int clickCell = released && hoverCell >= 0 ? hoverCell : -1;
-        if (clickCell >= 0 && !sim_.eraseQueuedOrder(playerFid, clickCell)) {
-            sim_.demolishBuilding(playerFid, clickCell);
-        }
-        pendingPlaceCells_.clear();  // 擦除是单格即时操作，不留待放置列表
-    }
 }
 
-// 把鼠标从 (fromX,fromY) 到 (toX,toY) **实际经过**的格按顺序追加（世界坐标线段采样 + 去重）。
-// 为什么不按格下标线性扫描：那在六/三角上根本不是一条路径，方形对角线也会带上鼠标没碰过的格
-//（"按住拖动一次弄多个建设请求"必须是真的扫过哪些格就排哪些格）。
+// 把鼠标这次移动"从 (fromX,fromY) 到 (toX,toY) 扫过"的格按顺序追加进 out（去重）。
+// 就是**对这条线段上的采样点逐个调 `geom().worldToCell`**（与悬停/点选用的是同一个取格入口）：
+//   - 采样点 = 上一帧鼠标位置 → 这一帧鼠标位置，按 ≤ 1/4 格（`kPathSampleStepCells`）等分；
+//     一帧内鼠标可能跨好几格（快速拖动/掉帧时更明显），只取当前点会漏掉中间扫过的格。
+//     步长 1/4 格远小于任何密铺的格尺寸 → 不会漏格。
+//   - 不做"按格下标线性扫描"：那在六/三角上根本不是一条路径，方形对角线也会带上鼠标没碰过的格。
+// 起点格由调用方用 `leftDown` 那一帧的坐标播进来（from == to → 只追加当前格）。
 void Application::appendMousePath(std::vector<int>& out, double fromX, double fromY, double toX,
                                  double toY) {
+    const auto& geom = sim_.map().geom();
     const int cellCount = sim_.map().cellCount();
     const double dx = toX - fromX, dy = toY - fromY;
     const double dist = std::hypot(dx, dy);
     const int steps = std::max(1, static_cast<int>(std::ceil(dist / kPathSampleStepCells)));
     for (int i = 1; i <= steps; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(steps);
-        const int c = sim_.map().geom().worldToCell(fromX + dx * t, fromY + dy * t);
-        if (c < 0 || c >= cellCount) continue;
-        if (std::find(out.begin(), out.end(), c) != out.end()) continue;
+        const int cell = geom.worldToCell(fromX + dx * t, fromY + dy * t);  // 唯一的取格口径
+        if (cell < 0 || cell >= cellCount) continue;
+        if (std::find(out.begin(), out.end(), cell) != out.end()) continue;  // 同一格只排一次
         if (static_cast<int>(out.size()) >= kMaxPendingCells) return;  // 防御：单次手势的格数上限
-        out.push_back(c);
+        out.push_back(cell);
     }
 }
 
@@ -817,11 +816,12 @@ void Application::appendMousePath(std::vector<int>& out, double fromX, double fr
 //   3) 擦除标记：擦除模式下鼠标所指且该格有可擦除对象（队列项或己方建筑）→ ❌
 //      （与"不可建造"同一张白色 ❌，用户定夺"换成预放置不可放时渲染的白色 ×"）。
 void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
-                                       std::vector<char>& invalid, int& eraseMarkCell) const {
+                                       std::vector<char>& invalid,
+                                       std::vector<int>& eraseMarkCells) const {
     cells.clear();
     types.clear();
     invalid.clear();
-    eraseMarkCell = -1;
+    eraseMarkCells.clear();
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
     const PlayerIntent& intent = sim_.playerIntent();
@@ -835,12 +835,20 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
                                   : 1);
     }
     if (intent.kind == SelectKind::erase) {
-        // 擦除悬停标记：队列项优先（与点击语义一致：先删排队项，再考虑已建成建筑）。
+        // 擦除标记：待擦除的格 = 拖拽手势扫过的格（pendingPlaceCells_）+ 悬停格；只标"真的有
+        // 可擦除对象"的格（队列项优先，与点击语义一致：先删排队项，再考虑已建成建筑）。
+        const auto erasable = [&](int cell) {
+            return BuildingRules::cellQueued(sim_.faction(playerFid), cell)
+                   || BuildingRules::canErase(sim_, playerFid, cell);
+        };
+        for (int cell : pendingPlaceCells_) {
+            if (cell >= 0 && erasable(cell)) eraseMarkCells.push_back(cell);
+        }
         const int hover = hoveredBuildCell();
-        if (hover >= 0
-            && (BuildingRules::cellQueued(sim_.faction(playerFid), hover)
-                || BuildingRules::canErase(sim_, playerFid, hover))) {
-            eraseMarkCell = hover;
+        if (hover >= 0 && erasable(hover)
+            && std::find(eraseMarkCells.begin(), eraseMarkCells.end(), hover)
+                   == eraseMarkCells.end()) {
+            eraseMarkCells.push_back(hover);
         }
         return;
     }
