@@ -12,14 +12,14 @@
     },
     {
       "type": "pistol",
-      "_comment": "手枪（P9 射弹兵）：每 120 tick 向正前方发 1 颗恒定速度 0.5 U/tick 的子弹，寿命 90 tick；武器 profile 见 weapons.csv 的 pistol 行。自身速度 0.5×、碰撞半径 1.3×。",
+      "_comment": "手枪（P9 射弹兵）：周期动作与射弹参数一律见 weapons.csv 的 pistol 行（此处不重复数值，避免两处漂移）。自身速度 0.5×、碰撞半径 1.3×。",
       "mountainEnterMult": 1.0,
       "mountainNoSlow": false,
       "deathEffect": "none"
     },
     {
       "type": "shotgun",
-      "_comment": "霰弹（P9 射弹兵）：每 180 tick 向正前方 40° 扇形（均布占位 -20°/0/+20° + 轻抖动，避免三弹全偏一侧）发 3 颗随机速度子弹，寿命 60 tick；武器 profile 见 weapons.csv 的 shotgun 行。",
+      "_comment": "霰弹（P9 射弹兵）：向正前方 40° 扇形（均布占位 -20°/0/+20° + 轻抖动，避免三弹全偏一侧）发 3 颗随机速度子弹；周期动作与射弹参数一律见 weapons.csv 的 shotgun 行（此处不重复数值）。",
       "mountainEnterMult": 1.0,
       "mountainNoSlow": false,
       "deathEffect": "none"

@@ -92,20 +92,20 @@ TEST(Config, Defaults) {
     // 武器 profile（规格 §5.4）：周期动作与射弹属性在 cfg.weapons，兵种只引用 id。
     EXPECT_EQ(cfg.units[6].weapon, "pistol");
     EXPECT_EQ(cfg.unitWeapon(6).periodic, lw::PeriodicAction::firePistol);
-    EXPECT_EQ(cfg.unitWeapon(6).periodTicks, 120);
-    EXPECT_EQ(cfg.unitWeapon(6).bulletSpeed, 0.5);
-    EXPECT_EQ(cfg.unitWeapon(6).bulletLifespanTicks, 90);
+    EXPECT_EQ(cfg.unitWeapon(6).periodTicks, 240);
+    EXPECT_EQ(cfg.unitWeapon(6).bulletSpeed, 0.25);
+    EXPECT_EQ(cfg.unitWeapon(6).bulletLifespanTicks, 180);
     EXPECT_EQ(cfg.units[7].cost, 120.0);      // 霰弹成本 120
     EXPECT_EQ(cfg.units[7].speedMult, 0.5);
     EXPECT_EQ(cfg.units[7].sizeMult, 1.3);
     EXPECT_EQ(cfg.units[7].weapon, "shotgun");
     EXPECT_EQ(cfg.unitWeapon(7).periodic, lw::PeriodicAction::fireShotgun);
-    EXPECT_EQ(cfg.unitWeapon(7).periodTicks, 180);
-    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpeed, 1.0 / 3.0, 1e-12);
-    // 2026-08 细节改进：速度方差收窄到基准值 0.8~1.2 倍（±20%，原 ±50% = 0.5/3）。
-    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpeedJitter, 0.2 / 3.0, 1e-12);
+    EXPECT_EQ(cfg.unitWeapon(7).periodTicks, 360);
+    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpeed, 1.0 / 6.0, 1e-12);
+    // 2026-08 细节改进：速度方差收窄到基准值 0.8~1.2 倍（±20% = 基准的 1/5）。
+    EXPECT_NEAR(cfg.unitWeapon(7).bulletSpeedJitter, 0.2 / 6.0, 1e-12);
     EXPECT_EQ(cfg.unitWeapon(7).bulletCount, 3);
-    EXPECT_EQ(cfg.unitWeapon(7).bulletLifespanTicks, 60);
+    EXPECT_EQ(cfg.unitWeapon(7).bulletLifespanTicks, 120);
     // P9（2026-08-07）散射：霰弹全角 40°（=2π/9，π 分数），单颗抖动 = 半角的 0.3。
     EXPECT_EQ(cfg.unitWeapon(6).bulletSpreadPIFrac, 0.0);  // 手枪单发无散射
     EXPECT_NEAR(cfg.unitWeapon(7).bulletSpreadPIFrac, 2.0 / 9.0, 1e-12);

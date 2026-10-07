@@ -1042,8 +1042,10 @@ void initDefaultCity(Config::City& c) {
 }
 
 // 内置默认势力表（0..8，下标即 id），与翻新计划 §2.7/§2.8 一致。
-// 内置武器 profile 表（id 与 ArmyType 同名同序）。数值与 P9 时代 Config::Unit 的射弹字段
-// 逐位一致（规格 §5.4 第一步：纯重构、行为不变）；units.csv/jsonc 只保留 weapon 引用列。
+// 内置武器 profile 表（id 与 ArmyType 同名同序）。数值 = P9 时代 Config::Unit 的射弹字段**逐位一致**
+// （规格 §5.4 第一步：纯重构、行为不变）；units.csv/jsonc 只保留 weapon 引用列。
+// 注意：这几个数值必须与 `data/weapons.csv` 的 pistol/shotgun 行保持一致 —— 曾因重构时误当"速度倍率"
+// 把周期减半、速度加倍（用户报"手枪射击间隔远短于旧版"），语义基线与 `运行说明.md` 射弹一节为红线。
 void initDefaultWeaponsImpl(std::vector<Config::Weapon>& v) {
     v.clear();
     v.resize(static_cast<std::size_t>(kArmyTypeCount));
@@ -1058,11 +1060,11 @@ void initDefaultWeaponsImpl(std::vector<Config::Weapon>& v) {
         Config::Weapon w;
         w.id = unitName(static_cast<int>(ArmyType::pistol));
         w.periodic = PeriodicAction::firePistol;
-        w.periodTicks = 120;
-        w.bulletSpeed = 0.5;
+        w.periodTicks = 240;
+        w.bulletSpeed = 0.25;
         w.bulletSpeedJitter = 0.0;
         w.bulletCount = 1;
-        w.bulletLifespanTicks = 90;
+        w.bulletLifespanTicks = 180;
         w.bulletSize = 0.3;
         w.bulletSpreadPIFrac = 0.0;
         w.bulletSpreadJitterFrac = 0.3;
@@ -1072,11 +1074,11 @@ void initDefaultWeaponsImpl(std::vector<Config::Weapon>& v) {
         Config::Weapon w;
         w.id = unitName(static_cast<int>(ArmyType::shotgun));
         w.periodic = PeriodicAction::fireShotgun;
-        w.periodTicks = 180;
-        w.bulletSpeed = 1.0 / 3.0;
-        w.bulletSpeedJitter = 0.2 / 3.0;
+        w.periodTicks = 360;
+        w.bulletSpeed = 1.0 / 6.0;
+        w.bulletSpeedJitter = 0.2 / 6.0;
         w.bulletCount = 3;
-        w.bulletLifespanTicks = 60;
+        w.bulletLifespanTicks = 120;
         w.bulletSize = 0.3;
         w.bulletSpreadPIFrac = 2.0 / 9.0;
         w.bulletSpreadJitterFrac = 0.3;
