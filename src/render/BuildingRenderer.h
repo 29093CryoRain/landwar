@@ -67,15 +67,16 @@ public:
     // ghostCells/ghostTypes：额外半透明项（玩家预放置幽灵；长度须一致）。
     // invalidFlags：与 ghostCells 等长；true → 该幽灵额外叠 ❌。
     // arrows：方向箭头（已建成建筑的朝向 + 预放置方向拖拽）。
+    // ghostOwner = 幽灵的势力色下标（玩家势力；队列规划项也是玩家自己的）。
     Frame compute(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
                   const std::vector<int>& ghostTypes = {},
                   const std::vector<char>& invalidFlags = {},
-                  const std::vector<ArrowRequest>& arrows = {}) const;
+                  const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0) const;
 
     void draw(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
               const std::vector<int>& ghostTypes = {},
               const std::vector<char>& invalidFlags = {},
-              const std::vector<ArrowRequest>& arrows = {});
+              const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0);
     void drawFrame(const Frame& frame, const Config& cfg);
 
     void release();

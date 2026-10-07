@@ -46,6 +46,14 @@ struct InputActions {
     bool dragActive = false;      // 右键拖拽中（平移；2026-08-03 交互调整）
     double panDX = 0.0, panDY = 0.0;  // 本帧拖拽平移增量（逻辑坐标）
     bool click = false;           // 本帧完成一次无拖拽左键单击（点选）
+    // 左键三态（建筑系统 §6.3 连续放置/方向拖拽要用**事件序列**，不能按帧轮询：
+    // ImGui 的鼠标状态在 Application::applyInputs 时是上一帧的，按它判点击会漏事件）。
+    // 均已被 ImGui 捕获过滤（按下落在面板上不置位）。
+    bool leftDown = false;        // 本帧发生按下
+    bool leftUp = false;          // 本帧发生松开
+    bool leftHeld = false;        // 当前左键是否按住（跨帧状态；含按下那一帧）
+    bool leftDrag = false;        // 本次按下过程中移动超过阈值（松手帧给出）——
+                                  // 需方向建筑据此区分"点一下"与"按着拖出方向"
 };
 
 class InputManager {

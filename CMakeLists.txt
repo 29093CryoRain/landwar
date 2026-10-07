@@ -228,6 +228,33 @@ landwar_warnings(landwar)
 # 性能剖析工具（tools/perf_analysis.cpp，临时）：定位无头 tick 各阶段热点。
 # 与项目同警告级别；仅依赖 landwar_core（纯逻辑，无 SDL）。
 # ---------------------------------------------------------------------------
+# 交互 QA 探针（建筑放置：SDL 事件序列 + ImGui 捕获，单测覆盖不到）。
+# 注意：Application 只编进 landwar（不是库）→ 这里要重复它的 ui/app 源文件列表。
+add_executable(landwar_qa_building
+    tools/qa_building_click.cpp
+    src/app/Application.cpp
+    src/ui/DebugPanel.cpp
+    src/ui/ImGuiSetup.cpp
+    src/ui/Menu.cpp
+    src/ui/UiText.cpp
+    src/ui/panels/LeaderboardPanel.cpp
+    src/ui/panels/MessagePanel.cpp
+    src/ui/panels/PanelManager.cpp
+    src/ui/panels/StatsPanel.cpp
+    src/ui/panels/TechPanel.cpp
+    src/ui/panels/TechText.cpp)
+target_include_directories(landwar_qa_building PRIVATE src)
+target_link_libraries(landwar_qa_building PRIVATE
+    landwar_core
+    landwar_replay
+    landwar_input
+    landwar_render
+    SDL2::SDL2
+    SDL2_image::SDL2_image
+    imgui
+    spdlog::spdlog)
+landwar_warnings(landwar_qa_building)
+
 add_executable(landwar_perf tools/perf_analysis.cpp)
 target_include_directories(landwar_perf PRIVATE src)
 target_link_libraries(landwar_perf PRIVATE landwar_core)

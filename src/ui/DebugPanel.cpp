@@ -232,17 +232,26 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
                                                       * f.mods.costMult[static_cast<size_t>(t)]);
         ImGui::TextUnformatted(buf);
     }
-    // ---- 建筑行（建筑系统 §6.1）：与兵种行同款图标网格；与兵种选择互斥。
-    // 列 = 4 建筑 + 1 擦除（擦除是模式，不是 BuildingType）。独立行宽算式（未来兵种/建筑
-    // 都可能变多行，故不用同一个 9 列常量）。
+    // ---- 建筑行（建筑系统 §6.1）：与兵种行**完全同款**的图标网格；与兵种选择互斥。
+    // 布局对齐兵种行：列距 gap 相同、图标尺寸 = (可用宽 − (列数−1)×gap) / 列数 → 同样占满整行。
+    // 列顺序 = **擦除在最左**（对应兵种行最左的"不选"空框），其后依次是各建筑类型。
+    // 代码保持可扩展：列数由 kBuildingTypeCount 推导，多一行/多一列不用改结构。
     const float yBuild = yCost + ImGui::GetTextLineHeight() + scaled(3.0f, uiScaleF);
-    const int kBuildingCols = kBuildingTypeCount + 1;
+    const int kBuildingCols = kBuildingTypeCount + 1;  // 擦除 + 各建筑
     const float bIconSize =
         std::max(8.0f, (availW - static_cast<float>(kBuildingCols - 1) * gap)
                            / static_cast<float>(kBuildingCols));
-    ImGui::SetCursorPos(ImVec2(x0, yBuild));
+    const auto colX = [&](int col) { return x0 + static_cast<float>(col) * (bIconSize + gap); };
+    // 最左列 = 擦除（模式，不是 BuildingType）：再点一次退出（Application 处理语义）。
+    {
+        ImGui::SetCursorPos(ImVec2(colX(0), yBuild));
+        const bool selected = (intent.kind == SelectKind::erase);
+        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.9f, 0.4f, 0.3f, 0.6f));
+        if (ImGui::Button("擦除", ImVec2(bIconSize, bIconSize))) req.selectErase = true;
+        if (selected) ImGui::PopStyleColor();
+    }
     for (int t = 0; t < kBuildingTypeCount; ++t) {
-        ImGui::SetCursorPos(ImVec2(x0 + static_cast<float>(t) * (bIconSize + gap), yBuild));
+        ImGui::SetCursorPos(ImVec2(colX(t + 1), yBuild));
         const bool selected = (intent.kind == SelectKind::building && intent.index == t);
         const ImVec4 bg =
             selected ? ImVec4(0.35f, 0.6f, 1.0f, 0.5f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -263,26 +272,16 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
         }
         if (clicked) req.selectBuildingType = t;
     }
-    // 擦除（最右一列）：进入擦除模式；再点一次或点"不选"退出。
-    {
-        const float bx = x0 + static_cast<float>(kBuildingTypeCount) * (bIconSize + gap);
-        ImGui::SetCursorPos(ImVec2(bx, yBuild));
-        const bool selected = (intent.kind == SelectKind::erase);
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.9f, 0.4f, 0.3f, 0.6f));
-        if (ImGui::Button("擦除", ImVec2(bIconSize, bIconSize))) req.selectErase = true;
-        if (selected) ImGui::PopStyleColor();
-    }
     // 建筑成本行（与建筑列对齐；擦除列 "—"）。
     const float yBCost = yBuild + bIconSize + scaled(2.0f, uiScaleF);
+    ImGui::SetCursorPos(ImVec2(colX(0), yBCost));
+    ImGui::TextUnformatted("—");
     for (int t = 0; t < kBuildingTypeCount; ++t) {
-        ImGui::SetCursorPos(ImVec2(x0 + static_cast<float>(t) * (bIconSize + gap), yBCost));
+        ImGui::SetCursorPos(ImVec2(colX(t + 1), yBCost));
         std::snprintf(buf, sizeof(buf), "%.0f", sim.config().buildingDef(
                                                       static_cast<BuildingType>(t)).cost);
         ImGui::TextUnformatted(buf);
     }
-    ImGui::SetCursorPos(ImVec2(x0 + static_cast<float>(kBuildingTypeCount) * (bIconSize + gap),
-                               yBCost));
-    ImGui::TextUnformatted("—");
 
     ImGui::PopStyleVar();  // FramePadding（压零统一空框/兵种框/建筑框尺寸）
     // 恢复光标到成本行之后（手动 SetCursorPos 后布局流继续）。

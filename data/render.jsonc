@@ -66,7 +66,7 @@
     },
     "building": {
       "_comment": "建筑渲染（建筑系统规格 §7）：贴图 data/building/<type>.png（白/灰前景 + 透明底，吃势力色）。运行期不旋转，方向由箭头表达。",
-      "ghostAlpha": 0.45, // 预放置幽灵/队列中未建成建筑的透明度，范围 [0,1]（参照 capital.designatedAlpha）。
+      "ghostAlpha": 0.65, // 预放置幽灵/队列中未建成建筑的透明度，范围 [0,1]（太淡会与地形混色、看不清贴图）。
       "dir": "data/building" // 建筑贴图目录（含 invalid.png ❌ 覆盖图）。
     }
   }

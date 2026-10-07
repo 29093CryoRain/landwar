@@ -48,6 +48,26 @@ public:
     Application(const Application&) = delete;
     Application& operator=(const Application&) = delete;
 
+    // ---- 交互 QA 钩子（tools/qa_building_click.cpp；`更新日志` 未发布期的一次性探针）----
+    // 建筑放置依赖 SDL 事件序列 + ImGui 捕获状态，按帧轮询式的单测覆盖不到；这些钩子让
+    // 外部进程能起真窗口、合成鼠标事件并驱动完整循环，从而断言"点击己方格 → 入队"。
+    // 生产路径不调用它们（零开销：仅若干 const/内联转发）。
+    bool initWindowForTest(Options options);   // = init()：建窗口/渲染器/ImGui/面板
+    bool initGameForTest();                    // = run() 的"开始游戏"分支：建模拟 + 初始化玩家意图
+    Simulation& debugSim() { return sim_; }
+    render::Camera& debugCamera() { return camera_; }
+    void debugSelectBuilding(int buildingType);  // 等价于点主面板建筑图标
+    void debugQueueSyntheticClick(int x, int y); // 合成一次左键按下+松开
+    void debugQueueMouseMove(int x, int y);      // 合成一次鼠标移动（定悬停格）
+    void debugFrameForTest();                    // 走一帧 processEvents/applyInputs/renderFrame
+    const app::InputActions& debugActions() const { return input_.actions(); }
+    int debugHoveredBuildCell() const { return hoveredBuildCell(); }
+    bool debugMouseCaptured() const;
+    std::size_t debugPendingCells() const { return pendingPlaceCells_.size(); }
+    void debugSelectErase();                     // 等价于点主面板"擦除"
+    std::vector<int> debugGhostCells() const;    // 当前帧会画的幽灵格（含队列规划项）
+    bool debugDirectionDragging() const { return directionDragging_; }
+
     int run();  // 返回进程退出码（0 = 正常退出）。
 
     // P1：注入已构建的 Simulation（--load 读档）；随后 run() 直接进游戏（跳过菜单）。
@@ -107,6 +127,8 @@ private:
     bool buildingNeedsFacing(int type) const;
     // 清空未完成的放置状态（切换选择/退出模式时调用）。
     void cancelPendingPlacement();
+    // 把"当前鼠标落点格"追加进收集列表（含与上一帧落点之间的逐格补齐 + 去重）。
+    void appendCellWithPath(std::vector<int>& out, int cell);
     // 收集本帧幽灵（预放置 + 队列规划项）与 ❌ 标记，供 BuildingRenderer。
     void collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
                                std::vector<char>& invalid) const;
@@ -171,6 +193,7 @@ private:
     bool simReady_ = false;            // sim_ 已构建/注入
     std::vector<std::string> mapFiles_;  // data/maps/ 下地图文件列表（菜单）
     app::InputManager input_;
+    std::vector<SDL_Event> pendingSyntheticEvents_;  // QA 钩子用（见 debugQueueSyntheticClick）
     app::Selection selection_;
     ui::DebugCounts counts_;
 

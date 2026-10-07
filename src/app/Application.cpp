@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <optional>
 #include <string>
@@ -190,6 +191,89 @@ bool Application::init() {
     return true;
 }
 
+// ---- 交互 QA 钩子（见 Application.h 声明；生产路径不调用）----
+
+bool Application::initWindowForTest(Options options) {
+    options_ = std::move(options);
+    uiConfig_ = Config::loadFromFile(configPath_);
+    return init();
+}
+
+bool Application::initGameForTest() {
+    if (!ensureSimulation()) return false;
+    initPlayerIntent();
+    return true;
+}
+
+bool Application::debugMouseCaptured() const { return ImGui::GetIO().WantCaptureMouse; }
+
+void Application::debugSelectBuilding(int buildingType) {
+    if (buildingType < 0 || buildingType >= kBuildingTypeCount) return;
+    PlayerIntent intent = sim_.playerIntent();
+    intent.kind = SelectKind::building;
+    intent.index = buildingType;
+    sim_.setPlayerIntent(intent);
+    cancelPendingPlacement();
+}
+
+void Application::debugSelectErase() {
+    PlayerIntent intent = sim_.playerIntent();
+    intent.kind = SelectKind::erase;
+    intent.index = -1;
+    sim_.setPlayerIntent(intent);
+    cancelPendingPlacement();
+}
+
+std::vector<int> Application::debugGhostCells() const {
+    std::vector<int> cells, types;
+    std::vector<char> invalid;
+    collectBuildingGhosts(cells, types, invalid);
+    return cells;
+}
+
+void Application::debugQueueSyntheticClick(int x, int y) {
+    // 事件的 button.x/y 用**逻辑坐标**：InputManager 的 onMouseButton/onMouseMotion
+    // 都把事件坐标原样当逻辑坐标用（真实 SDL 事件已被 SDL_RenderSetLogicalSize 换算过），
+    // 这里必须与之一致，否则 camera_.toWorldX(mouseX) 会落错格。
+    SDL_Event down{};
+    down.type = SDL_MOUSEBUTTONDOWN;
+    down.button.button = SDL_BUTTON_LEFT;
+    down.button.state = SDL_PRESSED;
+    down.button.clicks = 1;
+    down.button.x = x;
+    down.button.y = y;
+    down.button.windowID = SDL_GetWindowID(win_);
+    SDL_Event up = down;
+    up.type = SDL_MOUSEBUTTONUP;
+    up.button.state = SDL_RELEASED;
+    // 松开事件必须把"按住"状态清掉（真实事件由 InputManager 的 mouseDown_ 维护；
+    // 合成事件跳过了 SDL_GetMouseState，故显式补一条"松开"，避免上次点击的 held 残留）。
+    pendingSyntheticEvents_.push_back(down);
+    pendingSyntheticEvents_.push_back(up);
+}
+
+void Application::debugQueueMouseMove(int x, int y) {
+    SDL_Event mv{};
+    mv.type = SDL_MOUSEMOTION;
+    mv.motion.x = x;
+    mv.motion.y = y;
+    mv.motion.windowID = SDL_GetWindowID(win_);
+    pendingSyntheticEvents_.push_back(mv);
+}
+
+void Application::debugFrameForTest() {
+    input_.beginFrame();
+    // 合成事件先于真实事件队列消费（等价于"这一帧玩家点了这里"）。
+    for (const SDL_Event& ev : pendingSyntheticEvents_) {
+        ui::processImGuiEvent(ev);
+        input_.handleEvent(ev);
+    }
+    pendingSyntheticEvents_.clear();
+    processEvents();
+    applyInputs();
+    renderFrame();
+}
+
 void Application::processEvents() {
     // ImGui 是否想捕获鼠标（焦点在 ImGui 窗口上）→ 抑制游戏拖拽/点选/滚轮。
     input_.setMouseCaptured(ImGui::GetIO().WantCaptureMouse);
@@ -256,6 +340,9 @@ void Application::applyInputs() {
     if (a.reloadConfig) reloadConfig();
     if (a.reloadPalette) reloadPalette();  // F7：双色调色板热重载（不重建模拟，⑫）
 
+    // ---- 建筑系统 §6：放置/擦除交互（须在 pickSelection 之后、updatePlayerIntent 之前）----
+    updateBuildingInteraction();
+
     // ---- 玩家意图（P2）：兵种键/城市点击/悬停城/校验（须在 pickSelection 之后）----
     updatePlayerIntent();
 }
@@ -301,7 +388,7 @@ void Application::renderFrame() {
                 arrows.push_back({cell, directionRad_, playerFactionId()});
         }
         buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags,
-                               arrows);
+                               arrows, playerFactionId());
     }
     armyRenderer_->draw(sim_);  // （2026-08 废除环绕：仅主位置单绘制）
     projectileRenderer_->draw(sim_);  // P9：子弹（兵上、特效下）
@@ -564,107 +651,104 @@ void Application::updateBuildingInteraction() {
         cancelPendingPlacement();
         return;
     }
-    // ImGui 捕获鼠标（面板上/弹窗）时不做地图交互。
-    const bool captured = ImGui::GetIO().WantCaptureMouse;
+    // 左键用 **SDL 事件序列**（InputActions.leftHeld/leftUp/leftDown/click），不用 ImGui 的
+    // IsMouseDown/IsMouseClicked：applyInputs 跑在 ImGui::NewFrame 之前，读到的是**上一帧**的
+    // ImGui 输入状态 —— 按它判点击会漏事件（实测：建筑完全放不下去）。InputManager 已把落在
+    // 面板上的按下/松开过滤掉（mouseCaptured_），leftHeld 是跨帧的准确状态。
+    const app::InputActions& a = input_.actions();
     const int hoverCell = hoveredBuildCell();
     const bool needsFacing = (intent.kind == SelectKind::building)
                              && buildingNeedsFacing(intent.index);
-    const bool lmbDown = !captured && ImGui::IsMouseDown(ImGuiMouseButton_Left);
-    const bool lmbClicked = !captured && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    const bool lmbReleased = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
+    // "本次点击的目标格"：松手事件那一帧的落点（不依赖悬停/held —— 同一帧内按下+松手也能用）。
+    const int clickCell = (a.leftUp || a.click) && hoverCell >= 0 ? hoverCell : -1;
+    // 按住期间累积的格（按下帧 + 拖拽经过的格；按鼠标落点顺序、去重）。
+    // lastHoverCell_ 只在"按下"期间跟随 → 松手那一帧的插值段也并入。
+    if (a.leftHeld && hoverCell >= 0) appendCellWithPath(pendingPlaceCells_, hoverCell);
+    if ((a.leftUp || a.click) && clickCell >= 0) appendCellWithPath(pendingPlaceCells_, clickCell);
+    if (!a.leftHeld && !a.leftUp && !a.click) lastHoverCell_ = -1;  // 空闲帧：重置插值起点
 
-    // ---- 第二阶段（需方向建筑）：方向箭头拖拽 ----
-    if (intent.kind == SelectKind::building && needsFacing) {
-        if (directionDragging_) {
-            // 箭头实时跟随鼠标（松手前每帧更新）。
-            if (hoverCell >= 0) {
-                double wx = 0.0, wy = 0.0;
-                sim_.map().cellCenter(pendingPlaceCells_.empty() ? hoverCell
-                                                                 : pendingPlaceCells_.front(),
-                                      wx, wy);
-                const app::InputActions& a = input_.actions();
-                const double mx = camera_.toWorldX(a.mouseX);
-                const double my = camera_.toWorldY(a.mouseY);
-                directionRad_ = std::atan2(my - wy, mx - wx);
-            }
-            if (lmbReleased || !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                // 松手 → 入队（多格中不合法的格跳过不入队；各格各自一个箭头指向同一鼠标点）。
-                for (int cell : pendingPlaceCells_) {
-                    double wx = 0.0, wy = 0.0;
-                    sim_.map().cellCenter(cell, wx, wy);
-                    const app::InputActions& a = input_.actions();
-                    const double mx = camera_.toWorldX(a.mouseX);
-                    const double my = camera_.toWorldY(a.mouseY);
-                    const double facing = std::atan2(my - wy, mx - wx);
-                    sim_.enqueueBuildOrder(
-                        playerFid, BuildOrder{BuildOrder::Kind::Build,
-                                              static_cast<BuildingType>(intent.index), cell,
-                                              facing});
-                }
-                cancelPendingPlacement();
-            }
-            return;
-        }
-        // 第一阶段：点击/拖拽选格（按鼠标落点顺序入队，重复格去重）。
-        if (lmbDown && hoverCell >= 0) {
-            if (pendingPlaceCells_.empty()) {
-                pendingPlaceCells_.push_back(hoverCell);
+    // ---- 需方向的建筑（炮塔/转向塔）：规格 §6.3 ----
+    // 一次按下-拖拽-松手就完成：[按下时所在格] 起、沿途扫过的格都选中，朝向 = 格中心 → 松手点。
+    // 只点一下（没拖动）则进入"待定向"状态，等第二次按住拖出方向、松手入队。
+    if (needsFacing) {
+        if (!directionDragging_) {
+            if (a.leftUp || a.click) {
+                if (pendingPlaceCells_.empty()) return;  // 没选到任何合法格：忽略
+                directionDragging_ = true;               // 进入"待定向"：下一次拖拽定方向
                 directionRad_ = 0.0;
-            } else if (hoverCell != pendingPlaceCells_.back()) {
-                const bool dup = std::find(pendingPlaceCells_.begin(), pendingPlaceCells_.end(),
-                                           hoverCell) != pendingPlaceCells_.end();
-                if (!dup && static_cast<int>(pendingPlaceCells_.size()) < 64)
-                    pendingPlaceCells_.push_back(hoverCell);
             }
-            lastHoverCell_ = hoverCell;
             return;
         }
-        if (lmbReleased && !pendingPlaceCells_.empty()) {
-            // 同一位置按下又松手（无拖拽）→ 进入方向阶段（等待第二次按下拖方向）。
-            directionDragging_ = true;
-            directionRad_ = 0.0;
-            return;
+        // 待定向：箭头实时跟随鼠标；松手（或本次拖拽结束）入队。
+        {
+            const std::size_t n = pendingPlaceCells_.size();
+            const int anchor = n > 0 ? pendingPlaceCells_[0] : hoverCell;
+            if (anchor >= 0 && (a.leftHeld || a.leftUp)) {
+                double wx = 0.0, wy = 0.0;
+                sim_.map().cellCenter(anchor, wx, wy);
+                directionRad_ = std::atan2(camera_.toWorldY(a.mouseY) - wy,
+                                           camera_.toWorldX(a.mouseX) - wx);
+            }
         }
-        if (lmbReleased) cancelPendingPlacement();
+        if (a.leftUp) {
+            for (int cell : pendingPlaceCells_) {
+                double wx = 0.0, wy = 0.0;
+                sim_.map().cellCenter(cell, wx, wy);
+                const double facing = std::atan2(camera_.toWorldY(a.mouseY) - wy,
+                                                 camera_.toWorldX(a.mouseX) - wx);
+                sim_.enqueueBuildOrder(
+                    playerFid, BuildOrder{BuildOrder::Kind::Build,
+                                          static_cast<BuildingType>(intent.index), cell, facing});
+            }
+            cancelPendingPlacement();
+        }
         return;
     }
 
-    // ---- 不需方向的建筑：点击即入队；左键按住拖拽 = 连续放置（按鼠标落点顺序，重复格去重）----
+    // ---- 不需方向的建筑：一次完整点击（或按住拖拽扫过的格）全部入队，随后继续可放 ----
     if (intent.kind == SelectKind::building) {
-        if (lmbDown && hoverCell >= 0) {
-            // 拖拽跨格插值：从上一帧落点到本帧落点之间逐格检查（按帧轮询会漏格）。
-            const int from = lastHoverCell_;
-            if (from >= 0 && from != hoverCell) {
-                const int step = (hoverCell > from) ? 1 : -1;
-                for (int c = from; c != hoverCell + step; c += step) {
-                    if (c < 0 || c >= sim_.map().cellCount()) continue;
-                    sim_.enqueueBuildOrder(
-                        playerFid,
-                        BuildOrder{BuildOrder::Kind::Build,
-                                   static_cast<BuildingType>(intent.index), c, 0.0});
-                }
-            } else {
+        if (a.leftUp || a.click) {
+            for (int cell : pendingPlaceCells_) {
                 sim_.enqueueBuildOrder(
-                    playerFid,
-                    BuildOrder{BuildOrder::Kind::Build, static_cast<BuildingType>(intent.index),
-                               hoverCell, 0.0});
+                    playerFid, BuildOrder{BuildOrder::Kind::Build,
+                                          static_cast<BuildingType>(intent.index), cell, 0.0});
             }
-            lastHoverCell_ = hoverCell;
-        } else if (!lmbDown) {
-            lastHoverCell_ = -1;
         }
+        if (!a.leftHeld && !a.leftUp) pendingPlaceCells_.clear();  // 空闲帧清理
         return;
     }
 
     // ---- 擦除（规格 §6.6）：队列中有建造项 → 直接删除该项（优先级高于建筑）；
     //      该格已有己方建筑 → 入队 EraseDemolish；两者皆无 → 无动作。均不返还经济。----
     if (intent.kind == SelectKind::erase) {
-        if (lmbClicked && hoverCell >= 0 && !sim_.eraseQueuedOrder(playerFid, hoverCell)) {
+        if ((a.leftUp || a.click) && clickCell >= 0
+            && !sim_.eraseQueuedOrder(playerFid, clickCell)) {
             sim_.enqueueBuildOrder(playerFid,
                                    BuildOrder{BuildOrder::Kind::EraseDemolish,
-                                              BuildingType::turret, hoverCell, 0.0});
+                                              BuildingType::turret, clickCell, 0.0});
         }
+        if (!a.leftHeld && !a.leftUp) pendingPlaceCells_.clear();
     }
+}
+
+// 把"当前鼠标落点格"追加到收集列表：先把 lastHoverCell_ → 当前格的**离散线段**逐格补上
+//（鼠标一帧跨多格时按帧轮询会漏格），再去重。顺序 = 鼠标落点顺序（规格 §6.3）。
+void Application::appendCellWithPath(std::vector<int>& out, int cell) {
+    const int cellCount = sim_.map().cellCount();
+    const auto push = [&](int c) {
+        if (c < 0 || c >= cellCount) return;
+        if (std::find(out.begin(), out.end(), c) != out.end()) return;
+        if (static_cast<int>(out.size()) >= 256) return;  // 防御：一次拖拽的格数上限
+        out.push_back(c);
+    };
+    const int from = lastHoverCell_;
+    if (from >= 0 && from != cell) {
+        const int step = (cell > from) ? 1 : -1;
+        for (int c = from; c != cell + step; c += step) push(c);
+    } else {
+        push(cell);
+    }
+    lastHoverCell_ = cell;
 }
 
 // 收集幽灵：预放置幽灵（选中建筑 + 鼠标所指格）+ 本势力队列中未建成的规划项（半透明）。
@@ -735,7 +819,9 @@ void Application::initPlayerIntent() {
         intent.cityY = city.centerY();
     }
     sim_.setPlayerIntent(intent);
-    paused_ = true;  // 有玩家 → 进入游戏即暂停（P2 修正）
+    // 有玩家 → 进入游戏即暂停（P2 修正）。例外：截图 QA 钩子要求跑到目标 tick，
+    // 暂停会让它永远停在 tick 0 → 截图钩子存在时不自动暂停（仅影响该调试路径）。
+    paused_ = screenshotPath_.empty();
     spdlog::info("player faction {}: initial intent normal @ center ({:.1f},{:.1f}) — paused",
                  playerFid, intent.cityX, intent.cityY);
 }

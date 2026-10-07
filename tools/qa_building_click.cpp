@@ -1,0 +1,175 @@
+// qa_building_click.cpp — 建筑放置交互的**事件级** QA 探针。
+// 为什么需要它：放置依赖 SDL 事件序列（leftDown/leftUp/leftHeld）+ ImGui 捕获状态，
+// 按帧轮询式的单测覆盖不到。这里起真窗口、合成鼠标事件、走完整 Application 帧循环，
+// 断言"点击己方空格 → 建造项入队 → 结算落地"。无显示器时用 SDL_VIDEODRIVER=dummy 亦可跑
+//（只验证输入→状态链路，不验证画面）。
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+
+#include <SDL.h>
+
+#include "app/Application.h"
+#include "core/GameDefs.h"
+#include "core/Options.h"
+#include "core/Simulation.h"
+#include "render/Camera.h"
+#include "sim/systems/BuildingRules.h"
+#include "world/Map.h"
+
+using namespace lw;
+
+int main() {
+  try {
+    Options opts;
+    // 八个槽位齐全；势力 1 = 玩家（aiId=1），其余默认 AI。
+    // 注意 Application 构造会先从 userdata/options.json 读一份 → 这里必须**清空重填**，
+    // 否则重复 ID 会被 Options::validate 拒绝（读到的是磁盘上的旧配置）。
+    opts.factions.clear();
+    for (int id = 1; id <= 8; ++id) {
+        FactionSlot slot;
+        slot.factionId = id;
+        slot.enabled = true;
+        slot.aiId = (id == 1) ? 1 : 0;
+        opts.factions.push_back(slot);
+    }
+    opts.map.kind = MapSelection::Kind::Random;
+    opts.map.tiling = "square";
+    opts.map.width = 60;
+    opts.map.height = 60;
+    opts.map.seaRatio = 0.35;
+    opts.map.cityDensity = 0.03;
+    opts.map.mountainDensity = 0.0;
+    opts.map.riverDensity = 0.0;
+    opts.map.randomSeed = 12345;
+
+    Application app(12345, "data/config.jsonc", "", /*skipMenu=*/true);
+    if (!app.initWindowForTest(opts)) {
+        std::printf("FAIL initWindow\n");
+        return 1;
+    }
+    if (!app.initGameForTest()) {
+        std::printf("FAIL initGame\n");
+        return 1;
+    }
+
+    Simulation& sim = app.debugSim();
+    const int fid = 1;
+    Faction& f = sim.faction(fid);
+    std::printf("player=%d alive=%d aiId=%d economy=%.1f land=%d\n", fid, f.alive ? 1 : 0, f.aiId,
+                f.economy, f.landCount);
+    // 找一个己方陆地空格（非城市/无建筑）作为点击目标；找不到就临时划一块出来。
+    // 手工划一块干净的己方陆地（不依赖随机图的开局分布；等价于"玩家已扩张到此处"）。
+    for (int y = 25; y < 33; ++y)
+        for (int x = 25; x < 33; ++x) {
+            MapCell& c = sim.map().atIndex(y * sim.map().width() + x);
+            c.land = true;
+            c.cityId = -1;
+            c.mountain = false;
+            c.belongi = fid;
+        }
+    int target = -1;
+    for (int idx = 0; idx < sim.map().cellCount() && target < 0; ++idx) {
+        const MapCell& c = sim.map().atIndex(idx);
+        if (c.land && c.belongi == fid && c.cityId < 0 && c.buildingId < 0) target = idx;
+    }
+    if (target < 0) {
+        std::printf("FAIL no own land cell\n");
+        return 1;
+    }
+    double wx = 0.0, wy = 0.0;
+    sim.map().cellCenter(target, wx, wy);
+    std::printf("target cell=%d world=(%.2f,%.2f)\n", target, wx, wy);
+
+    // 相机对准目标格；窗口逻辑尺寸取 config 的 render 尺寸。
+    const Config& cfg = sim.config();
+    app.debugCamera().zoomAt(cfg.render.windowWidth * 0.5, cfg.render.windowHeight * 0.5, 1.0);
+    app.debugCamera().pan(0.0, 0.0);
+    // 用"世界→屏幕"算点击点（连续版；与放置逻辑同一套换算）。
+    const int sx = static_cast<int>(app.debugCamera().toScreenX(wx));
+    const int sy = static_cast<int>(app.debugCamera().toScreenY(wy));
+    std::printf("click screen=(%d,%d)\n", sx, sy);
+
+    // 给足经济（炮塔 100）：否则队首会一直"等待"，看不到落地。
+    sim.faction(fid).economy = 5000.0;
+    // 选中炮塔（等价于点主面板图标），合成点击，跑一帧。
+    app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
+    std::printf("intent kind=%d index=%d\n", static_cast<int>(sim.playerIntent().kind),
+                sim.playerIntent().index);
+    // 第一段：点击选格（炮塔需方向 → 进入"待定向"）
+    app.debugQueueSyntheticClick(sx, sy);
+    app.debugFrameForTest();
+    std::printf("after click1: pendingCells=%zu dirDragging=%d queue=%zu\n",
+                app.debugPendingCells(), app.debugDirectionDragging() ? 1 : 0,
+                sim.faction(fid).buildQueue.size());
+    // 第二段：在别处按下-拖拽-松手 → 定方向并入队
+    app.debugQueueSyntheticClick(sx + 40, sy + 40);
+    app.debugFrameForTest();
+    std::printf("after 1 frame: queue=%zu buildings=%d (economy=%.0f)\n",
+                sim.faction(fid).buildQueue.size(), sim.map().buildingCountOf(fid),
+                sim.faction(fid).economy);
+    for (int i = 0; i < 3; ++i) sim.tick();
+    const int built = sim.map().buildingCountOf(fid);
+    std::printf("after 3 ticks: queue=%zu buildings=%d\n", sim.faction(fid).buildQueue.size(),
+                built);
+    bool ok = built > 0;
+
+    // ---- 场景 B：不需方向的建筑（港口）——一次点击即入队 ----
+    // 港口要求临海：在合成陆块西侧铺一格海（同时把该格也划给玩家 → 港口格西邻为海）。
+    for (int y = 25; y < 33; ++y) {
+        MapCell& sea = sim.map().atIndex(y * sim.map().width() + 24);
+        sea.land = false;
+        sea.cityId = -1;
+        sea.mountain = false;
+        sea.belongi = 0;
+    }
+    // (26,25)：西邻 (25,25) 为陆、与海隔一格 → 不行；改用 (25,26)？直接取"西邻为海"的
+    // 且尚未被炮塔占用的格：合成陆块是 (25..32)²，海在第 24 列 → 只有 (25,y) 临海，
+    // 而 (25,25) 已被炮塔占用 → 用 (25,26)。
+    const int coastCell = 26 * sim.map().width() + 25;  // (25,26)：西邻 (24,26) 为海、未被占用
+    double cwx = 0.0, cwy = 0.0;
+    sim.map().cellCenter(coastCell, cwx, cwy);
+    const int csx = static_cast<int>(app.debugCamera().toScreenX(cwx));
+    const int csy = static_cast<int>(app.debugCamera().toScreenY(cwy));
+    app.debugSelectBuilding(static_cast<int>(BuildingType::harbor));
+    app.debugQueueMouseMove(csx, csy);
+    app.debugQueueSyntheticClick(csx, csy);
+    app.debugFrameForTest();
+    const int harborQueued = static_cast<int>(sim.faction(fid).buildQueue.size());
+    for (int i = 0; i < 3; ++i) sim.tick();
+    const bool harborBuilt = sim.map().buildingCountOf(fid) == built + 1;
+    std::printf("harbor: queued=%d built=%d\n", harborQueued, harborBuilt ? 1 : 0);
+    ok = ok && harborQueued == 1 && harborBuilt;
+
+    // ---- 场景 C：擦除（在"未建建筑的空格"排队一项，再点同一格 → 队列项应被直接删除）----
+    // 用一个空格：coastCell 已被港口占用 → 取它东邻。
+    const int emptyCell = coastCell + 1;
+    double ewx = 0.0, ewy = 0.0;
+    sim.map().cellCenter(emptyCell, ewx, ewy);
+    const int esx = static_cast<int>(app.debugCamera().toScreenX(ewx));
+    const int esy = static_cast<int>(app.debugCamera().toScreenY(ewy));
+    app.debugSelectBuilding(static_cast<int>(BuildingType::ammo_depot));
+    app.debugQueueMouseMove(esx, esy);
+    app.debugFrameForTest();
+    std::printf("ammo_depot: emptyCell=%d hover=%d canPlace=%d ghosts=%zu\n", emptyCell,
+                app.debugHoveredBuildCell(),
+                BuildingRules::canPlace(sim, fid, BuildingType::ammo_depot, emptyCell) ? 1 : 0,
+                app.debugGhostCells().size());
+    app.debugQueueSyntheticClick(esx, esy);
+    app.debugFrameForTest();
+    const std::size_t beforeErase = sim.faction(fid).buildQueue.size();
+    app.debugSelectErase();
+    app.debugQueueMouseMove(esx, esy);
+    app.debugQueueSyntheticClick(esx, esy);
+    app.debugFrameForTest();
+    const std::size_t afterErase = sim.faction(fid).buildQueue.size();
+    std::printf("erase queued order: before=%zu after=%zu\n", beforeErase, afterErase);
+    ok = ok && beforeErase == 1 && afterErase == 0;
+
+    std::printf(ok ? "PASS\n" : "FAIL\n");
+    return ok ? 0 : 2;
+  } catch (const std::exception& e) {
+    std::printf("EXCEPTION: %s\n", e.what());
+    return 3;
+  }
+}

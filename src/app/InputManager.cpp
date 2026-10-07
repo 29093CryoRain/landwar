@@ -135,14 +135,20 @@ void InputManager::onMouseButton(const SDL_Event& ev) {
             dragging_ = false;
             downX_ = ev.button.x;
             downY_ = ev.button.y;
+            actions_.leftDown = true;   // 建筑 §6.3：事件序列（面板拖拽放置读它）
+            actions_.leftHeld = true;
         } else {  // MOUSEBUTTONUP
             if (mouseCaptured_) {  // 松开落在 ImGui 上：不算单击
                 mouseDown_ = false;
                 dragging_ = false;
+                actions_.leftHeld = false;
                 return;
             }
             if (!mouseDown_) return;
             mouseDown_ = false;
+            actions_.leftUp = true;
+            actions_.leftHeld = false;
+            actions_.leftDrag = dragging_;          // 本次按下是否拖过（需方向建筑用）
             if (!dragging_) actions_.click = true;  // 无拖拽 → 单击点选
             dragging_ = false;
         }

@@ -47,8 +47,10 @@ void BuildingRenderer::bake(const Config& cfg) {
         srcW_[static_cast<size_t>(t)] = cache.width();
         srcH_[static_cast<size_t>(t)] = cache.height();
     }
-    // ❌ 覆盖图：**不做势力色 tint**，按原图绘制（colors 传空 → 单份原图）。
-    invalid_.load(ren_, buildingPath(dir, kInvalidName), {}, TintMode::Multiply,
+    // ❌ 覆盖图：**不做势力色 tint**，按原图绘制 → 传单份"白色"（Multiply × 白 = 原图）。
+    // 注意不能传空 colors：TintCache 的颜色数 = colors.size()，空表会烘不出任何纹理
+    //（texture(0) 恒 nullptr → ❌ 永远不显示）。
+    invalid_.load(ren_, buildingPath(dir, kInvalidName), {{255, 255, 255}}, TintMode::Multiply,
                   /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
     invalidW_ = invalid_.width();
     invalidH_ = invalid_.height();
@@ -85,7 +87,8 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
                                                   const std::vector<int>& ghostCells,
                                                   const std::vector<int>& ghostTypes,
                                                   const std::vector<char>& invalidFlags,
-                                                  const std::vector<ArrowRequest>& arrows) const {
+                                                  const std::vector<ArrowRequest>& arrows,
+                                                  int ghostOwner) const {
     Frame frame;
     const double cellPx = cam_.cellPx();
     const auto pushSprite = [&](std::vector<Sprite>& out, int type, int owner, int cellIndex) {
@@ -145,8 +148,9 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
     // 半透明项（预放置幽灵 + 队列中未建成的规划项）。
     const std::size_t n = std::min(ghostCells.size(), ghostTypes.size());
     for (std::size_t i = 0; i < n; ++i) {
-        pushSprite(frame.ghosts, ghostTypes[i], static_cast<int>(colors_.size()) - 1,
-                   ghostCells[i]);
+        // 幽灵用**幽灵拥有者**的势力色（调用方传玩家势力）——原来错用 colors_.size()-1
+        //（最后一个势力），颜色与玩家不符。
+        pushSprite(frame.ghosts, ghostTypes[i], ghostOwner, ghostCells[i]);
         // 不可建造 → 叠 ❌（规格 §6.4：白色 ❌ 且点击无效）。
         if (i < invalidFlags.size() && invalidFlags[i] != 0 && !frame.ghosts.empty()
             && ghostCells[i] >= 0 && ghostCells[i] < map.cellCount()) {
@@ -178,8 +182,8 @@ void BuildingRenderer::draw(const Map& map, const Config& cfg,
                             const std::vector<int>& ghostCells,
                             const std::vector<int>& ghostTypes,
                             const std::vector<char>& invalidFlags,
-                            const std::vector<ArrowRequest>& arrows) {
-    drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows), cfg);
+                            const std::vector<ArrowRequest>& arrows, int ghostOwner) {
+    drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows, ghostOwner), cfg);
 }
 
 void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
