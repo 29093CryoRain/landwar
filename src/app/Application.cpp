@@ -227,8 +227,17 @@ void Application::debugSelectErase() {
 std::vector<int> Application::debugGhostCells() const {
     std::vector<int> cells, types;
     std::vector<char> invalid;
-    collectBuildingGhosts(cells, types, invalid);
+    int eraseMarkCell = -1;
+    collectBuildingGhosts(cells, types, invalid, eraseMarkCell);
     return cells;
+}
+
+int Application::debugEraseMarkCell() const {
+    std::vector<int> cells, types;
+    std::vector<char> invalid;
+    int eraseMarkCell = -1;
+    collectBuildingGhosts(cells, types, invalid, eraseMarkCell);
+    return eraseMarkCell;
 }
 
 void Application::debugQueueSyntheticClick(int x, int y) {
@@ -273,6 +282,8 @@ void Application::debugFrameForTest() {
     applyInputs();
     renderFrame();
 }
+
+void Application::debugSaveScreenshot(const std::string& path) { saveScreenshot(path); }
 
 void Application::processEvents() {
     // ImGui 是否想捕获鼠标（焦点在 ImGui 窗口上）→ 抑制游戏拖拽/点选/滚轮。
@@ -372,7 +383,8 @@ void Application::renderFrame() {
     if (buildingRenderer_) {
         std::vector<int> ghostCells, ghostTypes;
         std::vector<char> invalidFlags;
-        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags);
+        int eraseMarkCell = -1;
+        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, eraseMarkCell);
         // 方向箭头（规格 §6.5）：已建成的需方向建筑画朝向；方向拖拽阶段为每个已选格
         // 各画一个指向同一鼠标点的箭头（实时更新）。
         std::vector<render::BuildingRenderer::ArrowRequest> arrows;
@@ -388,7 +400,7 @@ void Application::renderFrame() {
                 arrows.push_back({cell, directionRad_, playerFactionId()});
         }
         buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags,
-                               arrows, playerFactionId());
+                               arrows, playerFactionId(), eraseMarkCell);
     }
     armyRenderer_->draw(sim_);  // （2026-08 废除环绕：仅主位置单绘制）
     projectileRenderer_->draw(sim_);  // P9：子弹（兵上、特效下）
@@ -475,6 +487,21 @@ void Application::renderFrame() {
     pctx.buildingIcons.height = [](void* user, int type) {
         auto* app = static_cast<Application*>(user);
         return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->iconHeight(type) : 0;
+    };
+    pctx.buildingIcons.eraseTexture = [](void* user) -> unsigned long long {
+        auto* app = static_cast<Application*>(user);
+        if (app == nullptr || !app->buildingRenderer_) return 0ull;
+        SDL_Texture* tex = app->buildingRenderer_->eraseIconTexture();
+        return tex == nullptr ? 0ull : static_cast<unsigned long long>(
+                                        reinterpret_cast<std::uintptr_t>(tex));
+    };
+    pctx.buildingIcons.eraseWidth = [](void* user) {
+        auto* app = static_cast<Application*>(user);
+        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->eraseIconWidth() : 0;
+    };
+    pctx.buildingIcons.eraseHeight = [](void* user) {
+        auto* app = static_cast<Application*>(user);
+        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->eraseIconHeight() : 0;
     };
     pctx.manager = &panels_;
     panels_.draw(pctx);  // P3：主面板（固定左侧）+ 各可见可移动面板
@@ -751,20 +778,24 @@ void Application::appendCellWithPath(std::vector<int>& out, int cell) {
     lastHoverCell_ = cell;
 }
 
-// 收集幽灵：预放置幽灵（选中建筑 + 鼠标所指格）+ 本势力队列中未建成的规划项（半透明）。
-// ❌ 标记只给"鼠标所指格不可建造"的预放置幽灵（规格 §6.4）。
+// 收集幽灵 + 标记（规格 §6.4/§6.6）：
+//   1) **队列规划项**（本势力 buildQueue 中未建成的 Build 项）：**始终**半透明渲染
+//      （长期思路："队列中未解决的建筑建造请求，将建筑半透明渲染"）——与当前选中什么无关，
+//      否则玩家在擦除/选兵种时看不到自己排了什么（用户反馈"擦除看不出在做什么"）。
+//      这些项按**结算口径**（canPlace，不含队列成员资格）判 ❌：❌ 表示"轮到它时会被丢弃"。
+//   2) 预放置幽灵：仅选中建筑时。鼠标所指格（或需方向建筑的已选格），按**入队口径**
+//      （canEnqueue，含队列成员资格）判 ❌：❌ 表示"这一击不会入队"。
+//   3) 擦除标记：擦除模式下鼠标所指且该格有可擦除对象（队列项或己方建筑）→ 红 ❌。
 void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
-                                        std::vector<char>& invalid) const {
+                                       std::vector<char>& invalid, int& eraseMarkCell) const {
     cells.clear();
     types.clear();
     invalid.clear();
+    eraseMarkCell = -1;
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
     const PlayerIntent& intent = sim_.playerIntent();
-    if (intent.kind != SelectKind::building) return;
-    const BuildingType type = static_cast<BuildingType>(intent.index);
-    if (intent.index < 0 || intent.index >= kBuildingTypeCount) return;
-    // 队列规划项（尚未建成）：全部半透明，不可建造标 ❌。
+    // 队列规划项：始终渲染。
     for (const BuildOrder& order : sim_.faction(playerFid).buildQueue) {
         if (order.kind != BuildOrder::Kind::Build) continue;
         if (order.cellIndex < 0) continue;
@@ -774,21 +805,31 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
                                   ? 0
                                   : 1);
     }
-    // 预放置幽灵：要求方向时用已选格（方向阶段），否则用鼠标所指格。
-    if (buildingNeedsFacing(intent.index) && !pendingPlaceCells_.empty()) {
-        for (int cell : pendingPlaceCells_) {
-            cells.push_back(cell);
-            types.push_back(intent.index);
-            invalid.push_back(BuildingRules::canPlace(sim_, playerFid, type, cell) ? 0 : 1);
+    if (intent.kind == SelectKind::erase) {
+        // 擦除悬停标记：队列项优先（与点击语义一致：先删排队项，再考虑已建成建筑）。
+        const int hover = hoveredBuildCell();
+        if (hover >= 0
+            && (BuildingRules::cellQueued(sim_.faction(playerFid), hover)
+                || BuildingRules::canErase(sim_, playerFid, hover))) {
+            eraseMarkCell = hover;
         }
         return;
     }
-    const int hover = hoveredBuildCell();
-    if (hover >= 0) {
-        cells.push_back(hover);
+    if (intent.kind != SelectKind::building) return;
+    const BuildingType type = static_cast<BuildingType>(intent.index);
+    if (intent.index < 0 || intent.index >= kBuildingTypeCount) return;
+    // 预放置幽灵：要求方向时用已选格（方向阶段），否则用鼠标所指格。
+    const auto pushHover = [&](int cell) {
+        cells.push_back(cell);
         types.push_back(intent.index);
-        invalid.push_back(BuildingRules::canPlace(sim_, playerFid, type, hover) ? 0 : 1);
+        invalid.push_back(BuildingRules::canEnqueue(sim_, playerFid, type, cell) ? 0 : 1);
+    };
+    if (buildingNeedsFacing(intent.index) && !pendingPlaceCells_.empty()) {
+        for (int cell : pendingPlaceCells_) pushHover(cell);
+        return;
     }
+    const int hover = hoveredBuildCell();
+    if (hover >= 0) pushHover(hover);
 }
 
 int Application::playerFactionId() const {

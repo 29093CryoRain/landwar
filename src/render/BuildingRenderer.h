@@ -5,7 +5,8 @@
 // 尺寸：dstW = lround(scale × cam.cellPx())，dstH = lround(dstW × 原生高/宽)；
 // 中心 = (格中心世界坐标 x, 格中心 y + yOffset) 经 Camera::toScreenX/Y（连续版）投影。
 // 半透明：render.building.ghostAlpha（预放置幽灵 / 队列中未建成的规划项）；❌ 覆盖图
-// （data/building/invalid.png）不做势力色 tint，按原图绘制。
+// （data/building/invalid.png）不做势力色 tint，按原图绘制；**擦除标记**用同一张 ❌ 的固定红色
+// 版本（kEraseMarkColor，不随势力），面板的"擦除"按钮也用这张红 ❌。
 #pragma once
 
 #include <array>
@@ -36,6 +37,10 @@ public:
     SDL_Texture* iconTexture(int buildingType, int factionId) const;
     int iconWidth(int buildingType) const;
     int iconHeight(int buildingType) const;
+    // 面板"擦除"图标 = 同一张 ❌ 资产的**固定红色**版本（与地图上的擦除标记同源，形成同一套视觉语言）。
+    SDL_Texture* eraseIconTexture() const;
+    int eraseIconWidth() const;
+    int eraseIconHeight() const;
 
     // ---- 纯几何（单测用，无需 SDL）----
     // 一个建筑的绘制命令。
@@ -61,6 +66,7 @@ public:
         std::vector<Sprite> sprites;       // 已建成建筑
         std::vector<Sprite> ghosts;        // 半透明（预放置幽灵 + 队列中未建成的规划项）
         std::vector<Sprite> invalidMarks;  // ❌ 覆盖图（不可建造的幽灵位置）
+        std::vector<Sprite> eraseMarks;    // 擦除标记（红色 ❌：该格有排队项/己方建筑可擦除）
         std::vector<Sprite> arrows;        // 方向箭头（type 复用为 colorIndex，见 drawFrame）
     };
     // 计算当前相机/配置下的绘制命令。
@@ -68,15 +74,18 @@ public:
     // invalidFlags：与 ghostCells 等长；true → 该幽灵额外叠 ❌。
     // arrows：方向箭头（已建成建筑的朝向 + 预放置方向拖拽）。
     // ghostOwner = 幽灵的势力色下标（玩家势力；队列规划项也是玩家自己的）。
+    // eraseMarkCell ≥ 0 → 在该格画一个红色 ❌（擦除模式的悬停反馈）。
     Frame compute(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
                   const std::vector<int>& ghostTypes = {},
                   const std::vector<char>& invalidFlags = {},
-                  const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0) const;
+                  const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0,
+                  int eraseMarkCell = -1) const;
 
     void draw(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
               const std::vector<int>& ghostTypes = {},
               const std::vector<char>& invalidFlags = {},
-              const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0);
+              const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0,
+              int eraseMarkCell = -1);
     void drawFrame(const Frame& frame, const Config& cfg);
 
     void release();
@@ -89,6 +98,8 @@ private:
     std::array<int, kBuildingTypeCount> srcH_{};
     TintCache invalid_;    // data/building/invalid.png（不 tint）
     int invalidW_ = 0, invalidH_ = 0;
+    TintCache invalidRed_;  // 同一资产的固定红色版本（擦除标记 + 面板擦除图标）
+    int eraseW_ = 0, eraseH_ = 0;
     std::vector<std::array<int, 3>> colors_;  // 势力色表（bake 时留存，重烘焙用）
 };
 

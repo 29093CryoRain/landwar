@@ -60,8 +60,12 @@ public:
     void debugQueueSyntheticClick(int x, int y); // 合成一次左键按下+松开
     void debugQueueMouseMove(int x, int y);      // 合成一次鼠标移动（定悬停格）
     void debugFrameForTest();                    // 走一帧 processEvents/applyInputs/renderFrame
+    // 把当前帧存成 PNG（QA 视觉核对用；无显示器时配 SDL_VIDEODRIVER=offscreen 亦可出图）。
+    void debugSaveScreenshot(const std::string& path);
     const app::InputActions& debugActions() const { return input_.actions(); }
     int debugHoveredBuildCell() const { return hoveredBuildCell(); }
+    // 擦除模式下的红 ❌ 标记格（-1 = 无；QA 探针断言用）。
+    int debugEraseMarkCell() const;
     bool debugMouseCaptured() const;
     std::size_t debugPendingCells() const { return pendingPlaceCells_.size(); }
     void debugSelectErase();                     // 等价于点主面板"擦除"
@@ -129,9 +133,10 @@ private:
     void cancelPendingPlacement();
     // 把"当前鼠标落点格"追加进收集列表（含与上一帧落点之间的逐格补齐 + 去重）。
     void appendCellWithPath(std::vector<int>& out, int cell);
-    // 收集本帧幽灵（预放置 + 队列规划项）与 ❌ 标记，供 BuildingRenderer。
+    // 收集本帧幽灵（预放置 + **始终渲染的**队列规划项）与 ❌ 标记，供 BuildingRenderer。
+    // eraseMarkCell：擦除模式下"鼠标所指且可擦除"的格（-1 = 不画红 ❌）。
     void collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
-                               std::vector<char>& invalid) const;
+                               std::vector<char>& invalid, int& eraseMarkCell) const;
 
     bool ensureSimulation();  // 确保 sim_ 就绪（prebuilt 或从 options 构建）
     bool buildSimulation();   // 按 options_/mapOverride_/configPath_ 构建 Simulation

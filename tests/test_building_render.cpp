@@ -120,6 +120,37 @@ TEST(BuildingRender, OffscreenBuildingsCulled) {
         << "保留的是近处那一个";
 }
 
+// 擦除标记（规格 §6.6）：eraseMarkCell ≥ 0 → 该格一张**整格大小**的红 ❌；缺省不画。
+TEST(BuildingRender, EraseMarkIsOneCellBig) {
+    BuildingRenderFixture f;
+    f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
+    const int c = f.cell(50, 50);
+    // 默认（不传 eraseMarkCell）→ 无标记。
+    EXPECT_TRUE(f.renderer.compute(f.map, f.cfg).eraseMarks.empty());
+    const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, /*ghostOwner=*/0,
+                                          /*eraseMarkCell=*/c);
+    ASSERT_EQ(frame.eraseMarks.size(), 1u);
+    const auto& m = frame.eraseMarks[0];
+    EXPECT_EQ(m.type, -1) << "复用 ❌ 哨兵（绘制时走红色纹理）";
+    EXPECT_EQ(m.dstW, static_cast<int>(std::lround(f.cam.cellPx())));
+    EXPECT_EQ(m.dstH, m.dstW) << "128×128 源图 → 方形";
+    double wx = 0.0, wy = 0.0;
+    f.map.cellCenter(c, wx, wy);
+    EXPECT_EQ(m.cx, static_cast<int>(std::lround(f.cam.toScreenX(wx))));
+    EXPECT_EQ(m.cy, static_cast<int>(std::lround(f.cam.toScreenY(wy))));
+}
+
+// 擦除标记与 ❌ 覆盖图是**两张独立列表**：擦除模式的悬停格不该被当成"不可建造的幽灵"。
+TEST(BuildingRender, EraseMarkIsSeparateFromInvalidMarks) {
+    BuildingRenderFixture f;
+    f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
+    const int c = f.cell(50, 50);
+    const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, 0, c);
+    EXPECT_TRUE(frame.invalidMarks.empty());
+    EXPECT_TRUE(frame.ghosts.empty());
+    EXPECT_EQ(frame.eraseMarks.size(), 1u);
+}
+
 // 墓碑（已拆除）不生成绘制项。
 TEST(BuildingRender, TombstonesSkipped) {
     BuildingRenderFixture f;

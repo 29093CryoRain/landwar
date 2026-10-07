@@ -20,6 +20,9 @@ constexpr int kTerrainTexSize = 128;  // 与 CityRenderer 同档（城市/山/�
 constexpr const char* kInvalidName = "invalid";
 // 方向箭头长度（世界单位 U；1 格 = 1.0 U，故 0.9 U 略短于一格，不压到邻格）。
 constexpr double kArrowLenCells = 0.9;
+// 擦除标记（红 ❌）的固定颜色：**不随势力**（擦除是玩家模式，不属于任何势力色）；
+// 与 data/building/invalid.png（白色 ❌）相乘 → 红色 ❌。面板"擦除"按钮同用这张。
+constexpr std::array<int, 3> kEraseMarkColor = {229, 57, 53};
 
 std::string buildingPath(const std::string& dir, const std::string& name) {
     return dir + "/" + name + ".png";
@@ -54,6 +57,11 @@ void BuildingRenderer::bake(const Config& cfg) {
                   /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
     invalidW_ = invalid_.width();
     invalidH_ = invalid_.height();
+    // 红 ❌：同一张资产 + 固定红色（擦除标记 / 面板擦除图标）。同样不能传空颜色表。
+    invalidRed_.load(ren_, buildingPath(dir, kInvalidName), {kEraseMarkColor}, TintMode::Multiply,
+                     /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
+    eraseW_ = invalidRed_.width();
+    eraseH_ = invalidRed_.height();
 }
 
 void BuildingRenderer::setSourceSizeForTest(int buildingType, int srcW, int srcH) {
@@ -65,6 +73,9 @@ void BuildingRenderer::setSourceSizeForTest(int buildingType, int srcW, int srcH
 void BuildingRenderer::setInvalidSourceSizeForTest(int srcW, int srcH) {
     invalidW_ = srcW;
     invalidH_ = srcH;
+    // ❌ 与红 ❌ 是同一张资产 → 测试钩子同时设两处，几何用例无需 bake 也能算擦除标记。
+    eraseW_ = srcW;
+    eraseH_ = srcH;
 }
 
 SDL_Texture* BuildingRenderer::iconTexture(int buildingType, int factionId) const {
@@ -83,12 +94,16 @@ int BuildingRenderer::iconHeight(int buildingType) const {
     return srcH_[static_cast<size_t>(buildingType)];
 }
 
+SDL_Texture* BuildingRenderer::eraseIconTexture() const { return invalidRed_.texture(0); }
+int BuildingRenderer::eraseIconWidth() const { return eraseW_; }
+int BuildingRenderer::eraseIconHeight() const { return eraseH_; }
+
 BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& cfg,
                                                   const std::vector<int>& ghostCells,
                                                   const std::vector<int>& ghostTypes,
                                                   const std::vector<char>& invalidFlags,
                                                   const std::vector<ArrowRequest>& arrows,
-                                                  int ghostOwner) const {
+                                                  int ghostOwner, int eraseMarkCell) const {
     Frame frame;
     const double cellPx = cam_.cellPx();
     const auto pushSprite = [&](std::vector<Sprite>& out, int type, int owner, int cellIndex) {
@@ -175,6 +190,26 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
             frame.invalidMarks.push_back(s);
         }
     }
+    // 擦除标记（红色 ❌，规格 §6.6）：擦除模式下鼠标所指、且该格**有可擦除对象**（队列项/己方建筑）
+    // 时画一个整格大小的红 ❌ —— 没有可擦除对象就不画，避免"看不出这个模式在做什么"。
+    if (eraseMarkCell >= 0 && eraseMarkCell < map.cellCount()) {
+        double wx = 0.0, wy = 0.0;
+        map.cellCenter(eraseMarkCell, wx, wy);
+        const int dstW = std::max(1, static_cast<int>(std::lround(cellPx)));
+        const int dstH = (eraseW_ > 0 && eraseH_ > 0)
+                             ? static_cast<int>(
+                                   std::lround(static_cast<double>(dstW) * eraseH_ / eraseW_))
+                             : dstW;
+        Sprite s;
+        s.type = -1;  // ❌ 哨兵（绘制时走 eraseMarks 列表 → 红纹理）
+        s.colorIndex = 0;
+        s.cx = static_cast<int>(std::lround(cam_.toScreenX(wx)));
+        s.cy = static_cast<int>(std::lround(cam_.toScreenY(wy)));
+        s.dstW = dstW;
+        s.dstH = dstH;
+        s.sizeIndex = invalidRed_.pickSizeIndex(dstW);
+        frame.eraseMarks.push_back(s);
+    }
     return frame;
 }
 
@@ -182,17 +217,21 @@ void BuildingRenderer::draw(const Map& map, const Config& cfg,
                             const std::vector<int>& ghostCells,
                             const std::vector<int>& ghostTypes,
                             const std::vector<char>& invalidFlags,
-                            const std::vector<ArrowRequest>& arrows, int ghostOwner) {
-    drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows, ghostOwner), cfg);
+                            const std::vector<ArrowRequest>& arrows, int ghostOwner,
+                            int eraseMarkCell) {
+    drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows, ghostOwner,
+                      eraseMarkCell),
+              cfg);
 }
 
 void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
     if (ren_ == nullptr) return;
     const Uint8 ghostAlpha =
         static_cast<Uint8>(std::clamp(cfg.render.building.ghostAlpha, 0.0, 1.0) * 255.0 + 0.5);
-    const auto blit = [&](const Sprite& s, bool ghost) {
-        if (s.type < 0) {  // ❌ 覆盖图（不 tint，单份纹理）
-            SDL_Texture* tex = invalid_.texture(0, s.sizeIndex);
+    const auto blit = [&](const Sprite& s, bool ghost, bool erase) {
+        TintCache& cache = erase ? invalidRed_ : invalid_;
+        if (s.type < 0) {  // ❌ 覆盖图（不 tint，单份纹理；erase=true → 红 ❌）
+            SDL_Texture* tex = cache.texture(0, s.sizeIndex);
             if (tex == nullptr) return;
             const SDL_Rect dst{s.cx - s.dstW / 2, s.cy - s.dstH / 2, s.dstW, s.dstH};
             if (ghost && ghostAlpha < 255) SDL_SetTextureAlphaMod(tex, ghostAlpha);
@@ -208,9 +247,11 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
         SDL_RenderCopy(ren_, tex, nullptr, &dst);
         if (ghost && ghostAlpha < 255) SDL_SetTextureAlphaMod(tex, 255);
     };
-    for (const Sprite& s : frame.sprites) blit(s, /*ghost=*/false);
-    for (const Sprite& s : frame.ghosts) blit(s, /*ghost=*/true);
-    for (const Sprite& s : frame.invalidMarks) blit(s, /*ghost=*/true);
+    for (const Sprite& s : frame.sprites) blit(s, /*ghost=*/false, /*erase=*/false);
+    for (const Sprite& s : frame.ghosts) blit(s, /*ghost=*/true, /*erase=*/false);
+    for (const Sprite& s : frame.invalidMarks) blit(s, /*ghost=*/true, /*erase=*/false);
+    // 擦除标记：**不透明**（是操作提示，不是规划项；半透明会看不清"能不能擦"）。
+    for (const Sprite& s : frame.eraseMarks) blit(s, /*ghost=*/false, /*erase=*/true);
     // 方向箭头：实心三角形（尖端朝 angleRad 方向），颜色 = 势力色 × 0.8（与玩家指示同口径）。
     for (const Sprite& s : frame.arrows) {
         if (s.dstW <= 2) continue;
@@ -247,6 +288,7 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
 void BuildingRenderer::release() {
     for (TintCache& cache : textures_) cache.release();
     invalid_.release();
+    invalidRed_.release();
 }
 
 }  // namespace lw::render

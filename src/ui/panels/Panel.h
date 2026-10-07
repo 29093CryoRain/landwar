@@ -85,6 +85,10 @@ struct PanelCtx {
         unsigned long long (*texture)(void* user, int buildingType) = nullptr;
         int (*width)(void* user, int buildingType) = nullptr;
         int (*height)(void* user, int buildingType) = nullptr;
+        // "擦除"按钮图标 = 固定红色 ❌（与地图上的擦除标记同源）；0 = 用文字按钮兜底。
+        unsigned long long (*eraseTexture)(void* user) = nullptr;
+        int (*eraseWidth)(void* user) = nullptr;
+        int (*eraseHeight)(void* user) = nullptr;
     } buildingIcons;
     class PanelManager* manager = nullptr;  // 主面板列出各面板开关用
 };

@@ -232,23 +232,36 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
                                                       * f.mods.costMult[static_cast<size_t>(t)]);
         ImGui::TextUnformatted(buf);
     }
-    // ---- 建筑行（建筑系统 §6.1）：与兵种行**完全同款**的图标网格；与兵种选择互斥。
-    // 布局对齐兵种行：列距 gap 相同、图标尺寸 = (可用宽 − (列数−1)×gap) / 列数 → 同样占满整行。
-    // 列顺序 = **擦除在最左**（对应兵种行最左的"不选"空框），其后依次是各建筑类型。
-    // 代码保持可扩展：列数由 kBuildingTypeCount 推导，多一行/多一列不用改结构。
+    // ---- 建筑行（建筑系统 §6.1）：与兵种行**同尺寸**的图标网格；与兵种选择互斥。
+    // 用户反馈（2026-10-07）：建筑按钮必须与兵种按钮**一样大**——之前按"5 列占满行宽"算尺寸，
+    // 于是每个建筑按钮 ≈ 1.8 倍兵种按钮宽，"几个按钮占了一行"。现直接用兵种行的 iconSize，
+    // 行内按同样的 (iconSize + gap) 步距从左排开，多出的宽度留空。
+    // 列顺序 = **擦除在最左**（对应兵种行最左的"不选"空框），其后依次是各建筑类型；
+    // 擦除图标 = 固定红色 ❌（与地图上的擦除标记同源）。
     const float yBuild = yCost + ImGui::GetTextLineHeight() + scaled(3.0f, uiScaleF);
-    const int kBuildingCols = kBuildingTypeCount + 1;  // 擦除 + 各建筑
-    const float bIconSize =
-        std::max(8.0f, (availW - static_cast<float>(kBuildingCols - 1) * gap)
-                           / static_cast<float>(kBuildingCols));
+    const float bIconSize = iconSize;
     const auto colX = [&](int col) { return x0 + static_cast<float>(col) * (bIconSize + gap); };
     // 最左列 = 擦除（模式，不是 BuildingType）：再点一次退出（Application 处理语义）。
     {
         ImGui::SetCursorPos(ImVec2(colX(0), yBuild));
         const bool selected = (intent.kind == SelectKind::erase);
-        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.9f, 0.4f, 0.3f, 0.6f));
-        if (ImGui::Button("擦除", ImVec2(bIconSize, bIconSize))) req.selectErase = true;
-        if (selected) ImGui::PopStyleColor();
+        const ImVec4 bg =
+            selected ? ImVec4(0.9f, 0.4f, 0.3f, 0.6f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        const unsigned long long etex =
+            ctx.buildingIcons.eraseTexture ? ctx.buildingIcons.eraseTexture(ctx.buildingIcons.user)
+                                           : 0ull;
+        bool clicked = false;
+        if (etex != 0ull) {
+            clicked = ImGui::ImageButton("##erase", static_cast<ImTextureID>(etex),
+                                         ImVec2(bIconSize, bIconSize), ImVec2(0.0f, 0.0f),
+                                         ImVec2(1.0f, 1.0f), bg);
+        } else {
+            // 无贴图（渲染器未就绪/资产缺失）：退化为文字按钮，功能不受影响。
+            if (selected) ImGui::PushStyleColor(ImGuiCol_Button, bg);
+            clicked = ImGui::Button("擦", ImVec2(bIconSize, bIconSize));
+            if (selected) ImGui::PopStyleColor();
+        }
+        if (clicked) req.selectErase = true;
     }
     for (int t = 0; t < kBuildingTypeCount; ++t) {
         ImGui::SetCursorPos(ImVec2(colX(t + 1), yBuild));
@@ -305,15 +318,26 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
         typeName = "擦除";
     }
     if (intent.kind == SelectKind::erase) {
-        std::snprintf(buf, sizeof(buf), "选择 %s · 左键点己方格上的建筑/排队项", typeName.c_str());
+        // 用户反馈（2026-10-07）：擦除模式"看不出在做什么" → 明确写出点击语义 + 队列规模。
+        ImGui::TextUnformatted("选择 擦除 · 左键点己方格：");
+        ImGui::TextWrapped("有排队项 → 直接删除该项；有己方建筑 → 入队拆除（不返还经济）；两者皆无 → 无动作。"
+                           "可擦除的格会有红 ❌。");
     } else if (intent.cityX >= 0.0) {
         // 2026-08-07：意图坐标 = 城市几何中心（可为 .5）→ 保留一位小数。
         std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (%.1f,%.1f)", typeName.c_str(),
                       intent.cityX, intent.cityY);
+        ImGui::TextUnformatted(buf);
     } else {
         std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (未选)", typeName.c_str());
+        ImGui::TextUnformatted(buf);
     }
-    ImGui::TextUnformatted(buf);
+    // 建造队列规模：建筑/擦除模式下显示（队列项在地图上始终半透明渲染，此处给数字口径）。
+    if (intent.kind == SelectKind::building || intent.kind == SelectKind::erase) {
+        std::snprintf(buf, sizeof(buf), "建造队列 %d/%d · 每 tick 结算队首 1 项",
+                      static_cast<int>(f.buildQueue.size()),
+                      static_cast<int>(sim.config().buildingsCfg.queueLimit));
+        ImGui::TextUnformatted(buf);
+    }
     ImGui::TextUnformatted("数字键 1-8 选兵种 · ` 不选 · 点建筑图标放建筑 · 左键点己方城市选产兵城");
 
     // ---- 首都（P15，思路 9.2）：状态 + 指定首都（仅无正式首都时可用）----

@@ -8,9 +8,12 @@
 // 链接期报 "undefined reference to `WinMain'"。
 #define SDL_MAIN_HANDLED
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <string>
+#include <vector>
 
 #include <SDL.h>
 
@@ -24,8 +27,11 @@
 
 using namespace lw;
 
-int main() {
+int main(int argc, char** argv) {
   try {
+    // 可选参数：截图输出路径（给了就在退出前存一张"当前交互状态"的 PNG，供人眼核对；
+    // 无显示器时配 SDL_VIDEODRIVER=offscreen 也能出真图）。
+    const std::string shotPath = argc > 1 ? argv[1] : std::string();
     Options opts;
     // 八个槽位齐全；势力 1 = 玩家（aiId=1），其余默认 AI。
     // 注意 Application 构造会先从 userdata/options.json 读一份 → 这里必须**清空重填**，
@@ -170,6 +176,41 @@ int main() {
     const std::size_t afterErase = sim.faction(fid).buildQueue.size();
     std::printf("erase queued order: before=%zu after=%zu\n", beforeErase, afterErase);
     ok = ok && beforeErase == 1 && afterErase == 0;
+
+    // ---- 场景 D：队列幽灵**始终**渲染 + 擦除红 ❌ 标记（用户反馈 2026-10-07）----
+    // D1：重新排一项，然后切到"选兵种"（非建筑模式）→ 队列规划项仍应被收集为幽灵。
+    app.debugSelectBuilding(static_cast<int>(BuildingType::ammo_depot));
+    app.debugQueueMouseMove(esx, esy);
+    app.debugQueueSyntheticClick(esx, esy);
+    app.debugFrameForTest();
+    const std::size_t queuedAgain = sim.faction(fid).buildQueue.size();
+    {
+        PlayerIntent intent = sim.playerIntent();
+        intent.kind = SelectKind::unit;
+        intent.index = static_cast<int>(ArmyType::normal);
+        sim.setPlayerIntent(intent);
+    }
+    app.debugQueueMouseMove(esx + 8, esy + 8);  // 鼠标离开该格：幽灵只可能来自队列
+    app.debugFrameForTest();
+    const std::vector<int> ghostsUnitMode = app.debugGhostCells();
+    const bool queueGhostVisible =
+        ghostsUnitMode.size() == queuedAgain
+        && std::find(ghostsUnitMode.begin(), ghostsUnitMode.end(), emptyCell) != ghostsUnitMode.end();
+    std::printf("queue ghosts in unit mode: queued=%zu ghosts=%zu visible=%d\n", queuedAgain,
+                ghostsUnitMode.size(), queueGhostVisible ? 1 : 0);
+    // D2：擦除模式下把鼠标移到有排队项的格 → 红 ❌ 标记落在该格。
+    app.debugSelectErase();
+    app.debugQueueMouseMove(esx, esy);
+    app.debugFrameForTest();
+    const int markCell = app.debugEraseMarkCell();
+    std::printf("erase mark: hover=%d mark=%d\n", app.debugHoveredBuildCell(), markCell);
+    ok = ok && queueGhostVisible && markCell == emptyCell;
+
+    if (!shotPath.empty()) {
+        app.debugFrameForTest();  // 先渲染一帧到当前交互状态
+        app.debugSaveScreenshot(shotPath);
+        std::printf("screenshot: %s\n", shotPath.c_str());
+    }
 
     std::printf(ok ? "PASS\n" : "FAIL\n");
     return ok ? 0 : 2;
