@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://landwar.local/texts.schema.json",
+  "title": "Landwar texts.jsonc",
+  "description": "统一文本表覆盖层：全部文案在 data/texts.csv（列 key/category/tag/scope/format/text），本文件仅作 CSV 侧车存在标记，可按 key 覆盖 CSV 行（稀疏覆盖层，与 units/factions/techs 同机制）。运行时校验 Config::validate 是权威（见 .docs/配置说明.md「texts」与 .docs/文本系统扩展.md §1-§4）：key 唯一且为 category.<名字>.<tag> 三段或 .<级别> 四段（scope 列与 key 第 4 段互为照抄）、文本非空；category/tag 必须在注册表内；名字必须来自该 category 的唯一名字来源（tech=techs.jsonc 的 id、buff=BuffType 枚举名、unit=兵种配置名 + 保留名 all），孤儿文案直接失败；scope 只允许科技（级别号 1..该科技级数）；format 与行内 {value:spec} 的原语必须在封闭集合内；模板类条目（template/effects）括号必须配对。预留类别 behavior/rule/ui 暂只校验 category 与 tag（名字域待对应系统落地）。",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": {"^_": {}},
+  "properties": {
+    "texts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "patternProperties": {"^_": {}},
+        "required": ["key", "category", "tag", "text"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 5,
+            "pattern": "^[^.]+\\.[^.]+\\.[^.]+(\\.[^.]+)?$",
+            "description": "三段点分 category.<名字>.<tag>，或四段 category.<名字>.<tag>.<级别>；名字段不含点"
+          },
+          "category": {
+            "type": "string",
+            "enum": ["tech", "buff", "unit", "behavior", "rule", "ui"]
+          },
+          "tag": {
+            "type": "string",
+            "enum": ["desc", "detail", "effects", "template", "displayName", "text"]
+          },
+          "scope": {
+            "type": "string",
+            "pattern": "^[0-9]*$",
+            "description": "可选第 4 段（仅 category=tech）：级别号 1..该科技级数；空 = 对全等级通用。查找顺序：级专用 → 通用。"
+          },
+          "format": {
+            "type": "string",
+            "description": "数值格式原语（仅 category=buff 有意义；空 = 按 BuffKind 兜底）。模板里 {value:spec} 可逐处覆盖。",
+            "enum": ["", "addPercent", "multPercent", "multFactor", "int", "signedInt", "seconds", "times", "raw", "none"]
+          },
+          "text": {"type": "string", "minLength": 1, "description": "文案。可含模板占位符（{value}/{value:spec}/{unit}/调用方变量）与句内着色的内联标记（[up]…[/up]、[down]、[warn]、[dim]、[accent]、[/] 简写、\\[ \\] 转义，嵌套 ≤4；样式名是语义的，不允许写 RGB）。见 .docs/配置说明.md「texts」。"}
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"category": {"const": "tech"}}},
+            "then": {"properties": {"tag": {"enum": ["desc", "detail", "effects"]}}}
+          },
+          {
+            "if": {"properties": {"category": {"const": "buff"}}},
+            "then": {"properties": {"tag": {"const": "template"}}}
+          },
+          {
+            "if": {"properties": {"category": {"const": "unit"}}},
+            "then": {"properties": {"tag": {"const": "displayName"}}}
+          },
+          {
+            "if": {"properties": {"category": {"enum": ["behavior", "rule"]}}},
+            "then": {"properties": {"tag": {"const": "template"}}}
+          },
+          {
+            "if": {"properties": {"category": {"const": "ui"}}},
+            "then": {"properties": {"tag": {"const": "text"}}}
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 // 势力配置：id/name/description/nameColors/color/secondary 已外置到 factions.csv，
 // 本文件只保留各势力的可选字段（unitPreference、buffs）。id 仅作连接键，必须从 0 开始连续。
-// 偏好系数必须 > 0；导出时本文件与 factions.csv 一并复制到 default/。
+// 偏好系数必须 > 0；仓库不保留 default/（打包时生成）；导出时本文件与 factions.csv 一并复制到 default/。
 {
   "factions": [
     {

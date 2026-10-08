@@ -24,9 +24,9 @@ public:
     static bool canPlace(const Simulation& sim, int factionId, BuildingType type, int cellIndex);
     // 入队时的完整校验 = canPlace ∧ 该格不在本势力队列的任何项里（同格重复排队在此拦下）。
     static bool canEnqueue(const Simulation& sim, int factionId, BuildingType type, int cellIndex);
-    // 擦除判定（`Simulation::demolishBuilding` 的入口）：格在界内 ∧ **格属于该势力**
-    //（擦除只作用于己方领土，§6.2）∧ 该格有**己方**建筑。
-    static bool canErase(const Simulation& sim, int factionId, int cellIndex);
+    // 拆除判定（`Simulation::demolishBuilding` 的入口）：格在界内 ∧ **格属于该势力**
+    //（拆除只作用于己方领土，§6.2）∧ 该格有**己方**建筑。
+    static bool canDemolish(const Simulation& sim, int factionId, int cellIndex);
     // 该格是否已在某势力的建造队列中。
     static bool cellQueued(const Faction& faction, int cellIndex);
     // 该格是否有边邻是海（港口放置要求）。
@@ -52,7 +52,7 @@ public:
     static void update(Simulation& sim);
 };
 
-// 拆除对账（SimStage::BuildingReconcile，规格 §3）：消费"待拆建筑"记录。
+// 摧毁对账（SimStage::BuildingReconcile，规格 §3）：消费"待拆建筑"记录。
 // 幂等：无记录时零开销；发现"格已易主但无记录"时 assert（Debug 暴露遗漏路径）+ 兜底拆除
 // （Release 不生成 onDestroy 效果）。
 class BuildingReconcileSystem {

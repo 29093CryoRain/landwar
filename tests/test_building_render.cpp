@@ -120,17 +120,17 @@ TEST(BuildingRender, OffscreenBuildingsCulled) {
         << "保留的是近处那一个";
 }
 
-// 擦除标记（规格 §6.6）：eraseMarkCells 里的每一格一张**整格大小**的白色 ❌；缺省不画。
-TEST(BuildingRender, EraseMarkIsOneCellBig) {
+// 拆除标记（规格 §6.6）：demolishMarkCells 里的每一格一张**整格大小**的白色 ❌；缺省不画。
+TEST(BuildingRender, DemolishMarkIsOneCellBig) {
     BuildingRenderFixture f;
     f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
     const int c = f.cell(50, 50);
-    // 默认（不传 eraseMarkCells）→ 无标记。
-    EXPECT_TRUE(f.renderer.compute(f.map, f.cfg).eraseMarks.empty());
+    // 默认（不传 demolishMarkCells）→ 无标记。
+    EXPECT_TRUE(f.renderer.compute(f.map, f.cfg).demolishMarks.empty());
     const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, /*ghostOwner=*/0,
-                                          /*eraseMarkCells=*/{c});
-    ASSERT_EQ(frame.eraseMarks.size(), 1u);
-    const auto& m = frame.eraseMarks[0];
+                                          /*demolishMarkCells=*/{c});
+    ASSERT_EQ(frame.demolishMarks.size(), 1u);
+    const auto& m = frame.demolishMarks[0];
     EXPECT_EQ(m.type, -1) << "复用 ❌ 哨兵（绘制时走红色纹理）";
     EXPECT_EQ(m.dstW, static_cast<int>(std::lround(f.cam.cellPx())));
     EXPECT_EQ(m.dstH, m.dstW) << "128×128 源图 → 方形";
@@ -140,27 +140,27 @@ TEST(BuildingRender, EraseMarkIsOneCellBig) {
     EXPECT_EQ(m.cy, static_cast<int>(std::lround(f.cam.toScreenY(wy))));
 }
 
-// 擦除标记与 ❌ 覆盖图是**两张独立列表**：擦除模式的悬停格不该被当成"不可建造的幽灵"。
-TEST(BuildingRender, EraseMarkIsSeparateFromInvalidMarks) {
+// 拆除标记与 ❌ 覆盖图是**两张独立列表**：拆除模式的悬停格不该被当成"不可建造的幽灵"。
+TEST(BuildingRender, DemolishMarkIsSeparateFromInvalidMarks) {
     BuildingRenderFixture f;
     f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
     const int c = f.cell(50, 50);
     const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, 0, {c});
     EXPECT_TRUE(frame.invalidMarks.empty());
     EXPECT_TRUE(frame.ghosts.empty());
-    EXPECT_EQ(frame.eraseMarks.size(), 1u);
+    EXPECT_EQ(frame.demolishMarks.size(), 1u);
 }
 
-// 擦除也支持拖拽多选（长期思路 §18"擦除交互与建筑一致"）：多格各一张标记。
-TEST(BuildingRender, EraseMarksForMultipleCells) {
+// 拆除也支持拖拽多选（长期思路 §18"拆除交互与建筑一致"）：多格各一张标记。
+TEST(BuildingRender, DemolishMarksForMultipleCells) {
     BuildingRenderFixture f;
     f.cam.zoomAt(2175.0 / 2, 1425.0 / 2, 2.0);
     const int a = f.cell(50, 50);
     const int b = f.cell(51, 50);
     const auto frame = f.renderer.compute(f.map, f.cfg, {}, {}, {}, {}, 0, {a, b});
-    ASSERT_EQ(frame.eraseMarks.size(), 2u);
-    EXPECT_NE(frame.eraseMarks[0].cx, frame.eraseMarks[1].cx);
-    EXPECT_EQ(frame.eraseMarks[0].dstW, frame.eraseMarks[1].dstW);
+    ASSERT_EQ(frame.demolishMarks.size(), 2u);
+    EXPECT_NE(frame.demolishMarks[0].cx, frame.demolishMarks[1].cx);
+    EXPECT_EQ(frame.demolishMarks[0].dstW, frame.demolishMarks[1].dstW);
 }
 
 // 墓碑（已拆除）不生成绘制项。

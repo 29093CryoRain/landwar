@@ -25,7 +25,7 @@ namespace lw {
 namespace {
 using Json = nlohmann::json;
 
-constexpr int kSnapshotVersion = 17;  // v17：建造事项去掉 kind（擦除不再入队 → 记录为 3 元组，规格 §6.6）
+constexpr int kSnapshotVersion = 17;  // v17：建造事项去掉 kind（拆除不再入队 → 记录为 3 元组，规格 §6.6）
                                       // v16：建筑注册表 + 每势力建筑事项队列（建筑系统 §4.1）
                                       // v14：盟友 allianceId；v11：三种规则密铺统一使用周期块索引
                                       // v12：map.rivers（河流系统 §5.3）
@@ -281,7 +281,7 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
         if (!faction["buildQueue"].is_array() || !faction["buildingCount"].is_number_integer())
             return fail("bad faction buildQueue");
         for (const auto& order : faction["buildQueue"]) {
-            // v17：3 元组 {type, cellIndex, facingRad}（kind 已删除：擦除直接生效，不入队）。
+            // v17：3 元组 {type, cellIndex, facingRad}（kind 已删除：拆除直接生效，不入队）。
             if (!order.is_array() || order.size() != 3) return fail("bad build order record");
             if (!order[0].is_number_integer() || !order[1].is_number_integer())
                 return fail("bad build order integer");

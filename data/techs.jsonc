@@ -1,7 +1,8 @@
-// 科技配置：id/name/desc 已外置到 techs.csv，本文件只保留全局标量（阈值、点数系数等）
+// 科技配置：id/name 已外置到 techs.csv；描述性文案（desc/detail）在统一文本表 texts.csv
+// （key=tech.<id>.desc / tech.<id>.detail）。本文件只保留全局标量（阈值、点数系数等）
 // 与每个科技的 levels（等级累计效果）和 preferenceUnits。id 仅作连接键。
 // levels[i] 是第 i+1 级的**一组**累计效果（数组的数组；一级可多条，如"密集防御"= 造价 + 禁征服）；
-// magnitude 必须为有限数；导出时本文件与 techs.csv 一并复制到 default/。
+// magnitude 必须为有限数；仓库不保留 default/（打包时生成）；导出时本文件与 techs.csv 一并复制到 default/。
 {
   "tech": {
     "_comment": "P8 科技系统（思路'科技细节'）。科技点=城市产出；到阈值清空+科研机会、阈值+thresholdStep。levels[i]=第i+1级的一组累计效果；preferenceUnits=每级默认 AI 兵种偏好加成。",

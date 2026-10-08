@@ -1,0 +1,9 @@
+// texts.jsonc — 统一文本表的存在标记（2026-10）。
+// 全部文案在 texts.csv，本文件不承载字段；保留它表示"texts 段由 CSV 侧车供数"
+// （与 units/factions/techs 的稀疏覆盖层同一机制）。
+// 若将来某条文本需要临时手改，可在此写 {"texts": [{"key": "...", ...}]} 按 key 覆盖 CSV 行。
+// 校验（Config::validate）是双向的：category/tag 必须在注册表内、名字必须来自该类别唯一名字来源，
+// 孤儿文案会直接让 --validate-config 失败（见 .docs/文本系统扩展.md §4）。
+{
+  "_comment": "文本表由 texts.csv 提供；本文件仅作 CSV 侧车标记。"
+}

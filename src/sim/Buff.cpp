@@ -4,7 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <string>
+#include <string_view>
+
+#include <spdlog/spdlog.h>
+
+#include "core/TextFormat.h"
 
 namespace lw {
 
@@ -41,6 +47,17 @@ void forParam(int param, Fn&& fn) {
 }  // namespace
 
 BuffKind buffKind(BuffType t) { return kindOf(t); }
+
+// 迁移前的显示口径 → 格式原语（数据未给 format 时的兜底；改这里等于改显示，须同步对照测试）。
+std::string defaultFormatSpec(BuffType t) {
+    switch (kindOf(t)) {
+        case BuffKind::Multiplicative: return "multPercent";
+        case BuffKind::Count: return "signedInt";
+        case BuffKind::Feature: return "none";
+        case BuffKind::Additive:
+        default: return "addPercent";
+    }
+}
 
 FactionMods computeMods(const std::vector<Buff>& buffs) {
     FactionMods m;  // 默认初始化即各恒等（加算 1.0、乘算 1.0、条数 0）
@@ -127,29 +144,91 @@ std::vector<Buff> techBuffs(const Config& cfg, const std::vector<int>& levels) {
     return out;
 }
 
-// 数值文案（科研弹窗/科技面板用）：加算按 m*100、乘算按 (m-1)*100 取整，
-// 如 +30%、-10%，条数 "+N"（如 +2）。
+// 数值文案（科研弹窗/科技面板用）：按兜底原语渲染（加算 +m%、乘算 (m-1)%、条数 +N）。
+// 保持旧签名：数据未给 format / 程序化配置时仍走这里。
 std::string buffValueText(BuffType type, double magnitude) {
-    char buf[32];
-    switch (kindOf(type)) {
-        case BuffKind::Feature:
-            // 布尔特性无数值：给可读短语（科研弹窗与面板共用）。
-            if (type == BuffType::UnitNoEnemyConquer) return "失去敌方占领";
-            return "特性";
-        case BuffKind::Count: {
-            std::snprintf(buf, sizeof(buf), "+%d", static_cast<int>(magnitude));
-            break;
-        }
-        case BuffKind::Multiplicative:
-        case BuffKind::Additive:
-        default: {
-            const double delta = buffKind(type) == BuffKind::Additive ? magnitude : magnitude - 1.0;
-            const int pct = static_cast<int>(std::lround(delta * 100.0));
-            std::snprintf(buf, sizeof(buf), "%s%d%%", pct >= 0 ? "+" : "", pct);
-            break;
+    // 兜底原语集合不含 seconds，tickRate 传 0（formatValue 内部按 60 兜底，不影响结果）。
+    return formatValue(defaultFormatSpec(type), magnitude, 0.0);
+}
+
+namespace {
+
+// 该 BuffType 的显示原语：texts 行的 format 列优先，缺省按 BuffKind 兜底（迁移前口径）。
+std::string buffFormatSpec(const Config& cfg, BuffType type) {
+    const std::string key = "buff." + buffTypeName(type) + ".template";
+    const Config::TextEntry* entry = cfg.textEntry(key);
+    return (entry != nullptr && !entry->format.empty()) ? entry->format : defaultFormatSpec(type);
+}
+
+}  // namespace
+
+std::string buffValueText(const Config& cfg, const BuffDef& buff) {
+    return formatValue(buffFormatSpec(cfg, buff.type), buff.magnitude, cfg);
+}
+
+TextVars buffTextVars(const Config& cfg, const BuffDef& buff) {
+    TextVars vars;
+    vars.hasValue = true;
+    vars.value = buff.magnitude;
+    vars.formatSpec = buffFormatSpec(cfg, buff.type);
+    // {unit} 的默认文本：param=-1（全兵种）取 texts 的 unit.all.displayName，缺键为空串。
+    vars.unitText = buff.param >= 0 ? cfg.unitDisplayName(buff.param) : cfg.unitAllDisplayName();
+    return vars;
+}
+
+std::string buffText(const Config& cfg, const BuffDef& buff, const TextVars& vars) {
+    const std::string key = "buff." + buffTypeName(buff.type) + ".template";
+    const Config::TextEntry* entry = cfg.textEntry(key);
+    if (entry == nullptr) return buffValueText(buff.type, buff.magnitude);  // 文本表缺省 → 纯数值
+    std::string error;
+    std::string out = renderTemplate(entry->text, vars, cfg, &error);
+    if (!error.empty()) spdlog::warn("texts key '{}': {}", entry->key, error);
+    return out;
+}
+
+std::string buffText(const Config& cfg, const BuffDef& buff) {
+    return buffText(cfg, buff, buffTextVars(cfg, buff));
+}
+
+std::vector<RichSeg> effectLineSegments(const Config& cfg, const BuffDef& buff,
+                                        const BuffDef* oldBuff) {
+    // 用哨兵顶替 {value}：模板照常渲染，之后按哨兵切分就能精确标出"数值"片段。
+    const std::string kValueSentinel(1, '\x01');
+    TextVars vars = buffTextVars(cfg, buff);
+    vars.lookup = [&kValueSentinel](std::string_view name) -> std::optional<std::string> {
+        return name == "value" ? std::optional<std::string>(kValueSentinel) : std::nullopt;
+    };
+    const std::string rendered = buffText(cfg, buff, vars);
+    const std::string value = buffValueText(cfg, buff);
+
+    std::vector<RichSeg> out;
+    const auto append = [&out](std::string text, RichStyle style) {
+        if (text.empty()) return;
+        if (!out.empty() && out.back().style == style) out.back().text += text;
+        else out.push_back({std::move(text), style});
+    };
+    std::string error;
+    for (const RichSeg& seg : parseRichText(rendered, &error)) {
+        size_t pos = 0;
+        while (true) {
+            const size_t at = seg.text.find(kValueSentinel, pos);
+            if (at == std::string::npos) {
+                append(seg.text.substr(pos), seg.style);
+                break;
+            }
+            append(seg.text.substr(pos, at - pos), seg.style);
+            append(value, RichStyle::Up);  // 新值/当前值：绿
+            pos = at + kValueSentinel.size();
         }
     }
-    return std::string(buf);
+    if (!error.empty()) spdlog::warn("buff '{}': {}", buffTypeName(buff.type), error);
+    // 旧值（升级对比）：只在"有数值可显示"时补，特性句（无数值）不出现空的"（旧 ）"。
+    if (oldBuff != nullptr && !value.empty()) {
+        append("（旧 ", RichStyle::Base);
+        append(buffValueText(cfg, *oldBuff), RichStyle::Down);  // 旧值：黄
+        append("）", RichStyle::Base);
+    }
+    return out;
 }
 
 std::vector<Buff> initialFactionBuffs(const Config::Faction& def) {

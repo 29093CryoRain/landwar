@@ -226,18 +226,18 @@ void Application::debugSelectBuilding(int buildingType) {
     cancelPendingPlacement();
 }
 
-void Application::debugSelectErase() {
+void Application::debugSelectDemolish() {
     PlayerIntent intent = sim_.playerIntent();
-    intent.kind = SelectKind::erase;
+    intent.kind = SelectKind::demolish;
     intent.index = -1;
     sim_.setPlayerIntent(intent);
     cancelPendingPlacement();
 }
 
 std::vector<int> Application::debugGhostCells() const {
-    std::vector<int> cells, types, eraseMarkCells;
+    std::vector<int> cells, types, demolishMarkCells;
     std::vector<char> invalid;
-    collectBuildingGhosts(cells, types, invalid, eraseMarkCells);
+    collectBuildingGhosts(cells, types, invalid, demolishMarkCells);
     return cells;
 }
 
@@ -247,11 +247,26 @@ std::vector<render::BuildingRenderer::ArrowRequest> Application::debugArrows() c
     return arrows;
 }
 
-std::vector<int> Application::debugEraseMarkCells() const {
-    std::vector<int> cells, types, eraseMarkCells;
+std::vector<render::BuildingRenderer::Sprite> Application::debugArrowSprites() const {
+    std::vector<render::BuildingRenderer::Sprite> out;
+    if (!buildingRenderer_) return out;
+    std::vector<int> ghostCells, ghostTypes, demolishMarkCells;
+    std::vector<char> invalidFlags;
+    collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, demolishMarkCells);
+    std::vector<render::BuildingRenderer::ArrowRequest> arrows;
+    collectBuildingArrows(arrows);
+    // 与 renderFrame 的 draw(...) 完全同一组参数 → 得到的就是这一帧真正会画的箭头 sprite。
+    const render::BuildingRenderer::Frame frame = buildingRenderer_->compute(
+        sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags, arrows, playerFactionId(),
+        demolishMarkCells);
+    return frame.arrows;
+}
+
+std::vector<int> Application::debugDemolishMarkCells() const {
+    std::vector<int> cells, types, demolishMarkCells;
     std::vector<char> invalid;
-    collectBuildingGhosts(cells, types, invalid, eraseMarkCells);
-    return eraseMarkCells;
+    collectBuildingGhosts(cells, types, invalid, demolishMarkCells);
+    return demolishMarkCells;
 }
 
 void Application::debugQueueSyntheticClick(int x, int y) {
@@ -395,7 +410,7 @@ void Application::applyInputs() {
     if (a.reloadConfig) reloadConfig();
     if (a.reloadPalette) reloadPalette();  // F7：双色调色板热重载（不重建模拟，⑫）
 
-    // ---- 建筑系统 §6：放置/擦除交互（须在 pickSelection 之后、updatePlayerIntent 之前）----
+    // ---- 建筑系统 §6：放置/拆除交互（须在 pickSelection 之后、updatePlayerIntent 之前）----
     updateBuildingInteraction();
 
     // ---- 玩家意图（P2）：兵种键/城市点击/悬停城/校验（须在 pickSelection 之后）----
@@ -427,13 +442,13 @@ void Application::renderFrame() {
     if (buildingRenderer_) {
         std::vector<int> ghostCells, ghostTypes;
         std::vector<char> invalidFlags;
-        std::vector<int> eraseMarkCells;
-        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, eraseMarkCells);
+        std::vector<int> demolishMarkCells;
+        collectBuildingGhosts(ghostCells, ghostTypes, invalidFlags, demolishMarkCells);
         // 方向箭头：只按"建筑详细信息"的时机渲染（长期思路 §12/§13/§16）——见 collectBuildingArrows。
         std::vector<render::BuildingRenderer::ArrowRequest> arrows;
         collectBuildingArrows(arrows);
         buildingRenderer_->draw(sim_.map(), sim_.config(), ghostCells, ghostTypes, invalidFlags,
-                               arrows, playerFactionId(), eraseMarkCells);
+                               arrows, playerFactionId(), demolishMarkCells);
     }
     armyRenderer_->draw(sim_);  // （2026-08 废除环绕：仅主位置单绘制）
     projectileRenderer_->draw(sim_);  // P9：子弹（兵上、特效下）
@@ -523,20 +538,20 @@ void Application::renderFrame() {
         auto* app = static_cast<Application*>(user);
         return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->iconHeight(type) : 0;
     };
-    pctx.buildingIcons.eraseTexture = [](void* user) -> unsigned long long {
+    pctx.buildingIcons.demolishTexture = [](void* user) -> unsigned long long {
         auto* app = static_cast<Application*>(user);
         if (app == nullptr || !app->buildingRenderer_) return 0ull;
-        SDL_Texture* tex = app->buildingRenderer_->eraseIconTexture();
+        SDL_Texture* tex = app->buildingRenderer_->demolishIconTexture();
         return tex == nullptr ? 0ull : static_cast<unsigned long long>(
                                         reinterpret_cast<std::uintptr_t>(tex));
     };
-    pctx.buildingIcons.eraseWidth = [](void* user) {
+    pctx.buildingIcons.demolishWidth = [](void* user) {
         auto* app = static_cast<Application*>(user);
-        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->eraseIconWidth() : 0;
+        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->demolishIconWidth() : 0;
     };
-    pctx.buildingIcons.eraseHeight = [](void* user) {
+    pctx.buildingIcons.demolishHeight = [](void* user) {
         auto* app = static_cast<Application*>(user);
-        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->eraseIconHeight() : 0;
+        return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->demolishIconHeight() : 0;
     };
     pctx.manager = &panels_;
     panels_.draw(pctx);  // P3：主面板（固定左侧）+ 各可见可移动面板
@@ -560,13 +575,13 @@ void Application::renderFrame() {
     if (req.techChosen) {  // P8：玩家科研选择 → 结算（-1=跳过）+ 恢复暂停
         if (sim_.choosePlayerTech(req.techIndex)) paused_ = false;
     }
-    // 建筑系统 §6.1：选择类别互斥 —— 兵种 / 建筑 / 擦除，同一时刻最多选其中一种。
-    // 同一帧内的优先级：建筑/擦除 > 兵种/不选（面板一次只会设一项，顺序仅为确定性）。
-    if (req.selectErase) {
+    // 建筑系统 §6.1：选择类别互斥 —— 兵种 / 建筑 / 拆除，同一时刻最多选其中一种。
+    // 同一帧内的优先级：建筑/拆除 > 兵种/不选（面板一次只会设一项，顺序仅为确定性）。
+    if (req.selectDemolish) {
         PlayerIntent intent = sim_.playerIntent();
-        // 再点一次擦除 → 退出擦除模式（回到不选）。
-        const bool wasErase = (intent.kind == SelectKind::erase);
-        intent.kind = wasErase ? SelectKind::none : SelectKind::erase;
+        // 再点一次拆除 → 退出拆除模式（回到不选）。
+        const bool wasDemolish = (intent.kind == SelectKind::demolish);
+        intent.kind = wasDemolish ? SelectKind::none : SelectKind::demolish;
         intent.index = -1;
         sim_.setPlayerIntent(intent);
         cancelPendingPlacement();
@@ -679,7 +694,7 @@ void Application::pickSelection() {
     selection_.kind = app::Selection::Kind::None;
 }
 
-// ---- 建筑系统 §6：玩家放置/擦除交互 ----
+// ---- 建筑系统 §6：玩家放置/拆除交互 ----
 
 int Application::hoveredBuildCell() const {
     // ImGui 捕获鼠标（面板/弹窗上）→ 不算指向地图格（规格 §6.4）。
@@ -700,13 +715,16 @@ bool Application::buildingNeedsFacing(int type) const {
 void Application::cancelPendingPlacement() {
     pendingPlaceCells_.clear();
     aiming_ = false;
+    aimFlyStartMs_ = 0;  // 连同"飞离"起点一起复位：下次进入定向态必须重新计时
 }
 
 void Application::updateBuildingInteraction() {
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
+    // 本次手势是否已经采纳过格（决定"松手那一帧"要不要用松手位置补一格，见下面的手势累积）。
+    bool gestureAddedCells = false;
     const PlayerIntent& intent = sim_.playerIntent();
-    if (intent.kind != SelectKind::building && intent.kind != SelectKind::erase) {
+    if (intent.kind != SelectKind::building && intent.kind != SelectKind::demolish) {
         // 退出建筑模式 → 清掉未完成的放置状态。
         cancelPendingPlacement();
         return;
@@ -724,12 +742,20 @@ void Application::updateBuildingInteraction() {
     const bool released = a.leftUp || a.click;
     // 选格手势（按下→拖拽→松手）期间累积"鼠标扫过的格"，顺序 = 鼠标落点顺序（长期思路 §9）。
     // 起点 = 按下那一帧的所在格；之后每帧把"上一帧位置 → 这一帧位置"之间的格补上。
+    // **松手那一帧的取格**：只有当本次手势在"按下/拖拽"阶段**一个格都没采纳**时（单击：按下与松开
+    // 落在同一帧，例如合成点击）才用松手位置补一格；否则会把已采纳过的那一格再 append 一遍
+    //（去重后集合不变，但"这段手势采纳了几个格"就没法当不变量断言了）。两种情形都只采纳一次。
     // **定向态绝不累积**：规格 §6.3/长期思路 §16 规定第二阶段只定方向，不再改待放置列表
     //（曾经的 bug：累积跑在两段式判断之外，"定方向"的落点格也被排进了队列 → 两次点击发两个请求）。
-    if ((pressed || released) && !(needsFacing && aiming_)) {
+    const bool releasedNow = a.click || a.leftUp;
+    const bool addOnPress = pressed && !releasedNow;
+    const bool addOnRelease = releasedNow && !gestureAddedCells;
+    if ((addOnPress || addOnRelease) && !(needsFacing && aiming_)) {
         const double fromX = a.leftDown ? mouseWX : lastMouseWorldX_;
         const double fromY = a.leftDown ? mouseWY : lastMouseWorldY_;
+        const std::size_t before = pendingPlaceCells_.size();
         appendMousePath(pendingPlaceCells_, fromX, fromY, mouseWX, mouseWY);
+        gestureAddedCells = gestureAddedCells || pendingPlaceCells_.size() > before;
     }
     lastMouseWorldX_ = mouseWX;
     lastMouseWorldY_ = mouseWY;
@@ -745,15 +771,24 @@ void Application::updateBuildingInteraction() {
                 std::erase_if(pendingPlaceCells_, [&](int cell) {
                     return !BuildingRules::canEnqueue(sim_, playerFid, type, cell);
                 });
-                // 还有合法格 → 进②定向态；一个不剩 → 停在①（幽灵已随列表清空而消失）。
-                if (!pendingPlaceCells_.empty()) aiming_ = true;
+                // 还有合法格 → 进②定向态，并**在这里就启动"飞离"**：进入定向态本身也该看到箭头
+                // 从建筑中心滑出去（否则箭头只在"按下→松开"之间那 100ms 里动，玩家根本看不见）。
+                // 只在**动画未武装**时取起点（`aimFlyStartMs_ == 0`）：已经飞过一次又回到阶段①
+                // 重选格的情况下，不该把已飞出去的箭头再拽回中心重来。
+                if (!pendingPlaceCells_.empty()) {
+                    aiming_ = true;
+                    if (aimFlyStartMs_ == 0) aimFlyStartMs_ = SDL_GetTicks64();
+                }
             }
             return;
         }
-        if (a.leftDown) aimFlyStartMs_ = SDL_GetTicks64();  // 第二段按下 → 箭头开始飞离
+        // 定向态：**不再重复播放"飞离"**（用户 2026-10-07 定夺：进入定向态已经飞过一次，按下鼠标
+        // 只是拖出方向；此前按下会重取起点 → 箭头先缩回中心再飞出来，看着像闪一下）。
         // 定向态：松手点离**锚点格**（第一个已选格）中心足够远才算"指定了方向"；否则保持定向态
         //（"在原地再点一下"不该以一个近乎随机的朝向入队）。判定用世界单位，与缩放/密铺无关。
         if (!released) return;
+        // 阶段②的这次松手到此为止（无论定下方向、还是"太近→继续定向"），本轮"飞离"动画都结束：
+        // 清掉起点 → offset 不再随时间推进；下次（重新）进入定向态时重新计时。
         aimFlyStartMs_ = 0;
         double ax = 0.0, ay = 0.0;
         sim_.map().cellCenter(pendingPlaceCells_[0], ax, ay);
@@ -775,15 +810,15 @@ void Application::updateBuildingInteraction() {
         return;
     }
 
-    // ---- 不需方向的建筑 / 擦除：**同一套交互**（长期思路 §18"擦除只是玩家交互类似于建筑"）----
+    // ---- 不需方向的建筑 / 拆除：**同一套交互**（长期思路 §18"拆除只是玩家交互类似于建筑"）----
     // 点击 = 一格；按住拖拽 = 鼠标扫过的每一格（顺序 = 鼠标落点顺序），松手时统一应用。
-    //   建筑：逐格入队；擦除：逐格"队列中有建造项 → 删除该项（优先级高于建筑）；有己方建筑 →
+    //   建筑：逐格入队；拆除：逐格"队列中有建造项 → 删除该项（优先级高于建筑）；有己方建筑 →
     //   立即拆除；两者皆无 → 无动作"，均不返还经济（规格 §6.6）。
-    if (intent.kind == SelectKind::building || intent.kind == SelectKind::erase) {
+    if (intent.kind == SelectKind::building || intent.kind == SelectKind::demolish) {
         if (released) {
             for (int cell : pendingPlaceCells_) {
-                if (intent.kind == SelectKind::erase) {
-                    if (!sim_.eraseQueuedOrder(playerFid, cell)) sim_.demolishBuilding(playerFid, cell);
+                if (intent.kind == SelectKind::demolish) {
+                    if (!sim_.demolishQueuedOrder(playerFid, cell)) sim_.demolishBuilding(playerFid, cell);
                 } else {
                     sim_.enqueueBuildOrder(
                         playerFid,
@@ -823,19 +858,19 @@ void Application::appendMousePath(std::vector<int>& out, double fromX, double fr
 // 收集幽灵 + 标记（规格 §6.4/§6.6）：
 //   1) **队列规划项**（本势力 buildQueue 中未建成的 Build 项）：**始终**半透明渲染
 //      （长期思路："队列中未解决的建筑建造请求，将建筑半透明渲染"）——与当前选中什么无关，
-//      否则玩家在擦除/选兵种时看不到自己排了什么（用户反馈"擦除看不出在做什么"）。
+//      否则玩家在拆除/选兵种时看不到自己排了什么（用户反馈"拆除看不出在做什么"）。
 //      这些项按**结算口径**（canPlace，不含队列成员资格）判 ❌：❌ 表示"轮到它时会被丢弃"。
 //   2) 预放置幽灵：仅选中建筑时。鼠标所指格（或需方向建筑的已选格），按**入队口径**
 //      （canEnqueue，含队列成员资格）判 ❌：❌ 表示"这一击不会入队"。
-//   3) 擦除标记：擦除模式下鼠标所指且该格有可擦除对象（队列项或己方建筑）→ ❌
+//   3) 拆除标记：拆除模式下鼠标所指且该格有可拆除对象（队列项或己方建筑）→ ❌
 //      （与"不可建造"同一张白色 ❌，用户定夺"换成预放置不可放时渲染的白色 ×"）。
 void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
                                        std::vector<char>& invalid,
-                                       std::vector<int>& eraseMarkCells) const {
+                                       std::vector<int>& demolishMarkCells) const {
     cells.clear();
     types.clear();
     invalid.clear();
-    eraseMarkCells.clear();
+    demolishMarkCells.clear();
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
     const PlayerIntent& intent = sim_.playerIntent();
@@ -848,21 +883,21 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
                                   ? 0
                                   : 1);
     }
-    if (intent.kind == SelectKind::erase) {
-        // 擦除标记：待擦除的格 = 拖拽手势扫过的格（pendingPlaceCells_）+ 悬停格；只标"真的有
-        // 可擦除对象"的格（队列项优先，与点击语义一致：先删排队项，再考虑已建成建筑）。
-        const auto erasable = [&](int cell) {
+    if (intent.kind == SelectKind::demolish) {
+        // 拆除标记：待拆除的格 = 拖拽手势扫过的格（pendingPlaceCells_）+ 悬停格；只标"真的有
+        // 可拆除对象"的格（队列项优先，与点击语义一致：先删排队项，再考虑已建成建筑）。
+        const auto demolishable = [&](int cell) {
             return BuildingRules::cellQueued(sim_.faction(playerFid), cell)
-                   || BuildingRules::canErase(sim_, playerFid, cell);
+                   || BuildingRules::canDemolish(sim_, playerFid, cell);
         };
         for (int cell : pendingPlaceCells_) {
-            if (cell >= 0 && erasable(cell)) eraseMarkCells.push_back(cell);
+            if (cell >= 0 && demolishable(cell)) demolishMarkCells.push_back(cell);
         }
         const int hover = hoveredBuildCell();
-        if (hover >= 0 && erasable(hover)
-            && std::find(eraseMarkCells.begin(), eraseMarkCells.end(), hover)
-                   == eraseMarkCells.end()) {
-            eraseMarkCells.push_back(hover);
+        if (hover >= 0 && demolishable(hover)
+            && std::find(demolishMarkCells.begin(), demolishMarkCells.end(), hover)
+                   == demolishMarkCells.end()) {
+            demolishMarkCells.push_back(hover);
         }
         return;
     }
@@ -887,61 +922,74 @@ void Application::collectBuildingGhosts(std::vector<int>& cells, std::vector<int
 // 收集方向箭头（规格 §7 + 长期思路 §12/§13/§16）。箭头是"建筑详细信息"的一部分，只在
 // 它的渲染时机画，**不是**每座已建成建筑常显：
 //   ① 点选建筑时：被点选的格上有需方向建筑 → 画它的真实朝向（任何势力都画，规格 §6.5）；
-//      **规划中**（已在队列、尚未落地）的建造项同样画它的朝向（用户要求：点选规划地块也要有详细渲染）；
-//   ② 玩家预放置时：需方向建筑选中期间，悬停格（还没选格）或全部已选格 → 每格一个箭头，
-//      方向 = 该格中心 → 当前鼠标位置（实时更新；多格时为"指向同一点的不同方向箭头"）。
-//      定向态（第二段）按下鼠标时，箭头沿自身方向在 0.3s 内匀减速滑到 buildingDef.arrowRadius
-//      （用户定的表现：只作用在半径上，与方向无关）。
+//      **规划中**（已在队列、尚未落地）的建造项同样画它的朝向（用户要求：点选规划地块也要有详细渲染）。
+//      **位置与②一致**：同样停在 `arrowRadius` 上（用户 2026-10-07："两处渲染效果应同步"）。
+//   ② 玩家预放置时：需方向建筑选中期间，**只有"已选格里的合法格"**（阶段①点选/拖选出来、
+//      已进入 `pendingPlaceCells_` 且 `canEnqueue` 放行的格）才画箭头——每格一个，方向 = 该格中心
+//      → 当前鼠标位置（实时更新；多格时为"指向同一点的不同方向箭头"）。**鼠标只是悬停在某格上
+//      （还没点选）不画箭头**（用户 2026-10-07 定夺："鼠标悬停时不应渲染箭头"）；**阶段①选中的
+//      非法格也不画箭头**（它们保持白 ❌ 现状，等阶段①松手时被剔除，用户反馈三）。
+//      阶段① offset = 0（贴格中心）；**进入定向态时一次性飞离**，沿自身方向在 0.3s 内匀减速滑到
+//      buildingDef.arrowRadius 并**停在那里**（定向态里再按鼠标不会重新播放）。
 void Application::collectBuildingArrows(
     std::vector<render::BuildingRenderer::ArrowRequest>& arrows) const {
     const Map& map = sim_.map();
     const Config& cfg = sim_.config();
     // ① 点选建筑（含"规划中"的队列项）。
+    //    **两处渲染效果必须同步**（用户 2026-10-07）：点选时画出的方向箭头和预放置时一样，
+    //    也要停在 `arrowRadius` 上（不是贴在格中心），否则同一个"建筑详细信息箭头"在两种时机
+    //    位置不一致（点选时看着"没飞"）。
     if (selection_.kind == app::Selection::Kind::Cell && selection_.cellIndex >= 0
         && selection_.cellIndex < map.cellCount()) {
         const MapCell& cell = map.atIndex(selection_.cellIndex);
         if (cell.buildingId >= 0) {
             const Building& b = map.building(cell.buildingId);
             if (cfg.buildingDef(b.type).needsFacing)
-                arrows.push_back({b.cellIndex, b.facingRad, b.ownerId, 0.0});
+                arrows.push_back(
+                    {b.cellIndex, b.facingRad, b.ownerId, cfg.buildingDef(b.type).arrowRadius});
         } else {
             // 该格在某个势力的建造队列里（同格重复入队会被拒 → 最多一个）→ 用队列项的朝向。
             for (int id = 0; id < sim_.factionCount() && arrows.empty(); ++id) {
                 for (const BuildOrder& order : sim_.faction(id).buildQueue) {
                     if (order.cellIndex != selection_.cellIndex) continue;
                     if (!cfg.buildingDef(order.type).needsFacing) break;
-                    arrows.push_back({order.cellIndex, order.facingRad, id, 0.0});
+                    arrows.push_back({order.cellIndex, order.facingRad, id,
+                                      cfg.buildingDef(order.type).arrowRadius});
                     break;
                 }
             }
         }
     }
-    // ② 预放置（悬停 / 已选格）+ 定向态的"飞离"动画。
+    // ② 需方向建筑的预放置：**已选格里的合法格** + 定向态的"飞离"动画。
+    //    **悬停格不画箭头**（用户 2026-10-07："鼠标悬停时不应渲染箭头"）：没有已选格就直接返回，
+    //    悬停时只保留 §6.4 的半透明幽灵（+ 不可建造的白 ❌）。
     const int playerFid = playerFactionId();
     if (playerFid <= 0) return;
     const PlayerIntent& intent = sim_.playerIntent();
     if (intent.kind != SelectKind::building || !buildingNeedsFacing(intent.index)) return;
-    std::vector<int> previewCells;
-    if (!pendingPlaceCells_.empty()) {
-        previewCells = pendingPlaceCells_;
-    } else {
-        const int hover = hoveredBuildCell();
-        if (hover >= 0) previewCells.push_back(hover);
-    }
-    if (previewCells.empty()) return;
+    if (pendingPlaceCells_.empty()) return;
+    const BuildingType arrowType = static_cast<BuildingType>(intent.index);
+    // 定向态按下鼠标后，箭头沿自身方向在 0.3s 内匀减速滑到 arrowRadius：s(u) = R(2u − u²)
+    //（初速 2R/T、末速 0）。阶段①（还没进入定向态）恒为 0 = 停在建筑中心。
+    //
+    // 这是**纯渲染动画**：只用真实时钟、不推进模拟、不消耗 sim RNG。因此它**在暂停时照常推进**
+    //（用户 2026-10-07 明确要求："它不消耗 RNG，请允许其在暂停时也有动画"）。`run()` 的每轮循环
+    // 都调 applyInputs + renderFrame（暂停只跳过 sim_.tick），这里每帧按 SDL_GetTicks64 重算 offset，
+    // 所以暂停不会冻结动画。**不要把 elapsed 改成跟 tick/暂停绑定**（那样暂停时动画会卡住）。
     double offset = 0.0;
     if (aiming_ && aimFlyStartMs_ != 0) {
-        const double radius =
-            cfg.buildingDef(static_cast<BuildingType>(intent.index)).arrowRadius;
-        const double elapsedSec =
-            static_cast<double>(SDL_GetTicks64() - aimFlyStartMs_) / 1000.0;
+        const double radius = cfg.buildingDef(arrowType).arrowRadius;
+        const double elapsedSec = static_cast<double>(SDL_GetTicks64() - aimFlyStartMs_) / 1000.0;
         const double u = std::clamp(elapsedSec / kArrowFlySeconds, 0.0, 1.0);
-        offset = radius * (2.0 * u - u * u);  // 匀减速：初速 2R/T，末速 0
+        offset = radius * (2.0 * u - u * u);
     }
     const app::InputActions& a = input_.actions();
     const double mouseWX = camera_.toWorldX(a.mouseX);
     const double mouseWY = camera_.toWorldY(a.mouseY);
-    for (int cell : previewCells) {
+    for (int cell : pendingPlaceCells_) {
+        // 阶段①选中的非法格**不画箭头**（保持"半透明 + 白 ❌"的现状，等松手剔除；用户反馈三）。
+        // 定向态里剩下的本就都是阶段①松手时校验过的合法格；领土变化时按同一口径重新判定。
+        if (!BuildingRules::canEnqueue(sim_, playerFid, arrowType, cell)) continue;
         double wx = 0.0, wy = 0.0;
         map.cellCenter(cell, wx, wy);
         arrows.push_back({cell, std::atan2(mouseWY - wy, mouseWX - wx), playerFid, offset});
@@ -1059,9 +1107,9 @@ void Application::updatePlayerIntent() {
 
     // 城市点击：P15"指定首都"模式（且玩家无正式首都）→ 指定候补新都（立即迁都态下 CapitalSystem
     // 下一 tick 迁都）；否则选为产兵城（意图存中心坐标）。
-    // 建筑系统 §6.2：选中建筑/擦除时城市点击不参与（交互只作用于己方领土，且不改产兵城）。
+    // 建筑系统 §6.2：选中建筑/拆除时城市点击不参与（交互只作用于己方领土，且不改产兵城）。
     if (a.click && hitCityId >= 0 && intent.kind != SelectKind::building
-        && intent.kind != SelectKind::erase) {
+        && intent.kind != SelectKind::demolish) {
         if (capitalDesignationMode_ && sim_.faction(playerFid).capitalState.capitalCityId < 0) {
             // 交互（用户建议）：指定成功（点击可行的己方城）→ 退出"指定首都"状态。
             if (sim_.setDesignatedCapital(playerFid, hitCityId)) capitalDesignationMode_ = false;

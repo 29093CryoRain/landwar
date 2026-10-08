@@ -10,6 +10,10 @@
 # 本地第三方源码 (FetchContent 本地源)
 /_deps/
 
+# 发行版回退副本：仓库**不保留**（开发时忽略；缺失即回退代码内置默认值）。
+# 发布打包时由 tools/package_release.ps1 从 data/ 生成到发行包的 data/default/，不要手工提交。
+/data/default/
+
 # ImGui 运行时配置
 imgui.ini
 

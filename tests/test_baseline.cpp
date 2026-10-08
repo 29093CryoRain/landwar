@@ -53,6 +53,10 @@
 // 2026-10-07 后半：**山地判定改口径**（山 = 高地 + 脊线场，kMountainRidgeWeight = 0.45，
 // 取代"海拔前 40% ∪ |∇h| 前 60%"；见 CHANGELOG）→ 随机地图地形改变 → 基线有意漂移：
 // 方 0x61832e4ebeb5fa94、六 0xd0d061a61c93e5df、三 0xf51712de6b12e719。
+// 2026-10-08：**默认 AI 建筑行为上线**（data/buildings.csv 四行 aiEnabled=false → true，偏好 0.2
+// 不变；Config.h 内置默认同步）→ AI 势力开始建炮塔/港口/转向塔/弹药库：建筑段由空变非空，
+// 且炮塔射击、弹药库 onDestroy、港口/转向塔改兵路反过来影响领地与兵 → 基线有意漂移：
+// 方 0x1945fa8350fa8160、六 0x6e6015a34aeeda30、三 0xea8dea82ea1d2597。
 // 当前值见 `.docs/工程规范.md` §3（唯一权威）。
 #include <gtest/gtest.h>
 

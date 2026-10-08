@@ -55,7 +55,7 @@ void BuildingRenderer::bake(const Config& cfg) {
                   /*grayscaleFirst=*/false, /*preserveWhite=*/0, lodSizes);
     invalidW_ = invalid_.width();
     invalidH_ = invalid_.height();
-    // 擦除标记与面板"擦除"图标**复用这张白色 ❌**（用户定夺：不要红色 ×）。
+    // 拆除标记与面板"拆除"图标**复用这张白色 ❌**（用户定夺：不要红色 ×）。
     // 方向箭头：与城市产兵方向箭头同一张资产（`data/arrow2.png`），按**产兵箭头色口径**烘焙
     //（factionSpawnArrowColor：主:副:黑加权），下标与 colors_ 一致（= 势力 id）。
     std::vector<std::array<int, 3>> arrowColors;
@@ -95,9 +95,9 @@ int BuildingRenderer::iconHeight(int buildingType) const {
     return srcH_[static_cast<size_t>(buildingType)];
 }
 
-SDL_Texture* BuildingRenderer::eraseIconTexture() const { return invalid_.texture(0); }
-int BuildingRenderer::eraseIconWidth() const { return invalidW_; }
-int BuildingRenderer::eraseIconHeight() const { return invalidH_; }
+SDL_Texture* BuildingRenderer::demolishIconTexture() const { return invalid_.texture(0); }
+int BuildingRenderer::demolishIconWidth() const { return invalidW_; }
+int BuildingRenderer::demolishIconHeight() const { return invalidH_; }
 
 BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& cfg,
                                                   const std::vector<int>& ghostCells,
@@ -105,7 +105,7 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
                                                   const std::vector<char>& invalidFlags,
                                                   const std::vector<ArrowRequest>& arrows,
                                                   int ghostOwner,
-                                                  const std::vector<int>& eraseMarkCells) const {
+                                                  const std::vector<int>& demolishMarkCells) const {
     Frame frame;
     const double cellPx = cam_.cellPx();
     const auto pushSprite = [&](std::vector<Sprite>& out, int type, int owner, int cellIndex) {
@@ -195,12 +195,12 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
             frame.invalidMarks.push_back(s);
         }
     }
-    // 擦除标记（白色 ❌，规格 §6.6）：擦除模式下**待擦除的格**（悬停格 + 拖拽扫过的格）各画一个
-    // 整格大小的 ❌；调用方已过滤掉"没有可擦除对象"的格。
-    for (int eraseMarkCell : eraseMarkCells) {
-        if (eraseMarkCell < 0 || eraseMarkCell >= map.cellCount()) continue;
+    // 拆除标记（白色 ❌，规格 §6.6）：拆除模式下**待拆除的格**（悬停格 + 拖拽扫过的格）各画一个
+    // 整格大小的 ❌；调用方已过滤掉"没有可拆除对象"的格。
+    for (int demolishMarkCell : demolishMarkCells) {
+        if (demolishMarkCell < 0 || demolishMarkCell >= map.cellCount()) continue;
         double wx = 0.0, wy = 0.0;
-        map.cellCenter(eraseMarkCell, wx, wy);
+        map.cellCenter(demolishMarkCell, wx, wy);
         const int dstW = std::max(1, static_cast<int>(std::lround(cellPx)));
         const int dstH = (invalidW_ > 0 && invalidH_ > 0)
                              ? static_cast<int>(
@@ -214,7 +214,7 @@ BuildingRenderer::Frame BuildingRenderer::compute(const Map& map, const Config& 
         s.dstW = dstW;
         s.dstH = dstH;
         s.sizeIndex = invalid_.pickSizeIndex(dstW);
-        frame.eraseMarks.push_back(s);
+        frame.demolishMarks.push_back(s);
     }
     return frame;
 }
@@ -224,9 +224,9 @@ void BuildingRenderer::draw(const Map& map, const Config& cfg,
                             const std::vector<int>& ghostTypes,
                             const std::vector<char>& invalidFlags,
                             const std::vector<ArrowRequest>& arrows, int ghostOwner,
-                            const std::vector<int>& eraseMarkCells) {
+                            const std::vector<int>& demolishMarkCells) {
     drawFrame(compute(map, cfg, ghostCells, ghostTypes, invalidFlags, arrows, ghostOwner,
-                      eraseMarkCells),
+                      demolishMarkCells),
               cfg);
 }
 
@@ -255,8 +255,8 @@ void BuildingRenderer::drawFrame(const Frame& frame, const Config& cfg) {
     for (const Sprite& s : frame.sprites) blit(s, /*ghost=*/false);
     for (const Sprite& s : frame.ghosts) blit(s, /*ghost=*/true);
     for (const Sprite& s : frame.invalidMarks) blit(s, /*ghost=*/true);
-    // 擦除标记：**不透明**（是操作提示，不是规划项；半透明会看不清"能不能擦"）。
-    for (const Sprite& s : frame.eraseMarks) blit(s, /*ghost=*/false);
+    // 拆除标记：**不透明**（是操作提示，不是规划项；半透明会看不清"能不能拆"）。
+    for (const Sprite& s : frame.demolishMarks) blit(s, /*ghost=*/false);
     // 方向箭头：`data/arrow2.png` 贴图旋转（复用城市产兵方向箭头的口径——同一张资产、同样
     // 0.9 格的方形 dst、绕中心旋转、旋转角 = 90° − 世界角、alpha 235），颜色随势力。
     if (frame.arrows.empty() || arrowTint_.count() == 0) return;

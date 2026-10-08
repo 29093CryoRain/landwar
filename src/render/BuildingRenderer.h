@@ -7,7 +7,7 @@
 // 方向箭头：`data/arrow2.png`（与城市产兵方向箭头同一张），按势力色烧进 TintCache，
 // 旋转角 = 90° − 世界角（资产尖端朝屏幕上方），长度 0.9 格、中心 = 格中心（复用城市口径）。
 // 半透明：render.building.ghostAlpha（预放置幽灵 / 队列中未建成的规划项）；❌ 覆盖图
-// （data/building/invalid.png）不做势力色 tint，按原图绘制；**擦除标记与面板"擦除"图标
+// （data/building/invalid.png）不做势力色 tint，按原图绘制；**拆除标记与面板"拆除"图标
 // 复用同一张白色 ❌**（用户定夺，不再另做红色版本）。
 #pragma once
 
@@ -39,11 +39,11 @@ public:
     SDL_Texture* iconTexture(int buildingType, int factionId) const;
     int iconWidth(int buildingType) const;
     int iconHeight(int buildingType) const;
-    // 面板"擦除"图标 = 与"不可建造 ❌"同一张白色 ❌（`data/building/invalid.png`，不做 tint）。
-    // 用户定夺：擦除图标不要红色 ×，用预放置不可放时那张白色 ×。
-    SDL_Texture* eraseIconTexture() const;
-    int eraseIconWidth() const;
-    int eraseIconHeight() const;
+    // 面板"拆除"图标 = 与"不可建造 ❌"同一张白色 ❌（`data/building/invalid.png`，不做 tint）。
+    // 用户定夺：拆除图标不要红色 ×，用预放置不可放时那张白色 ×。
+    SDL_Texture* demolishIconTexture() const;
+    int demolishIconWidth() const;
+    int demolishIconHeight() const;
 
     // ---- 纯几何（单测用，无需 SDL）----
     // 一个建筑的绘制命令。
@@ -72,7 +72,7 @@ public:
         std::vector<Sprite> sprites;       // 已建成建筑
         std::vector<Sprite> ghosts;        // 半透明（预放置幽灵 + 队列中未建成的规划项）
         std::vector<Sprite> invalidMarks;  // ❌ 覆盖图（不可建造的幽灵位置）
-        std::vector<Sprite> eraseMarks;    // 擦除标记（白色 ❌：这些格有排队项/己方建筑可擦除）
+        std::vector<Sprite> demolishMarks;    // 拆除标记（白色 ❌：这些格有排队项/己方建筑可拆除）
         std::vector<Sprite> arrows;        // 方向箭头（type 复用为 colorIndex，见 drawFrame）
     };
     // 计算当前相机/配置下的绘制命令。
@@ -80,18 +80,18 @@ public:
     // invalidFlags：与 ghostCells 等长；true → 该幽灵额外叠 ❌。
     // arrows：方向箭头（已建成建筑的朝向 + 预放置方向拖拽）。
     // ghostOwner = 幽灵的势力色下标（玩家势力；队列规划项也是玩家自己的）。
-    // eraseMarkCells：擦除模式下要画 ❌ 的格（悬停格 + 拖拽多选时扫过的格；空 = 不画）。
+    // demolishMarkCells：拆除模式下要画 ❌ 的格（悬停格 + 拖拽多选时扫过的格；空 = 不画）。
     Frame compute(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
                   const std::vector<int>& ghostTypes = {},
                   const std::vector<char>& invalidFlags = {},
                   const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0,
-                  const std::vector<int>& eraseMarkCells = {}) const;
+                  const std::vector<int>& demolishMarkCells = {}) const;
 
     void draw(const Map& map, const Config& cfg, const std::vector<int>& ghostCells = {},
               const std::vector<int>& ghostTypes = {},
               const std::vector<char>& invalidFlags = {},
               const std::vector<ArrowRequest>& arrows = {}, int ghostOwner = 0,
-              const std::vector<int>& eraseMarkCells = {});
+              const std::vector<int>& demolishMarkCells = {});
     void drawFrame(const Frame& frame, const Config& cfg);
 
     void release();
@@ -102,7 +102,7 @@ private:
     std::array<TintCache, kBuildingTypeCount> textures_;
     std::array<int, kBuildingTypeCount> srcW_{};
     std::array<int, kBuildingTypeCount> srcH_{};
-    TintCache invalid_;    // data/building/invalid.png（不 tint；"不可建造"与"擦除标记"共用）
+    TintCache invalid_;    // data/building/invalid.png（不 tint；"不可建造"与"拆除标记"共用）
     int invalidW_ = 0, invalidH_ = 0;
     TintCache arrowTint_;  // data/arrow2.png（按势力色烘焙；下标 = 势力 id，同 colors_）
     int arrowW_ = 0, arrowH_ = 0;

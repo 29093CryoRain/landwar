@@ -71,7 +71,7 @@ public:
         if (!faction.alive) return std::nullopt;
         const PlayerIntent& intent = sim.playerIntent();
         if (!intent.active || intent.factionId != factionId) return std::nullopt;
-        // 建筑系统 §6.1：选择类别互斥 —— 只有 kind==unit 才产兵（选建筑/擦除时不产兵）。
+        // 建筑系统 §6.1：选择类别互斥 —— 只有 kind==unit 才产兵（选建筑/拆除时不产兵）。
         if (intent.kind != SelectKind::unit) return std::nullopt;
         const int unitType = intent.index;
         if (unitType < 0 || unitType >= kArmyTypeCount) return std::nullopt;

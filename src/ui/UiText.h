@@ -14,6 +14,7 @@
 
 #include <imgui.h>
 
+#include "core/RichText.h"
 #include "core/Simulation.h"
 
 namespace lw::ui {
@@ -39,6 +40,28 @@ struct TextSeg {
 
 // 绘制分段彩色文本：单行，段间以 SameLine(0,0) 无缝拼接，颜色按段 Push/Pop。
 void drawSegmentedText(const std::vector<TextSeg>& segs);
+
+// ---- 内联标记（文本系统扩展 §5，2026-10）----
+// 解析在 core/RichText.h（纯字符串、可单测）；本层只负责"语义样式 → 调色板颜色"与绘制。
+// 数据里只写具名样式（up/down/new/old/warn/dim/accent），**不允许**写 RGB；换配色只改这里。
+ImVec4 richStyleColor(RichStyle style, const ImVec4& base = ImVec4(1, 1, 1, 1));
+
+// 文本里是否含内联标记（`[`）。用于"没有标记就走原来的纯文本路径"，保证旧文案渲染逐字不变。
+inline bool hasRichMarkup(std::string_view text) { return lw::hasRichMarkup(text); }
+
+// 解析 + 上色：未标记部分用 base 色，标记段取对应语义样式色。
+// 未知样式/未闭合等：按字面显示并把首个问题写进 error（不静默）。
+std::vector<TextSeg> parseRichText(std::string_view text, const ImVec4& base = ImVec4(1, 1, 1, 1),
+                                   std::string* error = nullptr);
+
+// 语义分段（core/RichText.h 的 RichSeg）→ 彩色分段。已经算好分段的调用方（如效果行）用它上色。
+std::vector<TextSeg> colorizeSegments(const std::vector<RichSeg>& segs, const ImVec4& base);
+
+// 绘制（单行 / 按宽度折行）。解析问题每个不同消息只告警一次（避免逐帧刷日志）。
+void drawRichText(std::string_view text, const ImVec4& base = ImVec4(1, 1, 1, 1));
+// wrapWidth <= 0 → 用当前可用宽度。
+void drawRichTextWrapped(std::string_view text, const ImVec4& base = ImVec4(1, 1, 1, 1),
+                         float wrapWidth = 0.0f);
 
 // 便捷：在 text 中定位 token（如势力名）并高亮（highlight 色），其余 base 色；
 // 找不到 token → 整段 base 色。MessagePanel 势力名着色即此。

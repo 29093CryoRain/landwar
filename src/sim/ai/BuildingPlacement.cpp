@@ -196,7 +196,7 @@ void BuildingPlacement::decideAndEnqueue(Simulation& sim, int factionId) {
     for (int t = 0; t < kBuildingTypeCount; ++t) {
         if (cfg.buildings[static_cast<size_t>(t)].aiEnabled) order.push_back(t);
     }
-    if (order.empty()) return;  // 全关（第一批默认）
+    if (order.empty()) return;  // 全部关闭（data/buildings.csv 显式配 false 时）
     const auto keyOf = [&](int t) {
         const double price = BuildingRules::price(sim, factionId, static_cast<BuildingType>(t));
         const double pref = cfg.buildings[static_cast<size_t>(t)].aiPreference > 0.0

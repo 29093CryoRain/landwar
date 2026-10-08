@@ -1,4 +1,4 @@
-// BuildingSystem.cpp — 建筑队首结算 + AI 决策入队 + 拆除对账（建筑系统规格 §3/§4/§8）。
+// BuildingSystem.cpp — 建筑队首结算 + AI 决策入队 + 摧毁对账（建筑系统规格 §3/§4/§8）。
 // 三个入口：
 //   BuildingSystem::update            —— SimStage::Building：队首结算 → AI 决策入队（按 turnOrder）
 //   BuildingReconcileSystem::update   —— SimStage::BuildingReconcile：消费待拆记录（幂等）
@@ -123,9 +123,9 @@ bool BuildingRules::canEnqueue(const Simulation& sim, int factionId, BuildingTyp
     return !cellQueued(sim.faction(factionId), cellIndex);
 }
 
-// 擦除判定（规格 §6.2/§6.6）：格在界内 ∧ **格属于该势力**（擦除只作用于己方领土，盟友也不行）
+// 拆除判定（规格 §6.2/§6.6）：格在界内 ∧ **格属于该势力**（拆除只作用于己方领土，盟友也不行）
 // ∧ 该格有该势力的建筑。
-bool BuildingRules::canErase(const Simulation& sim, int factionId, int cellIndex) {
+bool BuildingRules::canDemolish(const Simulation& sim, int factionId, int cellIndex) {
     if (factionId <= 0 || factionId >= sim.factionCount()) return false;
     if (cellIndex < 0 || cellIndex >= sim.map().cellCount()) return false;
     if (sim.map().atIndex(cellIndex).belongi != factionId) return false;
@@ -149,7 +149,7 @@ void BuildingSystem::settleHead(Simulation& sim, int factionId) {
     auto it = faction.buildQueue.begin();
     const BuildOrder& order = *it;
 
-    // 队列只有"建"一种事项（擦除直接生效，见 Simulation::demolishBuilding）。
+    // 队列只有"建"一种事项（拆除直接生效，见 Simulation::demolishBuilding）。
     // 队首不可建（除"队列成员资格"外按 §4.2 判定）→ 出队丢弃，**不退款**。
     if (!BuildingRules::canPlace(sim, factionId, order.type, order.cellIndex)) {
         faction.buildQueue.erase(it);

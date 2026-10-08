@@ -259,7 +259,8 @@ struct Config {
         double yOffset = 0.0;   // 贴图竖向偏移（世界单位 U；正 = 向上）
         // false → 不参与 AI 决策（**不是**用偏好 0 表示禁用，规格 §8.1）。CSV 的单元格是
         // 字符串 true/false，故配置层用 int 承载（0/1），避免为一个布尔列引入额外解析分支。
-        int aiEnabled = 0;
+        // 2026-10-08：默认 AI 建筑行为上线，四行默认 true（与 data/buildings.csv 同步）。
+        int aiEnabled = 1;
         double aiPreference = 0.2;  // 默认 AI 排序键的偏好系数（参照 unitPreference）
         // 方向箭头远离建筑的距离（世界单位 U；仅需方向建筑用，0 = 贴着建筑中心）。
         // 第二段（定向态）按下鼠标时，箭头在 0.3s 内从建筑中心匀减速滑到这个半径上（规格 §7）。
@@ -276,19 +277,19 @@ struct Config {
     // **指定初始化**：加字段时不会因位置错位而静默改掉别的字段（单位表已用同一写法）。
     std::array<Building, kBuildingTypeCount> buildings = {{
         {.type = BuildingType::turret, .cost = 100.0, .scale = 1.0, .yOffset = 0.0,
-         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = true,
+         .aiEnabled = 1, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = true,
          .requiresCoastal = false, .turnToFacing = false, .weapon = "pistol",
          .onDestroy = {}, .placement = PlacementStrategy::turret},
         {.type = BuildingType::harbor, .cost = 50.0, .scale = 1.0, .yOffset = 0.0,
-         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = false,
+         .aiEnabled = 1, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = false,
          .requiresCoastal = true, .turnToFacing = false, .weapon = "",
          .onDestroy = {}, .placement = PlacementStrategy::harbor},
         {.type = BuildingType::turn_tower, .cost = 150.0, .scale = 1.0, .yOffset = 0.0,
-         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = true,
+         .aiEnabled = 1, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = true,
          .requiresCoastal = false, .turnToFacing = true, .weapon = "",
          .onDestroy = {}, .placement = PlacementStrategy::turn_tower},
         {.type = BuildingType::ammo_depot, .cost = 350.0, .scale = 1.0, .yOffset = 0.0,
-         .aiEnabled = 0, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = false,
+         .aiEnabled = 1, .aiPreference = 0.2, .arrowRadius = 1.0, .needsFacing = false,
          .requiresCoastal = false, .turnToFacing = false, .weapon = "",
          .onDestroy = {DeathEffect::bomb, DeathEffect::laser, DeathEffect::mine},
          .placement = PlacementStrategy::ammo_depot},

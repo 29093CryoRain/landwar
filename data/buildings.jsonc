@@ -9,7 +9,7 @@
 //   turnToFacing    转向塔：己方兵进入该格后，本 tick 剩余步长沿塔方向继续。
 //   weapon          武器 profile id（见 weapons.csv/jsonc；炮塔用 pistol —— 射速与弹道都取自该 profile）。
 //   onDestroy       被**敌方**攻占时释放的效果列表（bomb/laser/mine/none，吃拥有者科技）；
-//                   己方擦除（EraseDemolish）**不触发**。
+//                   己方**拆除**（玩家主动拆掉自己的建筑）**不触发**。
 //   placement       AI 放置策略 id（注册表在 sim/ai/BuildingPlacement.cpp；未知 id 在 config 校验期报错）。
 {
   // 建筑专属标量（规格 §8.3："采样次数、模拟距离等数值一律进 buildings.jsonc"）。

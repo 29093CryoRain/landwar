@@ -1,5 +1,5 @@
 // test_building.cpp — 建筑系统单测（.docs/建筑系统开发规格.md §10 测试清单）。
-// 覆盖：放置校验、队列语义（扣费/等待/出队/每 tick 至多 1 项）、擦除、拆除对账与 onDestroy、
+// 覆盖：放置校验、队列语义（扣费/等待/出队/每 tick 至多 1 项）、拆除、摧毁对账与 onDestroy、
 // 港口/转向塔效果、炮塔射击、快照往返、统计维度、灭亡判定、AI 开关与不推进 spawnAngle。
 // 手法：真实 init 后清空兵 + 全中立陆地 + 禁用势力产兵，再手工造受控局面（同 test_projectile）。
 #include <gtest/gtest.h>
@@ -86,7 +86,7 @@ void ownArea(Simulation& sim, int x0, int y0, int w, int h, int fid) {
 
 int cellAt(const Simulation& sim, int x, int y) { return lwtest::cellIndex(sim.map(), x, y); }
 
-// 手动跑一次拆除对账（tick 内由 SimStage::BuildingReconcile 调用；直接调 conquerIndex 时用）。
+// 手动跑一次摧毁对账（tick 内由 SimStage::BuildingReconcile 调用；直接调 conquerIndex 时用）。
 void reconcile(Simulation& sim) { BuildingReconcileSystem::update(sim); }
 
 }  // namespace
@@ -246,9 +246,9 @@ TEST(Building, AtMostOneItemPerTick) {
     EXPECT_EQ(sim.map().buildingCountOf(1), 3);
 }
 
-// ---- 擦除（规格 §4.3/§6.6/§10）----
+// ---- 拆除（规格 §4.3/§6.6/§10）----
 
-TEST(Building, EraseQueuedOrderRemovesWithoutCost) {
+TEST(Building, DemolishQueuedOrderRemovesWithoutCost) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 6, 6, 1);
     sim.faction(1).alive = true;
@@ -256,34 +256,34 @@ TEST(Building, EraseQueuedOrderRemovesWithoutCost) {
     const int cell = cellAt(sim, 12, 12);
     ASSERT_TRUE(sim.enqueueBuildOrder(
         1, BuildOrder{BuildingType::turret, cell, 0.0}));
-    EXPECT_TRUE(sim.eraseQueuedOrder(1, cell));
+    EXPECT_TRUE(sim.demolishQueuedOrder(1, cell));
     EXPECT_TRUE(sim.faction(1).buildQueue.empty());
     sim.faction(1).economy = 1000.0;
     sim.tick();
-    EXPECT_EQ(sim.map().buildingCountOf(1), 0) << "被擦除的排队项不再结算";
+    EXPECT_EQ(sim.map().buildingCountOf(1), 0) << "被拆除的排队项不再结算";
 }
 
-TEST(Building, EraseRequiresOwnBuilding) {
+TEST(Building, DemolishRequiresOwnBuilding) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 6, 6, 1);
     sim.faction(1).alive = true;
     const int empty = cellAt(sim, 12, 12);
-    EXPECT_FALSE(BuildingRules::canErase(sim, 1, empty)) << "无建筑被拒";
+    EXPECT_FALSE(BuildingRules::canDemolish(sim, 1, empty)) << "无建筑被拒";
     const int withBuilding = cellAt(sim, 13, 13);
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 1, withBuilding, 0.0), 0);
-    EXPECT_TRUE(BuildingRules::canErase(sim, 1, withBuilding));
-    // 敌方建筑不可擦除。
+    EXPECT_TRUE(BuildingRules::canDemolish(sim, 1, withBuilding));
+    // 敌方建筑不可拆除。
     const int enemy = cellAt(sim, 14, 14);
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 2, enemy, 0.0), 0);
-    EXPECT_FALSE(BuildingRules::canErase(sim, 1, enemy));
-    // 己方建筑在**敌方领土**上也不可擦除（只作用于己方领土，规格 §6.2）。
+    EXPECT_FALSE(BuildingRules::canDemolish(sim, 1, enemy));
+    // 己方建筑在**敌方领土**上也不可拆除（只作用于己方领土，规格 §6.2）。
     const int enemyLand = cellAt(sim, 30, 30);
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 1, enemyLand, 0.0), 0);
-    EXPECT_FALSE(BuildingRules::canErase(sim, 1, enemyLand));
+    EXPECT_FALSE(BuildingRules::canDemolish(sim, 1, enemyLand));
 }
 
-// 擦除**已建成**建筑：直接生效（不走队列）、不触发 onDestroy、不返还经济（规格 §6.6）。
-TEST(Building, EraseDemolishesImmediatelyWithoutOnDestroy) {
+// 拆除**已建成**建筑：直接生效（不走队列）、不触发 onDestroy、不返还经济（规格 §6.6）。
+TEST(Building, DemolishImmediatelyWithoutOnDestroy) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 8, 8, 1);
     sim.faction(1).alive = true;
@@ -295,28 +295,28 @@ TEST(Building, EraseDemolishesImmediatelyWithoutOnDestroy) {
     const double economyBefore = sim.faction(1).economy;
     EXPECT_TRUE(sim.demolishBuilding(1, cell));
     EXPECT_LT(sim.map().buildingAt(cell), 0) << "立即消失，不用等 tick";
-    EXPECT_TRUE(sim.faction(1).buildQueue.empty()) << "擦除不入队";
+    EXPECT_TRUE(sim.faction(1).buildQueue.empty()) << "拆除不入队";
     EXPECT_EQ(sim.faction(1).buildingCount, 0) << "建筑数双簿记就地同步";
     EXPECT_EQ(sim.faction(1).economy, economyBefore) << "不返还经济（规格 §6.6）";
-    EXPECT_EQ(sim.countEffects(1), effectsBefore) << "己方擦除**不触发** onDestroy";
+    EXPECT_EQ(sim.countEffects(1), effectsBefore) << "己方拆除**不触发** onDestroy";
     sim.tick();
     EXPECT_EQ(sim.countEffects(1), effectsBefore) << "tick 后也不会补触发（不入队、无待拆记录）";
 }
 
-// 擦除的失败路径：空格 / 敌方建筑 / 已拆除（墓碑）都不生效。
-TEST(Building, EraseRejectsInvalidTargets) {
+// 拆除的失败路径：空格 / 敌方建筑 / 已拆除（墓碑）都不生效。
+TEST(Building, DemolishRejectsInvalidTargets) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 8, 8, 1);
     sim.faction(1).alive = true;
     sim.faction(2).alive = true;
-    EXPECT_FALSE(sim.demolishBuilding(1, cellAt(sim, 12, 12))) << "空格无可擦";
+    EXPECT_FALSE(sim.demolishBuilding(1, cellAt(sim, 12, 12))) << "空格无可拆";
     const int enemy = cellAt(sim, 13, 13);
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 2, enemy, 0.0), 0);
-    EXPECT_FALSE(sim.demolishBuilding(1, enemy)) << "敌方建筑不可擦";
+    EXPECT_FALSE(sim.demolishBuilding(1, enemy)) << "敌方建筑不可拆";
     EXPECT_GE(sim.map().buildingAt(enemy), 0) << "敌方建筑应原样保留";
 }
 
-// ---- 拆除对账 + onDestroy（规格 §3/§10）----
+// ---- 摧毁对账 + onDestroy（规格 §3/§10）----
 
 TEST(Building, ConqueredAmmoDepotReleasesThreeEffects) {
     Simulation sim = makeCleanSim();
@@ -528,14 +528,29 @@ TEST(Building, FactionWithOnlyBuildingsSurvives) {
 
 // ---- AI 开关（规格 §8.1/§10）----
 
+// 2026-10-08：默认 AI 建筑行为上线 —— 四行默认 aiEnabled=true（data/buildings.csv 与
+// Config.h 内置默认同步）。这里只钉"默认值"这一件事，落不落地由下面的用例覆盖。
+TEST(Building, AllTypesAiEnabledByDefault) {
+    Simulation sim = makeCleanSim();
+    for (int i = 0; i < kBuildingTypeCount; ++i)
+        EXPECT_EQ(sim.config().buildings[static_cast<size_t>(i)].aiEnabled, 1)
+            << "建筑 " << i << " 默认应参与 AI 决策";
+}
+
 TEST(Building, AiDisabledTypesAreSkipped) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 12, 12, 1);
     sim.faction(1).alive = true;
     sim.faction(1).aiId = 0;  // 默认 AI
     sim.faction(1).economy = 1e6;
-    // 第一批默认 aiEnabled=false（四行全关）→ 堆中无建筑项 → 不入队。
-    for (int i = 0; i < kBuildingTypeCount; ++i) EXPECT_EQ(sim.config().buildings[i].aiEnabled, 0);
+    // **禁产兵**：aiId=0 会让默认 AI 用巨额经济一路产兵到 maxArmyGuard（本机 2000 兵），
+    // 而兵的运动开销随规模超线性增长 → 30 tick 会跑到分钟级（本用例只验证"建筑项被跳过"，
+    // 不需要兵）。造价设成"永远买不起"即可：AI 的 heap.top().price > 库存 → 直接返回空。
+    for (int t = 0; t < kArmyTypeCount; ++t)
+        sim.faction(1).armyCost[static_cast<size_t>(t)] = 1e12;
+    // 显式全关（默认已全开）→ 堆中无建筑项 → 不入队。
+    for (int i = 0; i < kBuildingTypeCount; ++i)
+        sim.configForTest().buildings[static_cast<size_t>(i)].aiEnabled = 0;
     for (int i = 0; i < 30; ++i) sim.tick();
     EXPECT_TRUE(sim.faction(1).buildQueue.empty()) << "aiEnabled=false 时堆中无建筑项（不是偏好 0）";
     EXPECT_EQ(sim.map().buildingCountOf(1), 0);
@@ -547,9 +562,10 @@ TEST(Building, PlayerFactionNeverUsesBuildingAi) {
     sim.faction(1).alive = true;
     sim.faction(1).aiId = 1;  // 玩家
     sim.faction(1).economy = 1e6;
-    // 即使把全部建筑打开，玩家势力也不该自动入队。
+    // 显式确认全部建筑 AI 已开；玩家势力仍不该自动入队（走显式 enqueueBuildOrder 路径）。
     for (int i = 0; i < kBuildingTypeCount; ++i) {
-        sim.config();  // 只读；配置由 baseCfg 决定
+        sim.configForTest().buildings[static_cast<size_t>(i)].aiEnabled = 1;
+        EXPECT_EQ(sim.config().buildings[static_cast<size_t>(i)].aiEnabled, 1);
     }
     for (int i = 0; i < 30; ++i) sim.tick();
     EXPECT_TRUE(sim.faction(1).buildQueue.empty());

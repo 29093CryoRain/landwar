@@ -17,20 +17,6 @@ namespace lw::ui {
 
 namespace {
 
-const char* unitName(int t) {
-    switch (static_cast<ArmyType>(t)) {
-        case ArmyType::normal: return "普通";
-        case ArmyType::vanguard: return "先锋";
-        case ArmyType::pioneer: return "开拓";
-        case ArmyType::laser: return "激光";
-        case ArmyType::bomb: return "爆炸";
-        case ArmyType::mine: return "地雷";
-        case ArmyType::pistol: return "手枪";
-        case ArmyType::shotgun: return "霰弹";
-        default: return "?";
-    }
-}
-
 // 人均（0 除保护）。
 float perCapita(int n, int produced) { return produced > 0 ? static_cast<float>(n) / produced : 0.0f; }
 
@@ -54,7 +40,7 @@ void drawFactionUnitTable(const Simulation& sim, int fid) {
             const auto& s = st.perFactionUnit[static_cast<size_t>(fid)][static_cast<size_t>(ut)];
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(unitName(ut));
+            ImGui::TextUnformatted(sim.config().unitDisplayName(ut).c_str());
             ImGui::TableSetColumnIndex(1);
             ImGui::Text("%d", s.kills);
             ImGui::TableSetColumnIndex(2);
@@ -108,7 +94,7 @@ void drawUnitSummary(const Simulation& sim) {
         for (int ut = 0; ut < kArmyTypeCount; ++ut) {
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(unitName(ut));
+            ImGui::TextUnformatted(sim.config().unitDisplayName(ut).c_str());
             ImGui::TableSetColumnIndex(1);
             ImGui::Text("%d", st.unitKills[static_cast<size_t>(ut)]);
             ImGui::TableSetColumnIndex(2);

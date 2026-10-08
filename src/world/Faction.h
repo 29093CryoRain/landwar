@@ -20,8 +20,8 @@ class Map;     // 前向声明
 class Faction; // 前向声明（ConquerContext 先于 Faction 定义引用它）
 
 // 建筑事项（建筑系统规格 §4.1）：每势力一条队列，逐项结算，只有"建"一种事项。
-// **擦除不走队列**（规格 §6.6）：对已建成建筑直接生效（`Simulation::demolishBuilding`），
-// 对队列中的建造项直接删项（`Simulation::eraseQueuedOrder`）。
+// **拆除不走队列**（规格 §6.6）：对已建成建筑直接生效（`Simulation::demolishBuilding`），
+// 对队列中的建造项直接删项（`Simulation::demolishQueuedOrder`）。
 struct BuildOrder {
     BuildingType type = BuildingType::turret;
     int cellIndex = -1;
@@ -30,7 +30,7 @@ struct BuildOrder {
 
 // 待拆建筑记录（建筑系统规格 §3）：格**被敌方占领**时只记录，由 SimStage::BuildingReconcile 消费，
 // 触发 onDestroy 效果。绝不在 MovementSystem/CombatEffectSystem 遍历实体时就地销毁建筑。
-// 注意：己方擦除**不走这里**（规格 §6.6：`Simulation::demolishBuilding` 立即拆除、不触发 onDestroy），
+// 注意：己方拆除**不走这里**（规格 §6.6：`Simulation::demolishBuilding` 立即拆除、不触发 onDestroy），
 // 所以这里只有"被攻占"一种来源，没有原因字段。
 struct PendingDemolition {
     int buildingId = -1;         // Map 建筑注册表下标

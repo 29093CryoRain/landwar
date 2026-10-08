@@ -288,8 +288,8 @@ bool Simulation::enqueueBuildOrder(int factionId, const BuildOrder& order) {
     return true;
 }
 
-// 擦除队列中的**建造项**（规格 §4.3/§6.6）：直接删除该项，不入队、不涉及费用、不退款。
-bool Simulation::eraseQueuedOrder(int factionId, int cellIndex) {
+// 拆除队列中的**建造项**（规格 §4.3/§6.6）：直接删除该项，不入队、不涉及费用、不退款。
+bool Simulation::demolishQueuedOrder(int factionId, int cellIndex) {
     if (factionId <= 0 || factionId >= factionCount()) return false;
     Faction& faction = factions_[static_cast<size_t>(factionId)];
     for (auto it = faction.buildQueue.begin(); it != faction.buildQueue.end(); ++it) {
@@ -300,18 +300,18 @@ bool Simulation::eraseQueuedOrder(int factionId, int cellIndex) {
     return false;
 }
 
-// 擦除**已建成**建筑（规格 §6.6）：不走队列、立即生效（用户定夺："不应入队拆除，直接生效"）。
+// 拆除**已建成**建筑（规格 §6.6）：不走队列、立即生效（用户定夺："不应入队拆除，直接生效"）。
 // 不返还经济、不触发 onDestroy；建筑数双簿记在此就地同步（下一 tick 的对账会再收敛一次）。
 bool Simulation::demolishBuilding(int factionId, int cellIndex) {
     if (factionId <= 0 || factionId >= factionCount()) return false;
     Faction& faction = factions_[static_cast<size_t>(factionId)];
     if (!faction.alive) return false;
-    if (!BuildingRules::canErase(*this, factionId, cellIndex)) return false;
+    if (!BuildingRules::canDemolish(*this, factionId, cellIndex)) return false;
     const int buildingId = map_.buildingAt(cellIndex);
     if (buildingId < 0) return false;
     map_.removeBuilding(buildingId);
     faction.buildingCount = map_.buildingCountOf(factionId);
-    spdlog::debug("demolishBuilding: faction {} erased building {} at cell {}", factionId,
+    spdlog::debug("demolishBuilding: faction {} demolished building {} at cell {}", factionId,
                   buildingId, cellIndex);
     return true;
 }

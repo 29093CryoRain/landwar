@@ -66,17 +66,30 @@ public:
     void debugSaveScreenshot(const std::string& path);
     const app::InputActions& debugActions() const { return input_.actions(); }
     int debugHoveredBuildCell() const { return hoveredBuildCell(); }
-    // 擦除模式下要画 ❌ 的格（QA 探针断言用）。
-    std::vector<int> debugEraseMarkCells() const;
+    // 拆除模式下要画 ❌ 的格（QA 探针断言用）。
+    std::vector<int> debugDemolishMarkCells() const;
     bool debugMouseCaptured() const;
     std::size_t debugPendingCells() const { return pendingPlaceCells_.size(); }
     // 待放置格列表（QA 探针断言"非法格是否在松手时被剔除"）。
     const std::vector<int>& debugPendingCellsList() const { return pendingPlaceCells_; }
-    void debugSelectErase();                     // 等价于点主面板"擦除"
+    void debugSelectDemolish();                     // 等价于点主面板"拆除"
     std::vector<int> debugGhostCells() const;    // 当前帧会画的幽灵格（含队列规划项）
     // 当前帧会画的方向箭头（QA 探针断言渲染时机：点选建筑 / 预放置）。
     std::vector<render::BuildingRenderer::ArrowRequest> debugArrows() const;
+    // 当前帧**渲染器实际产出**的箭头 sprite（QA 探针断言"offset 真的作用到了画面位置"）。
+    std::vector<render::BuildingRenderer::Sprite> debugArrowSprites() const;
     bool debugDirectionDragging() const { return aiming_; }
+    // 清掉未完成的放置状态（QA 探针在场景之间复位用；等价于按 ESC 取消/切换选择）。
+    void debugCancelPendingPlacement() { cancelPendingPlacement(); }
+    // 把"箭头飞离"动画的起点设成"距今 elapsedMs 毫秒前"（QA 探针按可控时间断言位移曲线；
+    // 不写这行就只能按真实时钟采样，动画 0.3s 的中间值测不到）。**0 也照样武装**（elapsed = 0）。
+    void debugSetArrowFlyElapsedMs(std::uint64_t elapsedMs) {
+        aimFlyStartMs_ = SDL_GetTicks64() - elapsedMs;
+    }
+    // 取消"飞离"武装（等价于 `aimFlyStartMs_ == 0` 的未按下状态；探针里用来找"半途"起点）。
+    void debugClearArrowFly() { aimFlyStartMs_ = 0; }
+    // 设置暂停（QA 探针验证"暂停时纯渲染动画照常推进"）。
+    void debugSetPaused(bool paused) { paused_ = paused; }
 
     int run();  // 返回进程退出码（0 = 正常退出）。
 
@@ -128,10 +141,10 @@ private:
 
     // P1 菜单阶段：
     bool runMenu();           // 菜单循环；返回是否点「开始游戏」
-    // ---- 建筑系统 §6：玩家放置/擦除交互（唯一实现，见 Application.cpp）----
+    // ---- 建筑系统 §6：玩家放置/拆除交互（唯一实现，见 Application.cpp）----
     // 鼠标当前位置对应的地图格（ImGui 未捕获鼠标时才有效；越界/海格返回 -1）。
     int hoveredBuildCell() const;
-    // 处理一帧的建筑交互（选中建筑/擦除时由 applyInputs 调用）。
+    // 处理一帧的建筑交互（选中建筑/拆除时由 applyInputs 调用）。
     void updateBuildingInteraction();
     // 需要方向的建筑的第二阶段（箭头拖拽）判定。
     bool buildingNeedsFacing(int type) const;
@@ -140,10 +153,10 @@ private:
     // 把鼠标从 (fromX,fromY) 到 (toX,toY) 实际经过的格按顺序追加（世界坐标线段采样 + 去重）。
     void appendMousePath(std::vector<int>& out, double fromX, double fromY, double toX, double toY);
     // 收集本帧幽灵（预放置 + **始终渲染的**队列规划项）与 ❌ 标记，供 BuildingRenderer。
-    // eraseMarkCells：擦除模式下要画 ❌ 的格（悬停格 + 拖拽扫过的格；空 = 不画）。
+    // demolishMarkCells：拆除模式下要画 ❌ 的格（悬停格 + 拖拽扫过的格；空 = 不画）。
     void collectBuildingGhosts(std::vector<int>& cells, std::vector<int>& types,
                                std::vector<char>& invalid,
-                               std::vector<int>& eraseMarkCells) const;
+                               std::vector<int>& demolishMarkCells) const;
     // 收集本帧方向箭头（建筑详细信息的渲染时机：点选建筑 / 玩家预放置 + 定向态）。
     void collectBuildingArrows(std::vector<render::BuildingRenderer::ArrowRequest>& arrows) const;
 
@@ -180,8 +193,9 @@ private:
     int hoverCityId_ = -1;   // 悬停城（四箭头指示）
     int selCityId_ = -1;     // 选中产兵城（旋转环指示；与 PlayerIntent 中心坐标同步）
     bool capitalDesignationMode_ = false;  // P15：玩家"指定首都"模式（点击己方城指定候补新都）
-    // ---- 建筑系统 §6：玩家放置/擦除交互状态 ----
+    // ---- 建筑系统 §6：玩家放置/拆除交互状态 ----
     // 方向二段式（长期思路 §16）：① 点选/拖选格 → ② 箭头实时指向鼠标，再次按下-拖出-松手入队。
+    // 方向箭头只在①有已选格、以及②定向态时画；**鼠标只悬停（还没点选）不画箭头**。
     std::vector<int> pendingPlaceCells_;   // ① 已选格（顺序 = 鼠标落点顺序）
     bool aiming_ = false;                  // 已进入②"定向态"（下一次松手 = 定方向并入队）
     // ②定向态"箭头飞离建筑"动画：第二段按下鼠标的时刻（SDL_GetTicks64 毫秒；0 = 未按下）。

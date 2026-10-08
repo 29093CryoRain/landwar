@@ -2,7 +2,7 @@
 # id 为连接键，必须从 0 开始连续；name/description 用于菜单、消息和排行榜。
 # nameColors 用 '|' 分隔（primary/secondary，不足部分运行时用 primary 补齐）；颜色列为 0..255 整数。
 # 空单元格 = 该键缺省（退回 factions.jsonc 或内置默认）。
-# 可选字段（unitPreference、buffs）仍写在 factions.jsonc；导出时本文件与 factions.jsonc 一并复制到 default/。
+# 可选字段（unitPreference、buffs）仍写在 factions.jsonc；仓库不保留 default/（打包时生成）；导出时本文件与 factions.jsonc 一并复制到 default/。
 id,name,description,nameColors,colorR,colorG,colorB,secondaryR,secondaryG,secondaryB
 0,中立,不参与战争的中立土地与城市。,primary,96,96,96,191,191,191
 1,红,偏好普通兵，擅长稳定推进。,primary,255,0,0,191,191,191

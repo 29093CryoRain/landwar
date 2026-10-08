@@ -37,6 +37,7 @@ build-release/landwar.exe --headless --seed 42 --ticks 1000 --summary
 | 构建、运行、操作、命令行 | [`运行说明.md`](运行说明.md) |
 | 地图编辑器 | [`地图编辑器说明.md`](地图编辑器说明.md) |
 | 全部 config 键 | [`.docs/配置说明.md`](.docs/配置说明.md) |
+| 游戏内文案怎么改 | [`.docs/文本系统.md`](.docs/文本系统.md) |
 | 模块与接口约定 | [`.docs/工程规范.md`](.docs/工程规范.md) |
 | 写码习惯与质量门禁 | [`.docs/代码卫生.md`](.docs/代码卫生.md) |
 | 文档规则 | [`.docs/文档卫生.md`](.docs/文档卫生.md) |

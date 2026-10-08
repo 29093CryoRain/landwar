@@ -171,7 +171,7 @@ int main(int argc, char** argv) {
     std::printf("harbor: queued=%d built=%d\n", harborQueued, harborBuilt ? 1 : 0);
     ok = ok && harborQueued == 1 && harborBuilt;
 
-    // ---- 场景 C：擦除队列项（用户定夺：擦除**不入队**，直接生效）----
+    // ---- 场景 C：拆除队列项（用户定夺：拆除**不入队**，直接生效）----
     // 在空格排队一项，再点同一格 → 队列项应被直接删除，队列空。
     // 用一个空格：coastCell 已被港口占用 → 取它东邻。
     const int emptyCell = coastCell + 1;
@@ -188,16 +188,16 @@ int main(int argc, char** argv) {
                 app.debugGhostCells().size());
     app.debugQueueSyntheticClick(esx, esy);
     app.debugFrameForTest();
-    const std::size_t beforeErase = sim.faction(fid).buildQueue.size();
-    app.debugSelectErase();
+    const std::size_t beforeDemolish = sim.faction(fid).buildQueue.size();
+    app.debugSelectDemolish();
     app.debugQueueMouseMove(esx, esy);
     app.debugQueueSyntheticClick(esx, esy);
     app.debugFrameForTest();
-    const std::size_t afterErase = sim.faction(fid).buildQueue.size();
-    std::printf("erase queued order: before=%zu after=%zu\n", beforeErase, afterErase);
-    ok = ok && beforeErase == 1 && afterErase == 0;
+    const std::size_t afterDemolish = sim.faction(fid).buildQueue.size();
+    std::printf("demolish queued order: before=%zu after=%zu\n", beforeDemolish, afterDemolish);
+    ok = ok && beforeDemolish == 1 && afterDemolish == 0;
 
-    // ---- 场景 D：队列幽灵**始终**渲染 + 擦除 ❌ 标记（用户反馈 2026-10-07）----
+    // ---- 场景 D：队列幽灵**始终**渲染 + 拆除 ❌ 标记（用户反馈 2026-10-07）----
     // D1：重新排一项，然后切到"选兵种"（非建筑模式）→ 队列规划项仍应被收集为幽灵。
     app.debugSelectBuilding(static_cast<int>(BuildingType::ammo_depot));
     app.debugQueueMouseMove(esx, esy);
@@ -218,16 +218,16 @@ int main(int argc, char** argv) {
         && std::find(ghostsUnitMode.begin(), ghostsUnitMode.end(), emptyCell) != ghostsUnitMode.end();
     std::printf("queue ghosts in unit mode: queued=%zu ghosts=%zu visible=%d\n", queuedAgain,
                 ghostsUnitMode.size(), queueGhostVisible ? 1 : 0);
-    // D2：擦除模式下把鼠标移到有排队项的格 → ❌ 标记落在该格。
-    app.debugSelectErase();
+    // D2：拆除模式下把鼠标移到有排队项的格 → ❌ 标记落在该格。
+    app.debugSelectDemolish();
     app.debugQueueMouseMove(esx, esy);
     app.debugFrameForTest();
-    const std::vector<int> marks = app.debugEraseMarkCells();
+    const std::vector<int> marks = app.debugDemolishMarkCells();
     const int markCell = marks.size() == 1 ? marks[0] : -1;
-    std::printf("erase mark: hover=%d mark=%d\n", app.debugHoveredBuildCell(), markCell);
+    std::printf("demolish mark: hover=%d mark=%d\n", app.debugHoveredBuildCell(), markCell);
     ok = ok && queueGhostVisible && markCell == emptyCell;
 
-    // ---- 场景 E：擦除**已建成**建筑 → 立即拆除（不入队、不等 tick）----
+    // ---- 场景 E：拆除**已建成**建筑 → 立即拆除（不入队、不等 tick）----
     // 场景 B 建的港口还在 coastCell 上；清空队列后点它，应立即消失且队列仍为空。
     sim.faction(fid).buildQueue.clear();
     double hwx = 0.0, hwy = 0.0;
@@ -235,15 +235,15 @@ int main(int argc, char** argv) {
     const int hsx = static_cast<int>(app.debugCamera().toScreenX(hwx));
     const int hsy = static_cast<int>(app.debugCamera().toScreenY(hwy));
     const int builtBefore = sim.map().buildingCountOf(fid);
-    app.debugSelectErase();
+    app.debugSelectDemolish();
     app.debugQueueMouseMove(hsx, hsy);
     app.debugFrameForTest();
-    const std::vector<int> harborMarks = app.debugEraseMarkCells();
+    const std::vector<int> harborMarks = app.debugDemolishMarkCells();
     const int harborMark = harborMarks.size() == 1 ? harborMarks[0] : -1;
     app.debugQueueSyntheticClick(hsx, hsy);
     app.debugFrameForTest();
     const int builtAfter = sim.map().buildingCountOf(fid);
-    std::printf("erase built building: mark=%d built %d -> %d queue=%zu\n", harborMark, builtBefore,
+    std::printf("demolish built building: mark=%d built %d -> %d queue=%zu\n", harborMark, builtBefore,
                 builtAfter, sim.faction(fid).buildQueue.size());
     ok = ok && harborMark == coastCell && builtAfter == builtBefore - 1
          && sim.faction(fid).buildQueue.empty() && sim.faction(fid).buildingCount == builtAfter;
@@ -269,24 +269,32 @@ int main(int argc, char** argv) {
     app.debugQueueSyntheticClick(tsx, tsy);
     app.debugFrameForTest();
     const std::vector<render::BuildingRenderer::ArrowRequest> arrowsSel = app.debugArrows();
-    const bool selectArrowOk = arrowsSel.size() == 1 && arrowsSel[0].cellIndex == target
-                               && std::fabs(arrowsSel[0].angleRad - turretFacing) < 1e-12;
-    // F3：选中炮塔工具 + 悬停合法格 → 预放置箭头（指向鼠标）。
-    // 注意 F2 的点选仍然有效（格点选不会因换工具而清空）→ 这里断言"悬停格有箭头"而不是总数。
+    // 用户 2026-10-07："两处渲染效果应同步"——点选时箭头也要停在 arrowRadius 上（不是贴格中心）。
+    const double turretArrowRadius = cfg.buildingDef(BuildingType::turret).arrowRadius;
+    const bool selectArrowOk =
+        arrowsSel.size() == 1 && arrowsSel[0].cellIndex == target
+        && std::fabs(arrowsSel[0].angleRad - turretFacing) < 1e-12
+        && std::fabs(arrowsSel[0].offsetCells - turretArrowRadius) < 1e-12;
+    // F3：选中炮塔工具 + 悬停合法格 → **不画箭头**（用户 2026-10-07："鼠标悬停时不应渲染箭头"）。
+    // 注意 F2 的点选仍然有效（格点选不会因换工具而清空）→ 断言"悬停格没有箭头"，且总数仍是 F2 那一个。
     app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
     app.debugQueueMouseMove(esx, esy);
     app.debugFrameForTest();
     const std::vector<render::BuildingRenderer::ArrowRequest> arrowsHover = app.debugArrows();
     const int hoverCellNow = app.debugHoveredBuildCell();
-    const bool hoverArrowOk =
-        std::any_of(arrowsHover.begin(), arrowsHover.end(),
-                    [&](const render::BuildingRenderer::ArrowRequest& a) {
-                        return a.cellIndex == hoverCellNow;
-                    });
-    std::printf("arrows: idle=%zu selected=%zu(facing ok=%d) hover=%zu(hoverArrow ok=%d)\n",
-                arrowsIdle, arrowsSel.size(), selectArrowOk ? 1 : 0, arrowsHover.size(),
-                hoverArrowOk ? 1 : 0);
-    ok = ok && arrowsIdle == 0 && selectArrowOk && hoverArrowOk;
+    const bool hoverGhostOk = hoverCellNow == emptyCell;
+    const bool hoverNoArrowOk =
+        std::none_of(arrowsHover.begin(), arrowsHover.end(),
+                     [&](const render::BuildingRenderer::ArrowRequest& a) {
+                         return a.cellIndex == hoverCellNow;
+                     });
+    const bool selectArrowOffsetOk =
+        !arrowsSel.empty() && std::fabs(arrowsSel[0].offsetCells - turretArrowRadius) < 1e-12;
+    std::printf("arrows: idle=%zu selected=%zu(facing ok=%d, offset ok=%d) hoverGhost ok=%d "
+                "hoverNoArrow ok=%d\n",
+                arrowsIdle, arrowsSel.size(), selectArrowOk ? 1 : 0, selectArrowOffsetOk ? 1 : 0,
+                hoverGhostOk ? 1 : 0, hoverNoArrowOk ? 1 : 0);
+    ok = ok && arrowsIdle == 0 && selectArrowOk && hoverGhostOk && hoverNoArrowOk;
 
     // ---- 场景 G：按住拖拽一次排多个建造请求（长期思路 §9"鼠标拖拽以连续选择多个"）----
     // 港口（不需方向）：按下 → 沿一列拖过 3 格 → 松手 → 三格按**鼠标落点顺序**入队。
@@ -324,10 +332,10 @@ int main(int argc, char** argv) {
                 dragQueue.size() > 2 ? dragQueue[2].cellIndex : -1, dragOk ? 1 : 0);
     ok = ok && dragOk;
 
-    // ---- 场景 H：擦除也支持按住拖拽多选（用户："擦除的交互逻辑与正常建筑完全一致"）----
+    // ---- 场景 H：拆除也支持按住拖拽多选（用户："拆除的交互逻辑与正常建筑完全一致"）----
     // 现成的靶子：场景 G 刚排了 3 个港口（dragA/dragB/dragC，尚未结算）。按住拖过这三格 → 全删。
-    const int eraseQueueBefore = static_cast<int>(sim.faction(fid).buildQueue.size());
-    app.debugSelectErase();
+    const int demolishQueueBefore = static_cast<int>(sim.faction(fid).buildQueue.size());
+    app.debugSelectDemolish();
     app.debugQueueMouseMove(gax, gay);
     app.debugFrameForTest();
     app.debugQueueMouseDown(gax, gay);
@@ -335,16 +343,16 @@ int main(int argc, char** argv) {
     // 拖拽过程中：三格都应带 ❌ 标记（拖到第二格时只应有两格）。
     app.debugQueueMouseMove(gbx, gby);
     app.debugFrameForTest();
-    const std::size_t marksMid = app.debugEraseMarkCells().size();
+    const std::size_t marksMid = app.debugDemolishMarkCells().size();
     app.debugQueueMouseMove(gcx, gcy);
     app.debugFrameForTest();
     app.debugQueueMouseUp(gcx, gcy);
     app.debugFrameForTest();
-    const int eraseQueueAfter = static_cast<int>(sim.faction(fid).buildQueue.size());
-    const bool eraseDragOk = eraseQueueBefore == 3 && eraseQueueAfter == 0 && marksMid == 2;
-    std::printf("erase drag x3: queue %d -> %d marksMid=%zu (ok=%d)\n", eraseQueueBefore,
-                eraseQueueAfter, marksMid, eraseDragOk ? 1 : 0);
-    ok = ok && eraseDragOk;
+    const int demolishQueueAfter = static_cast<int>(sim.faction(fid).buildQueue.size());
+    const bool demolishDragOk = demolishQueueBefore == 3 && demolishQueueAfter == 0 && marksMid == 2;
+    std::printf("demolish drag x3: queue %d -> %d marksMid=%zu (ok=%d)\n", demolishQueueBefore,
+                demolishQueueAfter, marksMid, demolishDragOk ? 1 : 0);
+    ok = ok && demolishDragOk;
 
     // ---- 场景 I：规划中建筑的详细渲染 + 阶段①非法格松手剔除（用户反馈 2026-10-07）----
     // I1：排一个炮塔（不 tick，停在队列里）→ 点选该格 → 应画出"规划中"的朝向箭头。
@@ -379,12 +387,19 @@ int main(int argc, char** argv) {
     app.debugQueueMouseUp(psx, psy);
     app.debugFrameForTest();
     const std::vector<render::BuildingRenderer::ArrowRequest> planArrows = app.debugArrows();
+    // 点选"规划中"项的箭头与点选真实建筑一样，也停在 arrowRadius 上（"两处渲染效果应同步"）。
     const bool planArrowOk =
         planArrows.size() == 1 && planArrows[0].cellIndex == planCell
-        && std::fabs(planArrows[0].angleRad - planFacing) < 1e-12;
-    std::printf("planned-building arrow: arrows=%zu facing ok=%d\n", planArrows.size(),
-                planArrowOk ? 1 : 0);
+        && std::fabs(planArrows[0].angleRad - planFacing) < 1e-12
+        && std::fabs(planArrows[0].offsetCells - turretArrowRadius) < 1e-12;
+    std::printf("planned-building arrow: arrows=%zu facing ok=%d offset ok=%d\n", planArrows.size(),
+                planArrowOk ? 1 : 0,
+                planArrows.empty()
+                        ? 0
+                        : (std::fabs(planArrows[0].offsetCells - turretArrowRadius) < 1e-12 ? 1 : 0));
     // I2：炮塔工具下拖过"1 个合法格 + 1 个非法格（海）"→ 松手后只留合法格且进入定向态。
+    // 先清掉 I1 的计划项：留着一个"同格已排队"会让 I2 的阶段①箭头断言带上规划项箭头。
+    sim.faction(fid).buildQueue.clear();
     const int seaCell = 26 * sim.map().width() + 24;  // 第 24 列是海（非己方、非陆地）
     double swx = 0.0, swy = 0.0;
     sim.map().cellCenter(seaCell, swx, swy);
@@ -403,16 +418,99 @@ int main(int argc, char** argv) {
     app.debugQueueMouseMove(ssx, ssy);  // 拖到海格（非法）
     app.debugFrameForTest();
     const std::vector<int> midList = app.debugPendingCellsList();  // 松手前：合法 + 非法都在
+    // 阶段①按住期间（还没定向）：已选格的箭头 offset 必须为 0（停在建筑中心，规格 §7）。
+    const std::vector<render::BuildingRenderer::ArrowRequest> arrowsStage1 = app.debugArrows();
+    const bool stage1OffsetZero =
+        !arrowsStage1.empty()
+        && std::all_of(arrowsStage1.begin(), arrowsStage1.end(),
+                       [](const render::BuildingRenderer::ArrowRequest& ar) {
+                           return std::fabs(ar.offsetCells) < 1e-12;
+                       });
     app.debugQueueMouseUp(ssx, ssy);
     app.debugFrameForTest();
     // 松手后：只剩合法格，且已进入定向态；定向态下再拖出方向 → 只入队那一个合法格。
     const std::vector<int> afterList = app.debugPendingCellsList();
     const bool aimingAfterDrop = app.debugDirectionDragging();
-    app.debugQueueMouseMove(osx + 40, osy + 40);
+    // 进入定向态本身就该启动"飞离"（不然一次快速点击-拖拽只有 ~100ms，等按下再飞根本看不见）：
+    // 这里不按第二次鼠标，直接注入 240ms 时钟 → 位移必须已接近 R（s(0.8) = 0.96R）。
+    const double arrowRadius = cfg.buildingDef(BuildingType::turret).arrowRadius;
+    const auto sampleOffsets = [&]() {
+        std::vector<double> out;
+        for (const auto& ar : app.debugArrows()) out.push_back(ar.offsetCells);
+        return out;
+    };
+    app.debugSetArrowFlyElapsedMs(240);
     app.debugFrameForTest();
-    app.debugQueueMouseDown(osx + 40, osy + 40);
+    const std::vector<double> offAfterEnter = sampleOffsets();
+    // 定向态里**按下鼠标不得重播动画**（用户 2026-10-07："按下鼠标后不要重飞"，否则箭头会先缩回
+    // 中心再飞出来）。按下后再走一帧：位移必须保持"已经飞到位"，不能掉回小值。
+    // 定方向用的落点取一个**确定的邻格**屏幕坐标（不用 osx+40 这种像素偏移）。
+    const int aimCell = okCell + 1;
+    double awx2 = 0.0, awy2 = 0.0;
+    sim.map().cellCenter(aimCell, awx2, awy2);
+    const int asx2 = static_cast<int>(app.debugCamera().toScreenX(awx2));
+    const int asy2 = static_cast<int>(app.debugCamera().toScreenY(awy2));
+    app.debugQueueMouseMove(asx2, asy2);
     app.debugFrameForTest();
-    app.debugQueueMouseUp(osx + 40, osy + 40);
+    app.debugQueueMouseDown(asx2, asy2);
+    app.debugFrameForTest();
+    const std::vector<double> offAfterPress = sampleOffsets();
+    app.debugFrameForTest();  // 按住不放再走一帧（真实时钟继续走）
+    const std::vector<double> offAfterPressNext = sampleOffsets();
+    // 位移曲线对表（纯渲染动画，真实时间，0.3s，s(u) = R(2u − u²)，R = arrowRadius）。
+    app.debugSetArrowFlyElapsedMs(150);  // u = 0.5 → s = 0.75 R
+    app.debugFrameForTest();
+    const std::vector<double> offAt150 = sampleOffsets();
+    app.debugSetArrowFlyElapsedMs(300);  // u = 1 → s = R
+    app.debugFrameForTest();
+    const std::vector<double> offAt300 = sampleOffsets();
+    app.debugSetPaused(true);            // 暂停：动画仍须推进（用户 2026-10-07 要求）
+    app.debugSetArrowFlyElapsedMs(30);   // 暂停下两个时刻：30ms（≈0.20R）→ 240ms（≈0.96R）
+    app.debugFrameForTest();
+    const std::vector<double> pausedEarly = sampleOffsets();
+    app.debugSetArrowFlyElapsedMs(240);
+    app.debugFrameForTest();
+    const std::vector<double> pausedLate = sampleOffsets();
+    app.debugSetPaused(false);
+    const auto allNear = [](const std::vector<double>& v, double want, double tol) {
+        return !v.empty()
+               && std::all_of(v.begin(), v.end(), [&](double x) {
+                      return std::fabs(x - want) < tol;
+                  });
+    };
+    // 注入时刻到本帧取样之间还会走掉几十毫秒真实时间 → 半程给区间，到位点给容差。
+    const bool pausedAdvances = !pausedEarly.empty() && !pausedLate.empty()
+                                && pausedEarly[0] > 0.0
+                                && pausedLate[0] > pausedEarly[0] + 0.3 * arrowRadius;
+    const bool enterFlyOk = allNear(offAfterEnter, 0.96 * arrowRadius, 0.06);
+    const bool noReplayOnPress = allNear(offAfterPress, 0.96 * arrowRadius, 0.06)
+                                 && !offAfterPressNext.empty()
+                                 && offAfterPressNext[0] > 0.9 * arrowRadius;
+    const bool curveOk = !offAt150.empty() && offAt150[0] > 0.5 * arrowRadius
+                         && offAt150[0] < 0.95 * arrowRadius
+                         && allNear(offAt300, arrowRadius, 0.02);
+    // offset 必须作用到**渲染器产出的 sprite 中心**（不能只在 ArrowRequest 里变了、画面没动）。
+    const std::vector<render::BuildingRenderer::ArrowRequest> arrowsMid = app.debugArrows();
+    const std::vector<render::BuildingRenderer::Sprite> arrowSpritesMid = app.debugArrowSprites();
+    const int arrowAnchorCell = afterList.empty() ? -1 : afterList[0];
+    double cellCenterWX = 0.0, cellCenterWY = 0.0;
+    sim.map().cellCenter(arrowAnchorCell, cellCenterWX, cellCenterWY);
+    const int cellCx = static_cast<int>(std::lround(app.debugCamera().toScreenX(cellCenterWX)));
+    const int cellCy = static_cast<int>(std::lround(app.debugCamera().toScreenY(cellCenterWY)));
+    bool offsetOnScreenOk = !arrowsMid.empty() && !arrowSpritesMid.empty() && arrowAnchorCell >= 0;
+    if (offsetOnScreenOk) {
+        const double wantPx = arrowsMid[0].offsetCells * app.debugCamera().cellPx();
+        const double gotPx =
+            std::hypot(static_cast<double>(arrowSpritesMid[0].cx - cellCx),
+                       static_cast<double>(arrowSpritesMid[0].cy - cellCy));
+        offsetOnScreenOk = std::fabs(gotPx - wantPx) <= 2.0 && wantPx > 0.0;
+        std::printf("arrow sprite offset: want=%.1fpx got=%.1fpx (offset on screen ok=%d)\n", wantPx,
+                    gotPx, offsetOnScreenOk ? 1 : 0);
+    }
+    const bool stage2FlyOk = enterFlyOk && noReplayOnPress && curveOk && pausedAdvances
+                             && offsetOnScreenOk;
+    // 阶段②松手 = 定方向并入队（这一步才是玩家真正的操作收尾）。
+    app.debugQueueMouseUp(asx2, asy2);
     app.debugFrameForTest();
     const std::vector<BuildOrder>& finalQueue = sim.faction(fid).buildQueue;
     const auto hasCell = [](const std::vector<int>& list, int cell) {
@@ -422,26 +520,83 @@ int main(int argc, char** argv) {
         return std::any_of(queue.begin(), queue.end(),
                            [&](const BuildOrder& o) { return o.cellIndex == cell; });
     };
-    std::printf("invalid dropped on release: mid=%zu after=%zu aiming=%d queue=%zu\n",
-                midList.size(), afterList.size(), aimingAfterDrop ? 1 : 0, finalQueue.size());
-    // 松手前两个格都在（合法 okCell + 非法 seaCell）；松手后只剩合法格、且进入定向态；
-    // 定向态再拖出方向 → 合法格入队、非法格从未入队。
+    std::printf("invalid dropped on release: mid=%zu after=%zu aiming=%d queue=%zu "
+                "(stage1 offset0 ok=%d, stage2 fly ok=%d)\n",
+                midList.size(), afterList.size(), aimingAfterDrop ? 1 : 0, finalQueue.size(),
+                stage1OffsetZero ? 1 : 0, stage2FlyOk ? 1 : 0);
+    std::printf("arrow fly (R=%.2f U): enter(t=240ms) -> %.4f, after press -> %.4f, "
+                "press next frame -> %.4f, t=150ms -> %.4f, t=300ms -> %.4f, "
+                "paused 30ms -> %.4f, paused 240ms -> %.4f\n",
+                arrowRadius, offAfterEnter.empty() ? -1.0 : offAfterEnter[0],
+                offAfterPress.empty() ? -1.0 : offAfterPress[0],
+                offAfterPressNext.empty() ? -1.0 : offAfterPressNext[0],
+                offAt150.empty() ? -1.0 : offAt150[0], offAt300.empty() ? -1.0 : offAt300[0],
+                pausedEarly.empty() ? -1.0 : pausedEarly[0],
+                pausedLate.empty() ? -1.0 : pausedLate[0]);
+    // 不要把 afterList.size() < midList.size() 当不变量——"拖出方向"本身会按鼠标实际经过的路径再采
+    // 一些合法格进列表（长期思路 §9 要的行为）。真正要钉住的是：非法格在松手那一刻被剔除、从未入队。
     const bool dropOk = hasCell(midList, okCell) && hasCell(midList, seaCell)
                         && hasCell(afterList, okCell) && !hasCell(afterList, seaCell)
-                        && afterList.size() < midList.size() && aimingAfterDrop
-                        && queueHasCell(finalQueue, okCell) && !queueHasCell(finalQueue, seaCell);
+                        && aimingAfterDrop
+                        && queueHasCell(finalQueue, okCell) && !queueHasCell(finalQueue, seaCell)
+                        && stage1OffsetZero && stage2FlyOk;
     // I3：全非法 → 松手后不进二阶段（待放置清空）。
+    // 按住非法格期间：只画幽灵 + 白 ❌，**不画箭头**（悬停/选格未成立时不渲染箭头）。
+    // 先复位上一场景残留的已选格（否则"悬停"帧还会带着 I2 的 okCell 箭头）。
+    app.debugCancelPendingPlacement();
     app.debugSelectBuilding(static_cast<int>(BuildingType::turret));
     app.debugQueueMouseMove(ssx, ssy);
     app.debugFrameForTest();
+    const bool hoverSeaNoArrow = app.debugArrows().empty();
     app.debugQueueMouseDown(ssx, ssy);
     app.debugFrameForTest();
+    const bool selectSeaNoArrow = app.debugArrows().empty();
     app.debugQueueMouseUp(ssx, ssy);
     app.debugFrameForTest();
     const std::size_t pendingAllBad = app.debugPendingCells();
     const bool aimingAllBad = app.debugDirectionDragging();
-    std::printf("all-invalid: pending=%zu aiming=%d\n", pendingAllBad, aimingAllBad ? 1 : 0);
-    ok = ok && planArrowOk && dropOk && pendingAllBad == 0 && !aimingAllBad;
+    std::printf("all-invalid: pending=%zu aiming=%d (hoverNoArrow ok=%d, selectNoArrow ok=%d)\n",
+                pendingAllBad, aimingAllBad ? 1 : 0, hoverSeaNoArrow ? 1 : 0,
+                selectSeaNoArrow ? 1 : 0);
+    // 边界：**重新进入定向态不得把还在飞的箭头拽回中心重来**（否则重选格会看到"缩回去再飞"）。
+    // 用一块干净空格（不是 okCell——前面那次阶段②松手已把炮塔排在那里）。放在 dropOk 之后，
+    // 避免动到上面捕获的队列快照。
+    const int edgeCell = 32 * sim.map().width() + 30;  // (30,32)：合成陆块内、空格
+    double ew2x = 0.0, ew2y = 0.0;
+    sim.map().cellCenter(edgeCell, ew2x, ew2y);
+    const int esx2 = static_cast<int>(app.debugCamera().toScreenX(ew2x));
+    const int esy2 = static_cast<int>(app.debugCamera().toScreenY(ew2y));
+    app.debugCancelPendingPlacement();
+    app.debugFrameForTest();
+    app.debugQueueMouseMove(esx2, esy2);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(esx2, esy2);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(esx2, esy2);   // 阶段①松手 → 进定向态，开始飞离
+    app.debugFrameForTest();
+    app.debugClearArrowFly();            // 重新武装成"还没飞"（真实时钟已走完 0.3s，否则直接满半径）
+    app.debugSetArrowFlyElapsedMs(60);   // 半途：s(0.2) = 0.36R
+    app.debugFrameForTest();
+    const std::vector<double> reenterBefore = sampleOffsets();
+    app.debugCancelPendingPlacement();   // 回到"没有已选格"（等价于玩家重新选格）
+    app.debugFrameForTest();
+    app.debugQueueMouseMove(esx2, esy2);
+    app.debugFrameForTest();
+    app.debugQueueMouseDown(esx2, esy2);
+    app.debugFrameForTest();
+    app.debugQueueMouseUp(esx2, esy2);   // 再进定向态
+    app.debugFrameForTest();
+    app.debugSetArrowFlyElapsedMs(300);  // 若计时被重进重置，这里只会得到小值
+    app.debugFrameForTest();
+    const std::vector<double> reenterAfter = sampleOffsets();
+    const bool noRestartOnReenter =
+        !reenterBefore.empty() && reenterBefore[0] > 0.2 * arrowRadius
+        && reenterBefore[0] < 0.5 * arrowRadius && allNear(reenterAfter, arrowRadius, 0.02);
+    std::printf("re-enter aiming mid-flight: before(t=60ms)=%.4f, after(t=300ms)=%.4f (ok=%d)\n",
+                reenterBefore.empty() ? -1.0 : reenterBefore[0],
+                reenterAfter.empty() ? -1.0 : reenterAfter[0], noRestartOnReenter ? 1 : 0);
+    ok = ok && planArrowOk && dropOk && pendingAllBad == 0 && !aimingAllBad && hoverSeaNoArrow
+         && selectSeaNoArrow && noRestartOnReenter;
 
     if (!shotPath.empty()) {
         app.debugFrameForTest();  // 先渲染一帧到当前交互状态

@@ -55,19 +55,19 @@ struct GameEvent {
 // 产兵城中央——产兵本身就在中心，选取也须以中心比对；旧版存锚点格 baseX/baseY，中心与
 // 锚点混淆）。比较用容差（中心匹配），不用 ==。
 // 选择类别（建筑系统 §6.1）：兵种选择与建筑选择**互斥**（同一时刻最多选其中一种），
-// 擦除是一种模式（不是 BuildingType）。active/factionId/cityX/cityY 原样保留
+// 拆除是一种模式（不是 BuildingType）。active/factionId/cityX/cityY 原样保留
 // （ProductionAI 与 Application 仍在读）。
 enum class SelectKind : int {
     none = 0,      // 未选（= 不产兵）
     unit = 1,      // 选兵种（index = ArmyType）
     building = 2,  // 选建筑（index = BuildingType）
-    erase = 3,     // 擦除模式（index 无意义）
+    demolish = 3,     // 拆除模式（index 无意义）
 };
 
 struct PlayerIntent {
     bool active = false;         // 本局是否有玩家操控
     int factionId = 0;           // 玩家操控的势力 id
-    SelectKind kind = SelectKind::none;  // 当前选择类别（兵种/建筑/擦除互斥）
+    SelectKind kind = SelectKind::none;  // 当前选择类别（兵种/建筑/拆除互斥）
     int index = -1;              // kind == unit → ArmyType；kind == building → BuildingType
     double cityX = -1.0, cityY = -1.0;  // 选定产兵城中心（世界坐标）；<0 = 未选
     // 兼容读取：kind==unit 时的兵种下标（旧 selectedType 语义）；否则 -1。
@@ -165,11 +165,11 @@ public:
     // ---- 建筑事项队列（建筑系统 §4；显式 API，与每帧重灌的 PlayerIntent 区分）----
     // 玩家入队是**改变模拟状态的显式调用**（进快照）；PlayerIntent 只表达"当前选中什么"。
     // 校验按规格 §4.2 在**入队时**判定：非法 → 返回 false（不静默丢弃）；队列满 → 告警 + false。
-    // 擦除的优先级在 UI 层：点击的格在队列中有建造项 → 直接删除该项（走 eraseQueuedOrder）。
+    // 拆除的优先级在 UI 层：点击的格在队列中有建造项 → 直接删除该项（走 demolishQueuedOrder）。
     bool enqueueBuildOrder(int factionId, const BuildOrder& order);
-    // 擦除队列中的建造项（不入队、不涉及费用、不退款）。返回是否真的删了一项。
-    bool eraseQueuedOrder(int factionId, int cellIndex);
-    // 擦除**已建成**建筑（规格 §6.6）：不走队列、**立即生效**、不返还经济、不触发 onDestroy。
+    // 拆除队列中的建造项（不入队、不涉及费用、不退款）。返回是否真的删了一项。
+    bool demolishQueuedOrder(int factionId, int cellIndex);
+    // 拆除**已建成**建筑（规格 §6.6）：不走队列、**立即生效**、不返还经济、不触发 onDestroy。
     // 校验：格属于该势力（己方领土）∧ 该格有该势力的建筑。返回是否真的拆了一座。
     // 与 enqueueBuildOrder 一样是"改变模拟状态的显式 API"（进快照；不消耗 Rng）。
     bool demolishBuilding(int factionId, int cellIndex);

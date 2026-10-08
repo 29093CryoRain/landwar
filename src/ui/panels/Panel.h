@@ -40,9 +40,9 @@ struct UiRequests {
     bool stepFrame = false;       // 步进一帧（F6 等价；跑一个逻辑帧后暂停）
     int selectUnitType = -1;      // 兵种图标栏点击 → 选兵种（ArmyType 值；-1=无，P2）
     bool selectNone = false;      // 最左空框点击 → 不选（kind=none，P2 修正）
-    // 建筑系统 §6.1：面板 → 建筑/擦除选择（与"选兵种"互斥，同一时刻最多选一种）。
+    // 建筑系统 §6.1：面板 → 建筑/拆除选择（与"选兵种"互斥，同一时刻最多选一种）。
     int selectBuildingType = -1;  // 建筑图标点击 → 选建筑（BuildingType 值；-1 = 无）
-    bool selectErase = false;     // 擦除按钮 → 进入擦除模式
+    bool selectDemolish = false;     // 拆除按钮 → 进入拆除模式
     bool toggleCapitalDesignation = false;  // P15：玩家"指定首都"模式开关（无正式首都时可点）
     bool techChosen = false;      // P8：玩家本轮已做科研选择（科研弹窗设置，Application 消费）
     int  techIndex = -1;          // P8：选择的科技下标（-1 = 跳过）
@@ -86,10 +86,10 @@ struct PanelCtx {
         unsigned long long (*texture)(void* user, int buildingType) = nullptr;
         int (*width)(void* user, int buildingType) = nullptr;
         int (*height)(void* user, int buildingType) = nullptr;
-        // "擦除"按钮图标 = 固定红色 ❌（与地图上的擦除标记同源）；0 = 用文字按钮兜底。
-        unsigned long long (*eraseTexture)(void* user) = nullptr;
-        int (*eraseWidth)(void* user) = nullptr;
-        int (*eraseHeight)(void* user) = nullptr;
+        // "拆除"按钮图标 = 固定红色 ❌（与地图上的拆除标记同源）；0 = 用文字按钮兜底。
+        unsigned long long (*demolishTexture)(void* user) = nullptr;
+        int (*demolishWidth)(void* user) = nullptr;
+        int (*demolishHeight)(void* user) = nullptr;
     } buildingIcons;
     class PanelManager* manager = nullptr;  // 主面板列出各面板开关用
 };

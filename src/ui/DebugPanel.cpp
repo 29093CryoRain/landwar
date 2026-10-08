@@ -241,37 +241,37 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
     // 用户反馈（2026-10-07）：建筑按钮必须与兵种按钮**一样大**——之前按"5 列占满行宽"算尺寸，
     // 于是每个建筑按钮 ≈ 1.8 倍兵种按钮宽，"几个按钮占了一行"。现直接用兵种行的 iconSize，
     // 行内按同样的 (iconSize + gap) 步距从左排开，多出的宽度留空。
-    // 列顺序 = **擦除在最左**（对应兵种行最左的"不选"空框），其后依次是各建筑类型；
-    // 擦除图标 = 固定红色 ❌（与地图上的擦除标记同源）。
+    // 列顺序 = **拆除在最左**（对应兵种行最左的"不选"空框），其后依次是各建筑类型；
+    // 拆除图标 = 固定红色 ❌（与地图上的拆除标记同源）。
     const float yBuild = yCost + ImGui::GetTextLineHeight() + scaled(3.0f, uiScaleF);
-    // 建筑列数 = 擦除 + 各类型；尺寸取兵种行同款（用户要求同大小），但**不超过本行可用宽**
+    // 建筑列数 = 拆除 + 各类型；尺寸取兵种行同款（用户要求同大小），但**不超过本行可用宽**
     //（类型变多时自动缩小而不是溢出面板）。
     constexpr int kBuildCols = kBuildingTypeCount + 1;
     const float bIconSize =
         std::min(iconSize, std::max(8.0f, (availW - static_cast<float>(kBuildCols - 1) * gap)
                                                / static_cast<float>(kBuildCols)));
     const auto colX = [&](int col) { return x0 + static_cast<float>(col) * (bIconSize + gap); };
-    // 最左列 = 擦除（模式，不是 BuildingType）：再点一次退出（Application 处理语义）。
+    // 最左列 = 拆除（模式，不是 BuildingType）：再点一次退出（Application 处理语义）。
     {
         ImGui::SetCursorPos(ImVec2(colX(0), yBuild));
-        const bool selected = (intent.kind == SelectKind::erase);
+        const bool selected = (intent.kind == SelectKind::demolish);
         const ImVec4 bg =
             selected ? ImVec4(0.9f, 0.4f, 0.3f, 0.6f) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
         const unsigned long long etex =
-            ctx.buildingIcons.eraseTexture ? ctx.buildingIcons.eraseTexture(ctx.buildingIcons.user)
+            ctx.buildingIcons.demolishTexture ? ctx.buildingIcons.demolishTexture(ctx.buildingIcons.user)
                                            : 0ull;
         bool clicked = false;
         if (etex != 0ull) {
-            clicked = ImGui::ImageButton("##erase", static_cast<ImTextureID>(etex),
+            clicked = ImGui::ImageButton("##demolish", static_cast<ImTextureID>(etex),
                                          ImVec2(bIconSize, bIconSize), ImVec2(0.0f, 0.0f),
                                          ImVec2(1.0f, 1.0f), bg);
         } else {
             // 无贴图（渲染器未就绪/资产缺失）：退化为文字按钮，功能不受影响。
             if (selected) ImGui::PushStyleColor(ImGuiCol_Button, bg);
-            clicked = ImGui::Button("擦", ImVec2(bIconSize, bIconSize));
+            clicked = ImGui::Button("拆", ImVec2(bIconSize, bIconSize));
             if (selected) ImGui::PopStyleColor();
         }
-        if (clicked) req.selectErase = true;
+        if (clicked) req.selectDemolish = true;
     }
     for (int t = 0; t < kBuildingTypeCount; ++t) {
         ImGui::SetCursorPos(ImVec2(colX(t + 1), yBuild));
@@ -295,7 +295,7 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
         }
         if (clicked) req.selectBuildingType = t;
     }
-    // 建筑成本行（与建筑列对齐；擦除列 "—"）。
+    // 建筑成本行（与建筑列对齐；拆除列 "—"）。
     const float yBCost = yBuild + bIconSize + scaled(2.0f, uiScaleF);
     ImGui::SetCursorPos(ImVec2(colX(0), yBCost));
     ImGui::TextUnformatted("—");
@@ -324,15 +324,15 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
                                                 static_cast<BuildingType>(intent.index))
                                             + ".displayName")
                        : buildingTypeName(static_cast<BuildingType>(intent.index));
-    } else if (intent.kind == SelectKind::erase) {
-        typeName = "擦除";
+    } else if (intent.kind == SelectKind::demolish) {
+        typeName = "拆除";
     }
-    if (intent.kind == SelectKind::erase) {
-        // 用户反馈（2026-10-07）：擦除模式"看不出在做什么" → 明确写出点击语义 + 队列规模。
-        // 用户定夺：擦除**不排队**、立即生效。
-        ImGui::TextUnformatted("选择 擦除 · 左键点己方格，立即生效：");
+    if (intent.kind == SelectKind::demolish) {
+        // 用户反馈（2026-10-07）：拆除模式"看不出在做什么" → 明确写出点击语义 + 队列规模。
+        // 用户定夺：拆除**不排队**、立即生效。
+        ImGui::TextUnformatted("选择 拆除 · 左键点己方格，立即生效：");
         ImGui::TextWrapped("有排队项 → 直接删除该项；有己方建筑 → 立即拆除（不返还经济）；"
-                           "两者皆无 → 无动作。可擦除的格有白色 ❌。");
+                           "两者皆无 → 无动作。可拆除的格有白色 ❌。");
     } else if (intent.kind == SelectKind::building && intent.index >= 0
                && intent.index < kBuildingTypeCount) {
         // 两段式提示（长期思路 §16）：① 点选/拖选格 → ② 移动鼠标定方向 → 再按一次拖出并松手入队。
@@ -371,8 +371,8 @@ void DebugPanel::drawPlayerSection(PanelCtx& ctx, const Simulation& sim, UiReque
         std::snprintf(buf, sizeof(buf), "选择 %s · 产兵城 (未选)", typeName.c_str());
         ImGui::TextUnformatted(buf);
     }
-    // 建造队列规模：建筑/擦除模式下显示（队列项在地图上始终半透明渲染，此处给数字口径）。
-    if (intent.kind == SelectKind::building || intent.kind == SelectKind::erase) {
+    // 建造队列规模：建筑/拆除模式下显示（队列项在地图上始终半透明渲染，此处给数字口径）。
+    if (intent.kind == SelectKind::building || intent.kind == SelectKind::demolish) {
         std::snprintf(buf, sizeof(buf), "建造队列 %d/%d · 每 tick 结算队首 1 项",
                       static_cast<int>(f.buildQueue.size()),
                       static_cast<int>(sim.config().buildingsCfg.queueLimit));
