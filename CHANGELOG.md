@@ -9,9 +9,10 @@
 - **地形系统（第一批）**：地形统一为海 / 普通陆地 / 山 / 沼泽（一格一个，互斥）；城市、建筑、
   河流改为覆盖层。地图文件升级为 `.landmap` v3（`S/L/M/W` + `cities` + `cityMarks` + `rivers`），
   旧 v1/v2 地图用 `tools/convert_landmap_v3.cpp` 一次性转换；快照升到 v18，旧档严格拒绝。
-- **沼泽**：新增随机地图沼泽阶段（靠河/靠海/低地/平坦/邻格生长，独立 RNG 子流；密度 0 时
-  不洗牌、不取随机数）、菜单密度滑条、`--swamp-density`、编辑器沼泽笔刷与地图缩略图配色。
-  邻格项按用户要求改为 `q·x/边邻度数` 并提高 q，生成更聚合的沼泽块。
+- **沼泽**：新增随机地图沼泽阶段、菜单密度滑条、`--swamp-density`、编辑器笔刷与预览配色。
+  生成改用独立连续湿润场叠加靠河/海、低地、平坦评分，再按密度阈值划出连片湿地，
+  斑块尺度按山地对照实测；移除随机顺序单遍掷骰及饱和的邻格加分。密度 0 不构造湿润噪声，
+  增大密度保留已有沼泽，海/山/河不变。
 - **统一移速**：兵保存"无地形速度"，实际速度 = 无地形速度 × 地形因子；山/海/沼泽走同一入口，
   相邻沼泽不累乘，科技改变速度时立即重算。一 tick 内按时间份额跨格，过河结转也改为时间份额。
 - **子弹/激光地形规则**：子弹按"分段停留时间 × 地形寿命消耗倍率"扣寿命（山地默认 2），
@@ -27,6 +28,7 @@
 
 ### 修复
 
+- **随机地图菜单**：沼泽密度滑条上限改为 0.6，与山地一致。
 - **海上静止子弹残留**：分段寿命扣减产生的微小正数残值被跳过移动，却没有触发销毁。
   统一寿命耗尽与推进容差，归零并清除到期子弹，覆盖兵、炮塔及读档后的子弹。
 - **下海概率回归**：地形重构误将上次登陆时间的临时变量改为布尔值，非零 tick 被截为 1，
@@ -37,6 +39,9 @@
 - 山地生成参数外置到 `map.mountainGen`（山脊权重/平滑次数），与 `map.swampGen` 相邻；
   共用噪声的空间尺度、层数、频率/振幅倍率在 `map.noiseGen`，默认沿用原值。
   基线入口同步传入实际生成配置和海岸倍率，按当前调参重测并更新工程规范中的语义 hash。
+- `map.swampGen` 删除 `neighborBonus`，新增 `patchScale` / `environmentWeight`；
+  `densityScale` 改为阈值映射倍率。内置默认取 `0.75 / 0.15 / 0.6`，随包 `patchScale` 经用户调为
+  `0.5`；生成配置全部计入导出名摘要。按最新数据重跑三条语义基线，hash 均保持不变。
 - `terrain.mountain{enterChance,speedMult,projectileLifespanCostMult}`、`terrain.swamp{speedMultFast,
   speedMultSlow,speedThresholdMult}` 取代旧扁平键；删除 `projectile.mountainLifespanPenalty`。
 - `map.cityTerrainWeight{land,mountain,swamp}` 取代 `map.cityMountainWeight`；新增 `map.swampGen`。

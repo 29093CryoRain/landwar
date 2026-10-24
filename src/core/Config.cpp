@@ -1286,7 +1286,7 @@ void validateConfigKeys(const Json& root) {
                     {"ridgeWeight", "ridgeSmoothPasses"}, "map.mountainGen");
     warnUnknownKeys(child(obj("map"), "swampGen"),
                     {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU",
-                     "seaRangeU", "slopeScale", "bias", "neighborBonus", "densityScale"},
+                     "seaRangeU", "slopeScale", "bias", "patchScale", "environmentWeight", "densityScale"},
                     "map.swampGen");
     warnUnknownKeys(obj("army"), {"baseSpeed", "baseSize", "bounceJitterRangeRad", "spawnAngleStep"},
                     "army");
@@ -1506,7 +1506,7 @@ void warnMissingConfigKeys(const Json& root) {
         return root.contains(key) && root[key].is_object() ? root[key] : empty;
     };
     warnMissingKeys(object("map"), {"blockSize", "panelWidth", "capitalMinDistance",
-                                     "cityTerrainWeight", "swampGen",
+                                     "cityTerrainWeight", "noiseGen", "mountainGen", "swampGen",
                                      "forceCoastRangeMultiplier",
                                      "forceCoastStrengthMultiplier", "tiling"}, "map");
     warnMissingKeys(object("army"), {"baseSpeed", "baseSize", "bounceJitterRangeRad",
@@ -1516,9 +1516,13 @@ void warnMissingConfigKeys(const Json& root) {
     warnMissingKeys(object("terrain"), {"mountain", "swamp"}, "terrain");
     warnMissingKeys(object("map").value("cityTerrainWeight", Json::object()),
                     {"land", "mountain", "swamp"}, "map.cityTerrainWeight");
+    warnMissingKeys(object("map").value("noiseGen", Json::object()),
+                    {"featureCount", "octaves", "lacunarity", "gain"}, "map.noiseGen");
+    warnMissingKeys(object("map").value("mountainGen", Json::object()),
+                    {"ridgeWeight", "ridgeSmoothPasses"}, "map.mountainGen");
     warnMissingKeys(object("map").value("swampGen", Json::object()),
                     {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU",
-                     "seaRangeU", "slopeScale", "bias", "neighborBonus", "densityScale"},
+                     "seaRangeU", "slopeScale", "bias", "patchScale", "environmentWeight", "densityScale"},
                     "map.swampGen");
     warnMissingKeys(object("terrain").value("mountain", Json::object()),
                     {"enterChance", "speedMult", "projectileLifespanCostMult"},
@@ -1674,8 +1678,9 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
             cfg.map.swampGen.seaRangeU = getNum(sg, "seaRangeU", cfg.map.swampGen.seaRangeU);
             cfg.map.swampGen.slopeScale = getNum(sg, "slopeScale", cfg.map.swampGen.slopeScale);
             cfg.map.swampGen.bias = getNum(sg, "bias", cfg.map.swampGen.bias);
-            cfg.map.swampGen.neighborBonus =
-                getNum(sg, "neighborBonus", cfg.map.swampGen.neighborBonus);
+            cfg.map.swampGen.patchScale = getNum(sg, "patchScale", cfg.map.swampGen.patchScale);
+            cfg.map.swampGen.environmentWeight =
+                getNum(sg, "environmentWeight", cfg.map.swampGen.environmentWeight);
             cfg.map.swampGen.densityScale =
                 getNum(sg, "densityScale", cfg.map.swampGen.densityScale);
         }
@@ -2525,7 +2530,8 @@ bool Config::validate(std::string* err) const {
         || !nonNegative(map.swampGen.lowWeight) || !nonNegative(map.swampGen.flatWeight)
         || !positive(map.swampGen.riverRangeU) || !positive(map.swampGen.seaRangeU)
         || !positive(map.swampGen.slopeScale) || !unitInterval(map.swampGen.bias)
-        || !nonNegative(map.swampGen.neighborBonus) || !positive(map.swampGen.densityScale))
+        || !positive(map.swampGen.patchScale) || !nonNegative(map.swampGen.environmentWeight)
+        || !positive(map.swampGen.densityScale))
         return fail("map.swampGen numeric range invalid");
     bool validTiling = false;
     for (int i = 0; i < kTilingTypeCount; ++i)
@@ -2928,7 +2934,8 @@ std::string Config::toJson() const {
                   {"seaRangeU", map.swampGen.seaRangeU},
                   {"slopeScale", map.swampGen.slopeScale},
                   {"bias", map.swampGen.bias},
-                  {"neighborBonus", map.swampGen.neighborBonus},
+                  {"patchScale", map.swampGen.patchScale},
+                  {"environmentWeight", map.swampGen.environmentWeight},
                   {"densityScale", map.swampGen.densityScale}}},
                 {"forceCoastRangeMultiplier", map.forceCoastRangeMultiplier},
                 {"forceCoastStrengthMultiplier", map.forceCoastStrengthMultiplier},

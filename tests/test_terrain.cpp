@@ -384,55 +384,59 @@ TEST(TerrainGen, SwampDensityZeroSkipsAndNonZeroProducesSwamp) {
     EXPECT_TRUE(a.cityMarks.empty());
 }
 
-// ---- 沼泽聚合：q·x/d + 高 q 必须显著减少孤立单格 ----
-TEST(TerrainGen, HighNeighborBonusClustersSwamp) {
-    Config cfg = lwtest::loadCfg();
-    const auto isolatedShare = [](const MapDefinition& definition) {
-        const TilingGeom geom{definition.tiling, definition.cols, definition.rows};
-        std::vector<char> swamp(definition.terrain.size(), 0);
-        for (std::size_t i = 0; i < definition.terrain.size(); ++i)
-            swamp[i] = definition.terrain[i] == MapTerrain::Swamp ? 1 : 0;
-        std::vector<char> seen(swamp.size(), 0);
-        std::vector<int> stack;
-        int total = 0;
-        int isolated = 0;
-        for (int start = 0; start < static_cast<int>(swamp.size()); ++start) {
-            if (!swamp[static_cast<std::size_t>(start)] || seen[static_cast<std::size_t>(start)])
-                continue;
-            int size = 0;
-            stack.clear();
-            stack.push_back(start);
-            seen[static_cast<std::size_t>(start)] = 1;
-            while (!stack.empty()) {
-                const int current = stack.back();
-                stack.pop_back();
-                ++size;
-                for (int k = 0; k < geom.neighborCount(current); ++k) {
-                    const int nb = geom.neighbor(current, k);
-                    if (nb < 0 || !swamp[static_cast<std::size_t>(nb)]
-                        || seen[static_cast<std::size_t>(nb)])
-                        continue;
-                    seen[static_cast<std::size_t>(nb)] = 1;
-                    stack.push_back(nb);
-                }
+TEST(TerrainGen, DensityExpandsWetlandWithoutChangingSeaMountainsOrRivers) {
+    const Config cfg = lwtest::loadCfg();
+    int totalSwamps = 0;
+    for (int t = 0; t < kTilingTypeCount; ++t) {
+        const auto tiling = static_cast<TilingType>(t);
+        MapGenParams params{48, 48, 0.4, 0.08, 0.0, 0.005, 0.0, true, tiling};
+        MapDefinition none, low, high;
+        ASSERT_TRUE(MapGenerator::generate(42, params, none, cfg.city, cfg.river.gen, cfg.map));
+        params.swampDensity = 0.08;
+        ASSERT_TRUE(MapGenerator::generate(42, params, low, cfg.city, cfg.river.gen, cfg.map));
+        params.swampDensity = 0.3;
+        ASSERT_TRUE(MapGenerator::generate(42, params, high, cfg.city, cfg.river.gen, cfg.map));
+        EXPECT_EQ(none.rivers, low.rivers);
+        EXPECT_EQ(none.rivers, high.rivers);
+        for (std::size_t i = 0; i < none.terrain.size(); ++i) {
+            if (none.terrain[i] == MapTerrain::Sea || none.terrain[i] == MapTerrain::Mountain) {
+                EXPECT_EQ(none.terrain[i], low.terrain[i]);
+                EXPECT_EQ(none.terrain[i], high.terrain[i]);
             }
-            total += size;
-            if (size == 1) ++isolated;
+            if (low.terrain[i] == MapTerrain::Swamp) {
+                ++totalSwamps;
+                EXPECT_EQ(high.terrain[i], MapTerrain::Swamp);
+            }
         }
-        return total > 0 ? static_cast<double>(isolated) / total : 1.0;
-    };
-    MapGenParams params{96, 96, 0.4, 0.08, 0.02, 0.005, 0.08, false, TilingType::Square};
-    Config::Map low = cfg.map;
-    low.swampGen.neighborBonus = 0.12;
-    low.swampGen.densityScale = 1.0;
-    Config::Map high = cfg.map;
-    high.swampGen.neighborBonus = 64.0;
-    high.swampGen.densityScale = 0.5;
-    MapDefinition lowDef, highDef;
-    ASSERT_TRUE(MapGenerator::generate(7, params, lowDef, cfg.city, cfg.river.gen, low));
-    ASSERT_TRUE(MapGenerator::generate(7, params, highDef, cfg.city, cfg.river.gen, high));
-    EXPECT_LT(isolatedShare(highDef), isolatedShare(lowDef) * 0.5)
-        << "高 q 应显著提高沼泽聚合度";
+    }
+    EXPECT_GT(totalSwamps, 0);
+}
+
+TEST(TerrainGen, WetlandFormsPatchesAndCanExistWithoutWater) {
+    const Config cfg = lwtest::loadCfg();
+    int total = 0, isolated = 0;
+    for (const auto tiling : {TilingType::Square, TilingType::Hex, TilingType::Tri}) {
+        for (std::uint32_t seed = 0; seed < 4; ++seed) {
+            const MapGenParams params{96, 96, 0.0, 0.08, 0.0, 0.0, 0.08, false, tiling};
+            MapDefinition map;
+            ASSERT_TRUE(MapGenerator::generate(seed, params, map, cfg.city, cfg.river.gen, cfg.map));
+            const TilingGeom geom{tiling, map.cols, map.rows};
+            for (int i = 0; i < geom.cellCount(); ++i) {
+                ASSERT_NE(map.terrain[static_cast<std::size_t>(i)], MapTerrain::Sea);
+                if (map.terrain[static_cast<std::size_t>(i)] != MapTerrain::Swamp) continue;
+                ++total;
+                bool adjacent = false;
+                for (int k = 0; k < geom.neighborCount(i); ++k) {
+                    const int nb = geom.neighbor(i, k);
+                    if (nb >= 0 && map.terrain[static_cast<std::size_t>(nb)] == MapTerrain::Swamp)
+                        adjacent = true;
+                }
+                if (!adjacent) ++isolated;
+            }
+        }
+    }
+    EXPECT_GT(total, 100);
+    EXPECT_LT(isolated, total / 20) << "连续湿润场应以连片沼泽为主";
 }
 
 // ---- 编辑器双层 ----

@@ -85,19 +85,19 @@ struct Config {
             double ridgeWeight = 0.45;  // H = 归一化海拔 + ridgeWeight × 归一化山脊
             int ridgeSmoothPasses = 1;  // 山脊场的边邻平均次数；0 = 不平滑
         } mountainGen;
-        // 随机图沼泽生成评分参数（地形系统 §5.2/§6）。densityScale = 固定校准倍率 K；
-        // 本轮未完成实验校准，默认值只保证系统可运行，校准后按第 6 节回填。
+        // 连续湿润场 + 环境适宜度，按密度阈值划分沼泽（地形系统 §5.2/§6）。
         struct SwampGen {
             double riverWeight = 1.0;   // 距河加分权重
-            double seaWeight = 1.0;     // 距海加分权重
+            double seaWeight = 0.8;     // 距海加分权重
             double lowWeight = 1.0;     // 低海拔加分权重
-            double flatWeight = 1.0;    // 平坦加分权重
+            double flatWeight = 0.8;    // 平坦加分权重
             double riverRangeU = 12.0;  // 距河衰减尺度（世界单位 U）
-            double seaRangeU = 12.0;    // 距海岸衰减尺度（世界单位 U）
+            double seaRangeU = 14.0;    // 距海岸衰减尺度（世界单位 U）
             double slopeScale = 0.8;    // 坡度衰减尺度（世界梯度模长）
             double bias = 0.15;         // 基础扣分，使最不适宜环境得负分
-            double neighborBonus = 64.0;  // 邻格加分 q（按 q·x/d 生效，d=边邻度数；高 q 增强聚合）
-            double densityScale = 0.5;    // 固定校准倍率 K（全密铺共用；2026-10-23 快速采样暂定，待 §6 全量校准）
+            double patchScale = 0.75;   // 相对共用噪声波长；按山/沼典型斑块面积选定
+            double environmentWeight = 0.15;  // 环境适宜度相对湿润噪声的权重
+            double densityScale = 0.6;  // 阈值 = 1 - densityScale × sqrt(密度)
         } swampGen;
         // 随机图强制边缘海：边缘海拔衰减范围/强度倍率，1.0 为生成器当前值。
         double forceCoastRangeMultiplier = 1.0;

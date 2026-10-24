@@ -14,9 +14,11 @@
 #include <limits>
 #include <sstream>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "core/Random.h"
+#include "core/Hash.h"
 #include "core/Paths.h"
 #include "world/Map.h"
 #include "world/tiling/Tiling.h"
@@ -205,13 +207,80 @@ double pointSegmentDistance(double px, double py, double x0, double y0, double x
     return std::hypot(px - (x0 + t * dx), py - (y0 + t * dy));
 }
 
-double nearestSegmentDistance(const std::vector<ElevationSegment>& segments, double x, double y) {
-    double best = std::numeric_limits<double>::infinity();
-    for (const ElevationSegment& segment : segments)
-        best = std::min(best, pointSegmentDistance(x, y, segment.x0, segment.y0, segment.x1,
-                                                   segment.y1));
-    return best;
-}
+// 静态线段 AABB 树：仍求精确欧氏最近距离，避免每格扫描完整河网/海岸。
+class SegmentDistanceIndex {
+public:
+    explicit SegmentDistanceIndex(std::vector<ElevationSegment> segments)
+        : segments_(std::move(segments)) {
+        nodes_.reserve(segments_.size() * 2);
+        if (!segments_.empty()) build(0, segments_.size());
+    }
+
+    double distance(double x, double y) const {
+        double best = std::numeric_limits<double>::infinity();
+        if (!nodes_.empty()) search(0, x, y, best);
+        return best;
+    }
+
+private:
+    struct Node {
+        double minX, minY, maxX, maxY;
+        std::size_t begin, end;
+        int left = -1, right = -1;
+    };
+    std::vector<ElevationSegment> segments_;
+    std::vector<Node> nodes_;
+
+    int build(std::size_t begin, std::size_t end) {
+        const auto& first = segments_[begin];
+        Node node{std::min(first.x0, first.x1), std::min(first.y0, first.y1),
+                  std::max(first.x0, first.x1), std::max(first.y0, first.y1), begin, end};
+        for (std::size_t i = begin + 1; i < end; ++i) {
+            const auto& s = segments_[i];
+            node.minX = std::min({node.minX, s.x0, s.x1});
+            node.minY = std::min({node.minY, s.y0, s.y1});
+            node.maxX = std::max({node.maxX, s.x0, s.x1});
+            node.maxY = std::max({node.maxY, s.y0, s.y1});
+        }
+        const int index = static_cast<int>(nodes_.size());
+        nodes_.push_back(node);
+        if (end - begin > 8) {
+            const std::size_t middle = begin + (end - begin) / 2;
+            const bool splitX = node.maxX - node.minX >= node.maxY - node.minY;
+            std::nth_element(segments_.begin() + begin, segments_.begin() + middle,
+                             segments_.begin() + end, [splitX](const auto& a, const auto& b) {
+                return splitX ? a.x0 + a.x1 < b.x0 + b.x1 : a.y0 + a.y1 < b.y0 + b.y1;
+            });
+            const int left = build(begin, middle);
+            const int right = build(middle, end);
+            nodes_[static_cast<std::size_t>(index)].left = left;
+            nodes_[static_cast<std::size_t>(index)].right = right;
+        }
+        return index;
+    }
+
+    static double lowerBound(const Node& node, double x, double y) {
+        return std::hypot(std::max({node.minX - x, 0.0, x - node.maxX}),
+                          std::max({node.minY - y, 0.0, y - node.maxY}));
+    }
+
+    void search(int index, double x, double y, double& best) const {
+        const auto& node = nodes_[static_cast<std::size_t>(index)];
+        if (lowerBound(node, x, y) > best) return;
+        if (node.left < 0) {
+            for (std::size_t i = node.begin; i < node.end; ++i) {
+                const auto& s = segments_[i];
+                best = std::min(best, pointSegmentDistance(x, y, s.x0, s.y0, s.x1, s.y1));
+            }
+            return;
+        }
+        int first = node.left, second = node.right;
+        if (lowerBound(nodes_[static_cast<std::size_t>(second)], x, y)
+            < lowerBound(nodes_[static_cast<std::size_t>(first)], x, y)) std::swap(first, second);
+        search(first, x, y, best);
+        search(second, x, y, best);
+    }
+};
 
 std::vector<ElevationSegment> riverSegments(const TilingGeom& geometry,
                                             const std::vector<MapEdgeRef>& rivers) {
@@ -255,7 +324,7 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
                                     const std::function<double(double, double)>& elevationAt,
                                     Rng& rng) {
     std::vector<bool> swamp(land.size(), false);
-    if (!(swampDensity > 0.0)) return swamp;  // 密度 0：不洗牌、不取任何随机数
+    if (!(swampDensity > 0.0)) return swamp;  // 密度 0：不构造湿润噪声、不取随机数
     const Config::Map::SwampGen& gen = mapConfig.swampGen;
     std::vector<int> candidates;
     candidates.reserve(land.size());
@@ -263,13 +332,12 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
         if (land[static_cast<size_t>(idx)] && !mountain[static_cast<size_t>(idx)])
             candidates.push_back(idx);
     if (candidates.empty()) return swamp;
-    // 确定性洗牌：只依赖注入的 RNG（独立子流），与其它阶段互不挪动随机序列。
-    for (std::size_t i = candidates.size(); i > 1; --i) {
-        const std::size_t j = static_cast<std::size_t>(rng.get(static_cast<int>(i) - 1));
-        std::swap(candidates[i - 1], candidates[j]);
-    }
-    const std::vector<ElevationSegment> riverSegs = riverSegments(geometry, rivers);
-    const std::vector<ElevationSegment> coastSegs = coastSegments(geometry, land);
+    // 相邻格采样同一连续湿润场，无逐格独立骰子，也不依赖遍历顺序。
+    const ValueNoise2D wetness(rng, mapConfig.noiseGen);
+    const double patchSize = noiseBaseCell(geometry, mapConfig.noiseGen) * gen.patchScale;
+    const double wetlandThreshold = 1.0 - gen.densityScale * std::sqrt(swampDensity);
+    const SegmentDistanceIndex riverIndex(riverSegments(geometry, rivers));
+    const SegmentDistanceIndex coastIndex(coastSegments(geometry, land));
     const double weightSum =
         gen.riverWeight + gen.seaWeight + gen.lowWeight + gen.flatWeight;
     const double denom = 1.0 - threshold;
@@ -278,12 +346,8 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
     for (const int idx : candidates) {
         double cx = 0.0, cy = 0.0;
         geometry.cellCenter(idx, cx, cy);
-        const double dRiver = riverSegs.empty()
-                                  ? std::numeric_limits<double>::infinity()
-                                  : nearestSegmentDistance(riverSegs, cx, cy);
-        const double dSea = coastSegs.empty()
-                                ? std::numeric_limits<double>::infinity()
-                                : nearestSegmentDistance(coastSegs, cx, cy);
+        const double dRiver = riverIndex.distance(cx, cy);
+        const double dSea = coastIndex.distance(cx, cy);
         const double riverScore =
             std::isfinite(dRiver) ? std::exp(-dRiver / gen.riverRangeU) : 0.0;
         const double seaScore = std::isfinite(dSea) ? std::exp(-dSea / gen.seaRangeU) : 0.0;
@@ -307,20 +371,11 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
                       / weightSum
                 : 0.0;
         const double s = environment - gen.bias;
-        const int degree = std::max(1, geometry.neighborCount(idx));
-        int swampNeighbors = 0;
-        for (int k = 0; k < degree; ++k) {
-            const int nb = geometry.neighbor(idx, k);
-            if (nb >= 0 && swamp[static_cast<size_t>(nb)]) ++swampNeighbors;
-        }
-        // 用户 2026-10-23：邻格加分改为 q·x/d（d = 该格边邻度数），并大幅提高 q 以增强聚合。
-        // 按比例归一后 x/d∈[0,1]，不同密铺（4/6/3 边及半正/Laves）的邻格影响量纲一致。
-        const double neighborTerm =
-            gen.neighborBonus * static_cast<double>(swampNeighbors) / static_cast<double>(degree);
-        const double probability =
-            std::clamp(gen.densityScale * swampDensity * (s + neighborTerm), 0.0, 1.0);
-        // 每个候选固定取一次 unit()，即使概率为 0 或 1（保证随机序列位置稳定）。
-        if (rng.unit() < probability) swamp[static_cast<size_t>(idx)] = true;
+        double nx = cx, ny = cy;
+        if (geometry.hasSkewedPeriod()) geometry.gridCenter(idx, nx, ny);
+        const double score = wetness.fbm(nx / patchSize, ny / patchSize)
+                             + gen.environmentWeight * s;
+        swamp[static_cast<size_t>(idx)] = score > wetlandThreshold;
     }
     return swamp;
 }
@@ -462,24 +517,21 @@ MapGenParams normalizedParams(const MapGenParams& raw) {
 }
 
 std::string MapGenerator::defaultPath(std::uint32_t seed, const MapGenParams& p,
-                                      const Config::River::Gen& /*riverGen*/,
+                                      const Config::River::Gen& riverGen,
                                       const Config::Map& mapConfig) {
     const MapGenParams n = normalizedParams(p);
+    Config generationConfig;
+    generationConfig.map = mapConfig;
+    generationConfig.river.gen = riverGen;
     std::ostringstream key;
     key << kMapDataDir << "/gen_" << seed << "_" << tilingName(n.tiling) << "_"
         << n.width << "x" << n.height << "_sea" << std::fixed << std::setprecision(9)
          << n.seaRatio << "_mtn" << n.mountainDensity << "_city" << n.cityDensity
          << "_river" << n.riverDensity << "_swamp" << n.swampDensity
-         << "_swampK" << mapConfig.swampGen.densityScale
-         << "_noise" << std::defaultfloat << mapConfig.noiseGen.featureCount
-         << '_' << mapConfig.noiseGen.octaves << '_' << mapConfig.noiseGen.lacunarity
-         << '_' << mapConfig.noiseGen.gain
-         << "_ridge" << mapConfig.mountainGen.ridgeWeight
-         << '_' << mapConfig.mountainGen.ridgeSmoothPasses
          << "_coast" << (n.forceCoast ? 1 : 0)
          << "_coastRange" << n.forceCoastRangeMultiplier
          << "_coastStrength" << n.forceCoastStrengthMultiplier
-          << ".landmap";
+         << "_cfg" << std::hex << fnv1a64(generationConfig.toJson()) << ".landmap";
     return key.str();
 }
 

@@ -23,15 +23,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 }  // namespace
 
-std::uint64_t fnv1a64(const std::string& s) {
-    std::uint64_t h = 14695981039346656037ull;
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
 std::string formatSummary(const Simulation& sim, std::uint32_t seed) {
     std::ostringstream oss;
     oss << "[summary] seed=" << seed << " mapSeed=" << sim.mapSeed() << " ticks=" << sim.tickCount()

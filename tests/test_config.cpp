@@ -243,6 +243,27 @@ TEST(Config, TerrainGenerationKeysRoundTripAndValidate) {
     EXPECT_FALSE(bad.validate(&error));
 }
 
+TEST(Config, WetlandFieldKeysRoundTripAndValidate) {
+    const auto cfg = lw::Config::loadFromJson(R"({"map":{"swampGen":{
+        "patchScale":1.25,"environmentWeight":0.4,"densityScale":0.9
+    }}})");
+    const auto roundTrip = lw::Config::loadFromJson(cfg.toJson());
+    EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.patchScale, 1.25);
+    EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.environmentWeight, 0.4);
+    EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.densityScale, 0.9);
+    std::string error;
+    EXPECT_TRUE(roundTrip.validate(&error)) << error;
+    auto bad = cfg;
+    bad.map.swampGen.patchScale = 0.0;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.swampGen.environmentWeight = -0.1;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.swampGen.densityScale = 0.0;
+    EXPECT_FALSE(bad.validate(&error));
+}
+
 TEST(Config, AllyGateKeysLoadRoundTripAndValidate) {
     const lw::Config cfg = lw::Config::loadFromJson(R"({
         "allyGate": {"leakPerCell": 0.1, "tolerancePerCell": 0.02, "alarmThreshold": 8.0}

@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <string>
 
+#include "core/Hash.h"
+
 namespace lw {
 
 struct CliOptions;
@@ -17,8 +19,5 @@ int runHeadless(const CliOptions& opts);
 // 终局摘要文本（供 --summary，也供单测做确定性回归）。同种子输出逐字节一致（elapsed 单独日志）。
 // 含 state_hash（对全状态序列化做 FNV-1a，任何状态漂移都会改变哈希）。
 std::string formatSummary(const Simulation& sim, std::uint32_t seed);
-
-// FNV-1a 64 位（确定性哈希；测试与 state_hash 共用）。
-std::uint64_t fnv1a64(const std::string& s);
 
 }  // namespace lw

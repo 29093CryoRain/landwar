@@ -55,8 +55,8 @@ constexpr float kMtnLo = 0.0f, kMtnHi = 0.60f;
 constexpr float kCityLo = 0.0005f, kCityHi = 0.30f;
 // 河密度（河流系统 §9.1）：与山/城同款平方映射；显式 0 = 无河（无河回归）。
 constexpr float kRiverLo = 0.0f, kRiverHi = 0.02f;
-// 沼泽密度（地形系统 §5.2/§6）：范围 [0,0.9]，与山密度同款平方映射。
-constexpr float kSwampLo = 0.0f, kSwampHi = 0.90f;
+// 沼泽密度（地形系统 §5.2/§6）：范围 [0,0.6]，与山密度同款平方映射。
+constexpr float kSwampLo = kMtnLo, kSwampHi = kMtnHi;
 float squareTToDensity(float t, float lo, float hi) {
     return lo + (hi - lo) * t * t;
 }
