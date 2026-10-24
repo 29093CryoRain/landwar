@@ -1285,8 +1285,8 @@ void validateConfigKeys(const Json& root) {
     warnUnknownKeys(child(obj("map"), "mountainGen"),
                     {"ridgeWeight", "ridgeSmoothPasses"}, "map.mountainGen");
     warnUnknownKeys(child(obj("map"), "swampGen"),
-                    {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU",
-                     "seaRangeU", "slopeScale", "bias", "patchScale", "environmentWeight", "densityScale"},
+                    {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "mountainWeight",
+                     "riverRangeU", "seaRangeU", "mountainRangeU", "slopeScale", "patchScale", "environmentWeight"},
                     "map.swampGen");
     warnUnknownKeys(obj("army"), {"baseSpeed", "baseSize", "bounceJitterRangeRad", "spawnAngleStep"},
                     "army");
@@ -1521,8 +1521,8 @@ void warnMissingConfigKeys(const Json& root) {
     warnMissingKeys(object("map").value("mountainGen", Json::object()),
                     {"ridgeWeight", "ridgeSmoothPasses"}, "map.mountainGen");
     warnMissingKeys(object("map").value("swampGen", Json::object()),
-                    {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU",
-                     "seaRangeU", "slopeScale", "bias", "patchScale", "environmentWeight", "densityScale"},
+                    {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "mountainWeight",
+                     "riverRangeU", "seaRangeU", "mountainRangeU", "slopeScale", "patchScale", "environmentWeight"},
                     "map.swampGen");
     warnMissingKeys(object("terrain").value("mountain", Json::object()),
                     {"enterChance", "speedMult", "projectileLifespanCostMult"},
@@ -1673,16 +1673,17 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
             cfg.map.swampGen.seaWeight = getNum(sg, "seaWeight", cfg.map.swampGen.seaWeight);
             cfg.map.swampGen.lowWeight = getNum(sg, "lowWeight", cfg.map.swampGen.lowWeight);
             cfg.map.swampGen.flatWeight = getNum(sg, "flatWeight", cfg.map.swampGen.flatWeight);
+            cfg.map.swampGen.mountainWeight =
+                getNum(sg, "mountainWeight", cfg.map.swampGen.mountainWeight);
             cfg.map.swampGen.riverRangeU =
                 getNum(sg, "riverRangeU", cfg.map.swampGen.riverRangeU);
             cfg.map.swampGen.seaRangeU = getNum(sg, "seaRangeU", cfg.map.swampGen.seaRangeU);
+            cfg.map.swampGen.mountainRangeU =
+                getNum(sg, "mountainRangeU", cfg.map.swampGen.mountainRangeU);
             cfg.map.swampGen.slopeScale = getNum(sg, "slopeScale", cfg.map.swampGen.slopeScale);
-            cfg.map.swampGen.bias = getNum(sg, "bias", cfg.map.swampGen.bias);
             cfg.map.swampGen.patchScale = getNum(sg, "patchScale", cfg.map.swampGen.patchScale);
             cfg.map.swampGen.environmentWeight =
                 getNum(sg, "environmentWeight", cfg.map.swampGen.environmentWeight);
-            cfg.map.swampGen.densityScale =
-                getNum(sg, "densityScale", cfg.map.swampGen.densityScale);
         }
         cfg.map.forceCoastRangeMultiplier =
             getNum(mapJson, "forceCoastRangeMultiplier", cfg.map.forceCoastRangeMultiplier);
@@ -2529,9 +2530,9 @@ bool Config::validate(std::string* err) const {
     if (!nonNegative(map.swampGen.riverWeight) || !nonNegative(map.swampGen.seaWeight)
         || !nonNegative(map.swampGen.lowWeight) || !nonNegative(map.swampGen.flatWeight)
         || !positive(map.swampGen.riverRangeU) || !positive(map.swampGen.seaRangeU)
-        || !positive(map.swampGen.slopeScale) || !unitInterval(map.swampGen.bias)
-        || !positive(map.swampGen.patchScale) || !nonNegative(map.swampGen.environmentWeight)
-        || !positive(map.swampGen.densityScale))
+        || !nonNegative(map.swampGen.mountainWeight) || !positive(map.swampGen.mountainRangeU)
+        || !positive(map.swampGen.slopeScale)
+        || !positive(map.swampGen.patchScale) || !nonNegative(map.swampGen.environmentWeight))
         return fail("map.swampGen numeric range invalid");
     bool validTiling = false;
     for (int i = 0; i < kTilingTypeCount; ++i)
@@ -2930,13 +2931,13 @@ std::string Config::toJson() const {
                   {"seaWeight", map.swampGen.seaWeight},
                   {"lowWeight", map.swampGen.lowWeight},
                   {"flatWeight", map.swampGen.flatWeight},
+                  {"mountainWeight", map.swampGen.mountainWeight},
                   {"riverRangeU", map.swampGen.riverRangeU},
                   {"seaRangeU", map.swampGen.seaRangeU},
+                  {"mountainRangeU", map.swampGen.mountainRangeU},
                   {"slopeScale", map.swampGen.slopeScale},
-                  {"bias", map.swampGen.bias},
                   {"patchScale", map.swampGen.patchScale},
-                  {"environmentWeight", map.swampGen.environmentWeight},
-                  {"densityScale", map.swampGen.densityScale}}},
+                  {"environmentWeight", map.swampGen.environmentWeight}}},
                 {"forceCoastRangeMultiplier", map.forceCoastRangeMultiplier},
                 {"forceCoastStrengthMultiplier", map.forceCoastStrengthMultiplier},
                 {"tiling", map.tiling}};

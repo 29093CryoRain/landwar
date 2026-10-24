@@ -1,6 +1,6 @@
 // 沼泽实验：调用生产生成器，对比沼泽/山地边邻连通块的格数与实际面积。
 // swamp_calibration [--all-tilings] [--seeds N] [--seed-start N] [--size N]
-//   [--density D] [--sea S] [--k K] [--patch-scale S] [--environment-weight W]
+//   [--density D] [--sea S] [--patch-scale S] [--environment-weight W]
 //   [--matrix] [--metadata PATH] [--export-dir DIR]
 // --matrix 按种子轮换尺寸/海/河/强制海岸的分层组合；默认山密度与沼密度相同。
 #include <algorithm>
@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
         spdlog::set_default_logger(spdlog::stderr_color_mt("swamp_calibration"));
         int seeds = 2, seedStart = 0, size = 96;
         bool allTilings = false, matrix = false;
-        double k = -1.0, patchScale = -1.0, environmentWeight = -1.0;
+        double patchScale = -1.0, environmentWeight = -1.0;
         double densityOverride = -1.0, seaOverride = -1.0, mountainOverride = -1.0;
         std::string metadata, exportDir;
         for (int i = 1; i < argc; ++i) {
@@ -104,7 +104,6 @@ int main(int argc, char** argv) {
                 if (arg == "--seeds") seeds = std::stoi(value);
                 else if (arg == "--seed-start") seedStart = std::stoi(value);
                 else if (arg == "--size") size = std::stoi(value);
-                else if (arg == "--k") k = std::stod(value);
                 else if (arg == "--patch-scale") patchScale = std::stod(value);
                 else if (arg == "--environment-weight") environmentWeight = std::stod(value);
                 else if (arg == "--density") densityOverride = std::stod(value);
@@ -118,7 +117,6 @@ int main(int argc, char** argv) {
         if (seeds < 1 || seedStart < 0 || size < 32 || size > 200)
             throw std::runtime_error("seeds/seed-start/size out of range");
         lw::Config cfg = lw::Config::loadFromFile(lw::kDefaultConfigPath);
-        if (k >= 0.0) cfg.map.swampGen.densityScale = k;
         if (patchScale >= 0.0) cfg.map.swampGen.patchScale = patchScale;
         if (environmentWeight >= 0.0) cfg.map.swampGen.environmentWeight = environmentWeight;
         std::string error;
@@ -138,7 +136,7 @@ int main(int argc, char** argv) {
         const std::vector<double> densities = densityOverride >= 0.0
             ? std::vector<double>{densityOverride} : std::vector<double>{0.01, 0.03, 0.08, 0.15, 0.30};
         std::cout << "version,tiling,seed,width,height,cols,rows,sea_ratio,river_density,force_coast,"
-                     "density,mountain_density,K,patch_scale,environment_weight,land,mountain,swamp,"
+                     "density,mountain_density,patch_scale,environment_weight,mountain_weight,mountain_range_u,land,mountain,swamp,"
                      "swamp_per_mountain,isolated,small_share,clusters,largest_share,typical_cells,"
                      "typical_area,mountain_isolated,mountain_clusters,mountain_typical_cells,"
                      "mountain_typical_area,patch_area_ratio\n";
@@ -167,11 +165,12 @@ int main(int argc, char** argv) {
                     const auto mountain = shapeStats(map, geom, lw::MapTerrain::Mountain);
                     const int land = geom.cellCount() - static_cast<int>(std::count(
                         map.terrain.begin(), map.terrain.end(), lw::MapTerrain::Sea));
-                    std::cout << "wetland-field-v1," << lw::tilingName(tiling) << ',' << seed << ','
+                    std::cout << "wetland-rank-v2," << lw::tilingName(tiling) << ',' << seed << ','
                         << width << ',' << height << ',' << map.cols << ',' << map.rows << ','
                         << sea << ',' << river << ',' << coast << ',' << density << ','
-                        << mountainDensity << ',' << cfg.map.swampGen.densityScale << ','
+                        << mountainDensity << ','
                         << cfg.map.swampGen.patchScale << ',' << cfg.map.swampGen.environmentWeight
+                        << ',' << cfg.map.swampGen.mountainWeight << ',' << cfg.map.swampGen.mountainRangeU
                         << ',' << land << ',' << mountain.cells << ',' << swamp.cells << ',';
                     if (mountain.cells > 0) std::cout << static_cast<double>(swamp.cells) / mountain.cells;
                     std::cout << ',' << swamp.isolated << ',' << swamp.smallShare << ','

@@ -133,7 +133,7 @@ CliOptions parseCli(int argc, char* argv[]) {
             explicitSim = true;
             o.swampDensity = toDouble(takeValue(i, a), o.swampDensity, "--swamp-density");
             o.swampDensitySet = true;
-            o.swampDensity = std::clamp(o.swampDensity, 0.0, 0.9);
+            o.swampDensity = std::clamp(o.swampDensity, 0.0, 1.0);
         } else if (a == "--tiling") {
             // P12：密铺类型（square/hex/tri）——headless 确定性测试用；窗口走菜单下拉。
             o.tiling = takeValue(i, a);

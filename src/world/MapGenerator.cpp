@@ -207,7 +207,7 @@ double pointSegmentDistance(double px, double py, double x0, double y0, double x
     return std::hypot(px - (x0 + t * dx), py - (y0 + t * dy));
 }
 
-// 静态线段 AABB 树：仍求精确欧氏最近距离，避免每格扫描完整河网/海岸。
+// 静态线段 AABB 树：仍求精确欧氏最近距离，避免每格扫描完整河网/海岸/山界。
 class SegmentDistanceIndex {
 public:
     explicit SegmentDistanceIndex(std::vector<ElevationSegment> segments)
@@ -294,9 +294,9 @@ std::vector<ElevationSegment> riverSegments(const TilingGeom& geometry,
     return out;
 }
 
-// 海陆交界线段（只由真实生成的海格形成，界外不虚构为海）。每条几何边只取一次。
-std::vector<ElevationSegment> coastSegments(const TilingGeom& geometry,
-                                            const std::vector<bool>& land) {
+// 掩码内外的交界线段，供海岸与山地边界共用；不包含界外边，每条几何边只取一次。
+std::vector<ElevationSegment> boundarySegments(const TilingGeom& geometry,
+                                               const std::vector<bool>& mask) {
     std::vector<ElevationSegment> out;
     std::unordered_set<std::uint64_t> seen;
     for (int idx = 0; idx < geometry.cellCount(); ++idx) {
@@ -305,7 +305,7 @@ std::vector<ElevationSegment> coastSegments(const TilingGeom& geometry,
             int a = -1, b = -1;
             geometry.edgeCells(idx, k, a, b);
             if (a < 0 || b < 0) continue;
-            if (land[static_cast<size_t>(a)] == land[static_cast<size_t>(b)]) continue;
+            if (mask[static_cast<size_t>(a)] == mask[static_cast<size_t>(b)]) continue;
             const std::uint64_t key = geometry.edgeKey(idx, k);
             if (key == 0 || !seen.insert(key).second) continue;
             ElevationSegment segment;
@@ -332,14 +332,19 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
         if (land[static_cast<size_t>(idx)] && !mountain[static_cast<size_t>(idx)])
             candidates.push_back(idx);
     if (candidates.empty()) return swamp;
+    const double fraction = std::clamp(swampDensity, 0.0, 1.0);
+    const auto landCount = std::count(land.begin(), land.end(), true);
+    const auto swampCount = static_cast<std::size_t>(std::llround(fraction * landCount));
+    if (swampCount == 0) return swamp;
     // 相邻格采样同一连续湿润场，无逐格独立骰子，也不依赖遍历顺序。
     const ValueNoise2D wetness(rng, mapConfig.noiseGen);
     const double patchSize = noiseBaseCell(geometry, mapConfig.noiseGen) * gen.patchScale;
-    const double wetlandThreshold = 1.0 - gen.densityScale * std::sqrt(swampDensity);
     const SegmentDistanceIndex riverIndex(riverSegments(geometry, rivers));
-    const SegmentDistanceIndex coastIndex(coastSegments(geometry, land));
+    const SegmentDistanceIndex coastIndex(boundarySegments(geometry, land));
+    const SegmentDistanceIndex mountainIndex(boundarySegments(geometry, mountain));
     const double weightSum =
-        gen.riverWeight + gen.seaWeight + gen.lowWeight + gen.flatWeight;
+        gen.riverWeight + gen.seaWeight + gen.lowWeight + gen.flatWeight + gen.mountainWeight;
+    std::vector<double> scores(land.size(), 0.0);
     const double denom = 1.0 - threshold;
     // 连续最终高度场的世界空间坡度：中心差分（步长远小于格尺寸，包含海岸衰减）。
     constexpr double kSlopeStepU = 0.05;
@@ -351,6 +356,9 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
         const double riverScore =
             std::isfinite(dRiver) ? std::exp(-dRiver / gen.riverRangeU) : 0.0;
         const double seaScore = std::isfinite(dSea) ? std::exp(-dSea / gen.seaRangeU) : 0.0;
+        const double dMountain = mountainIndex.distance(cx, cy);
+        // 无山时最近距离为无穷大，得满分；山脚低分，随距离平滑升至 1。
+        const double mountainScore = -std::expm1(-dMountain / gen.mountainRangeU);
         const double relativeHeight =
             denom > 1e-9
                 ? std::clamp((height[static_cast<size_t>(idx)] - threshold) / denom, 0.0, 1.0)
@@ -367,16 +375,23 @@ std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Ma
         const double environment =
             weightSum > 0.0
                 ? (gen.riverWeight * riverScore + gen.seaWeight * seaScore
-                   + gen.lowWeight * lowScore + gen.flatWeight * flatScore)
+                   + gen.lowWeight * lowScore + gen.flatWeight * flatScore
+                   + gen.mountainWeight * mountainScore)
                       / weightSum
                 : 0.0;
-        const double s = environment - gen.bias;
         double nx = cx, ny = cy;
         if (geometry.hasSkewedPeriod()) geometry.gridCenter(idx, nx, ny);
-        const double score = wetness.fbm(nx / patchSize, ny / patchSize)
-                             + gen.environmentWeight * s;
-        swamp[static_cast<size_t>(idx)] = score > wetlandThreshold;
+        scores[static_cast<size_t>(idx)] = wetness.fbm(nx / patchSize, ny / patchSize)
+                                          + gen.environmentWeight * environment;
     }
+    // 名额按全部陆地计算；山格已从候选中跳过。平分按格下标，增密保留已有沼泽。
+    std::sort(candidates.begin(), candidates.end(), [&](int a, int b) {
+        if (scores[static_cast<size_t>(a)] != scores[static_cast<size_t>(b)])
+            return scores[static_cast<size_t>(a)] > scores[static_cast<size_t>(b)];
+        return a < b;
+    });
+    for (std::size_t i = 0; i < swampCount && i < candidates.size(); ++i)
+        swamp[static_cast<size_t>(candidates[i])] = true;
     return swamp;
 }
 
@@ -503,7 +518,7 @@ MapGenParams normalizedParams(const MapGenParams& raw) {
     p.mountainDensity = std::clamp(p.mountainDensity, 0.0, 0.9);
     p.cityDensity = std::clamp(p.cityDensity, 0.0, 0.9);
     p.riverDensity = std::clamp(p.riverDensity, 0.0, 0.9);
-    p.swampDensity = std::clamp(p.swampDensity, 0.0, 0.9);
+    p.swampDensity = std::clamp(p.swampDensity, 0.0, 1.0);
     const auto normalizeMultiplier = [](double value) {
         return std::isfinite(value) && value >= 0.0 ? value : 1.0;
     };

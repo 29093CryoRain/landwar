@@ -10,7 +10,7 @@
   河流改为覆盖层。地图文件升级为 `.landmap` v3（`S/L/M/W` + `cities` + `cityMarks` + `rivers`），
   旧 v1/v2 地图用 `tools/convert_landmap_v3.cpp` 一次性转换；快照升到 v18，旧档严格拒绝。
 - **沼泽**：新增随机地图沼泽阶段、菜单密度滑条、`--swamp-density`、编辑器笔刷与预览配色。
-  生成改用独立连续湿润场叠加靠河/海、低地、平坦评分，再按密度阈值划出连片湿地，
+  生成改用独立连续湿润场叠加靠河/海、低地、平坦、远离山地的评分，再按目标比例选取高分陆地，
   斑块尺度按山地对照实测；移除随机顺序单遍掷骰及饱和的邻格加分。密度 0 不构造湿润噪声，
   增大密度保留已有沼泽，海/山/河不变。
 - **统一移速**：兵保存"无地形速度"，实际速度 = 无地形速度 × 地形因子；山/海/沼泽走同一入口，
@@ -43,8 +43,11 @@
   共用噪声的空间尺度、层数、频率/振幅倍率在 `map.noiseGen`，默认沿用原值。
   基线入口同步传入实际生成配置和海岸倍率，按当前调参重测并更新工程规范中的语义 hash。
 - `map.swampGen` 删除 `neighborBonus`，新增 `patchScale` / `environmentWeight`；
-  `densityScale` 改为阈值映射倍率。内置默认取 `0.75 / 0.15 / 0.6`，随包 `patchScale` 经用户调为
-  `0.5`；生成配置全部计入导出名摘要。按最新数据重跑三条语义基线，hash 均保持不变。
+  删除 `densityScale` 和排序后无效的 `bias`；目标格数直接为
+  `round(clamp(沼泽密度,0,1)×全部陆地格数)`，山格跳过、名额顺延，可用格用尽即结束。
+  新增 `mountainWeight` / `mountainRangeU` 控制远山偏好，默认 `1 / 12 U`；生成器/CLI 支持密度 `[0,1]`，
+  菜单上限保持 0.6。内置 `patchScale=0.75`，随包由用户调为
+  `0.5`；生成配置全部计入导出名摘要。生成行为改变，地图与模拟基线同步重测。
 - `terrain.mountain{enterChance,speedMult,projectileLifespanCostMult}`、`terrain.swamp{speedMultFast,
   speedMultSlow,speedThresholdMult}` 取代旧扁平键；删除 `projectile.mountainLifespanPenalty`。
 - `map.cityTerrainWeight{land,mountain,swamp}` 取代 `map.cityMountainWeight`；新增 `map.swampGen`。

@@ -245,12 +245,14 @@ TEST(Config, TerrainGenerationKeysRoundTripAndValidate) {
 
 TEST(Config, WetlandFieldKeysRoundTripAndValidate) {
     const auto cfg = lw::Config::loadFromJson(R"({"map":{"swampGen":{
-        "patchScale":1.25,"environmentWeight":0.4,"densityScale":0.9
+        "patchScale":1.25,"environmentWeight":0.4,
+        "mountainWeight":2.5,"mountainRangeU":18.0
     }}})");
     const auto roundTrip = lw::Config::loadFromJson(cfg.toJson());
     EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.patchScale, 1.25);
     EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.environmentWeight, 0.4);
-    EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.densityScale, 0.9);
+    EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.mountainWeight, 2.5);
+    EXPECT_DOUBLE_EQ(roundTrip.map.swampGen.mountainRangeU, 18.0);
     std::string error;
     EXPECT_TRUE(roundTrip.validate(&error)) << error;
     auto bad = cfg;
@@ -260,7 +262,13 @@ TEST(Config, WetlandFieldKeysRoundTripAndValidate) {
     bad.map.swampGen.environmentWeight = -0.1;
     EXPECT_FALSE(bad.validate(&error));
     bad = cfg;
-    bad.map.swampGen.densityScale = 0.0;
+    bad.map.swampGen.mountainWeight = -0.1;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.swampGen.mountainRangeU = 0.0;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.swampGen.mountainRangeU = std::numeric_limits<double>::infinity();
     EXPECT_FALSE(bad.validate(&error));
 }
 

@@ -2,8 +2,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -410,6 +412,93 @@ TEST(TerrainGen, DensityExpandsWetlandWithoutChangingSeaMountainsOrRivers) {
         }
     }
     EXPECT_GT(totalSwamps, 0);
+}
+
+TEST(TerrainGen, SwampQuotaUsesAllLandAndSkipsMountainsForAllTilings) {
+    const Config cfg = lwtest::loadCfg();
+    for (int t = 0; t < kTilingTypeCount; ++t) {
+        const auto tiling = static_cast<TilingType>(t);
+        SCOPED_TRACE(tilingName(tiling));
+        MapGenParams params{32, 32, 0.6, 0.8, 0.0, 0.0, 0.0, false, tiling};
+        MapDefinition base;
+        ASSERT_TRUE(MapGenerator::generate(91, params, base, cfg.city, cfg.river.gen, cfg.map));
+        const auto candidates = std::count(base.terrain.begin(), base.terrain.end(), MapTerrain::Land);
+        const auto landCount = base.terrain.size()
+            - std::count(base.terrain.begin(), base.terrain.end(), MapTerrain::Sea);
+        for (const double density : {-0.1, 0.0, 0.0001, 0.08, 0.6, 1.0, 2.0}) {
+            params.swampDensity = density;
+            MapDefinition map;
+            ASSERT_TRUE(MapGenerator::generate(91, params, map, cfg.city, cfg.river.gen, cfg.map));
+            const auto actual = std::count(map.terrain.begin(), map.terrain.end(), MapTerrain::Swamp);
+            const auto quota = std::llround(std::clamp(density, 0.0, 1.0) * landCount);
+            EXPECT_EQ(actual, std::min(quota, static_cast<long long>(candidates))) << "density=" << density;
+            for (std::size_t i = 0; i < base.terrain.size(); ++i) {
+                if (base.terrain[i] != MapTerrain::Land) {
+                    EXPECT_EQ(map.terrain[i], base.terrain[i]);
+                }
+            }
+        }
+    }
+}
+
+// 以所有山格边线段作独立暴力参照，验证 AABB 距离偏好确实把同数量的沼泽移向远山处。
+double meanSwampDistanceToMountains(const MapDefinition& map) {
+    const TilingGeom geom{map.tiling, map.cols, map.rows};
+    std::vector<std::array<double, 4>> edges;
+    for (int i = 0; i < geom.cellCount(); ++i) {
+        if (map.terrain[static_cast<std::size_t>(i)] != MapTerrain::Mountain) continue;
+        for (int k = 0; k < geom.neighborCount(i); ++k) {
+            std::array<double, 4> edge{};
+            if (geom.cellEdge(i, k, edge[0], edge[1], edge[2], edge[3])) edges.push_back(edge);
+        }
+    }
+    double sum = 0.0;
+    int count = 0;
+    for (int i = 0; i < geom.cellCount(); ++i) {
+        if (map.terrain[static_cast<std::size_t>(i)] != MapTerrain::Swamp) continue;
+        double x = 0.0, y = 0.0;
+        geom.cellCenter(i, x, y);
+        double closest = std::numeric_limits<double>::infinity();
+        for (const auto& e : edges) {
+            const double dx = e[2] - e[0], dy = e[3] - e[1];
+            const double length2 = dx * dx + dy * dy;
+            const double t = length2 > 0.0
+                ? std::clamp(((x - e[0]) * dx + (y - e[1]) * dy) / length2, 0.0, 1.0) : 0.0;
+            closest = std::min(closest, std::hypot(x - e[0] - t * dx, y - e[1] - t * dy));
+        }
+        sum += closest;
+        ++count;
+    }
+    return count > 0 ? sum / count : 0.0;
+}
+
+TEST(TerrainGen, MountainPreferenceMovesSwampsFartherAwayWithTheSameQuota) {
+    Config cfg = lwtest::loadCfg();
+    auto& gen = cfg.map.swampGen;
+    gen.riverWeight = gen.seaWeight = gen.lowWeight = gen.flatWeight = 0.0;
+    gen.environmentWeight = 4.0;
+    gen.mountainRangeU = 12.0;
+    for (const auto tiling : {TilingType::Square, TilingType::Hex, TilingType::Tri}) {
+        SCOPED_TRACE(tilingName(tiling));
+        const MapGenParams params{48, 48, 0.0, 0.15, 0.0, 0.0, 0.15, false, tiling};
+        MapDefinition control, preferred;
+        gen.mountainWeight = 0.0;
+        ASSERT_TRUE(MapGenerator::generate(42, params, control, cfg.city, cfg.river.gen, cfg.map));
+        gen.mountainWeight = 1.0;
+        ASSERT_TRUE(MapGenerator::generate(42, params, preferred, cfg.city, cfg.river.gen, cfg.map));
+        ASSERT_GT(std::count(control.terrain.begin(), control.terrain.end(), MapTerrain::Swamp), 0);
+        EXPECT_EQ(std::count(control.terrain.begin(), control.terrain.end(), MapTerrain::Swamp),
+                  std::count(preferred.terrain.begin(), preferred.terrain.end(), MapTerrain::Swamp));
+        EXPECT_GT(meanSwampDistanceToMountains(preferred), meanSwampDistanceToMountains(control));
+    }
+    // 没有山时该项为常数，不应改变排名，也不能挡住沼泽生成。
+    const MapGenParams noMountains{48, 48, 0.0, 0.0, 0.0, 0.0, 0.15, false, TilingType::Square};
+    MapDefinition control, preferred;
+    gen.mountainWeight = 0.0;
+    ASSERT_TRUE(MapGenerator::generate(42, noMountains, control, cfg.city, cfg.river.gen, cfg.map));
+    gen.mountainWeight = 1.0;
+    ASSERT_TRUE(MapGenerator::generate(42, noMountains, preferred, cfg.city, cfg.river.gen, cfg.map));
+    EXPECT_EQ(control.terrain, preferred.terrain);
 }
 
 TEST(TerrainGen, WetlandFormsPatchesAndCanExistWithoutWater) {
