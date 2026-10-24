@@ -7,7 +7,33 @@
     "blockSize": 15, // 正方形单格逻辑像素边长，必须 > 0。
     "panelWidth": 600, // 左侧面板宽度，必须 >= 0。
     "capitalMinDistance": 28, // 首都候选点最小距离，必须 >= 0。
-    "cityMountainWeight": 0.3, // 山地格相对普通陆地的城市权重，必须 >= 0。
+    "cityTerrainWeight": { // 城市锚点格的地形权重（只偏置落点，不改变目标座数；海不可成城）。
+      "land": 1.0, // 普通陆地锚点权重，必须 >= 0。
+      "mountain": 0.3, // 山地锚点权重，必须 >= 0（沿用旧 cityMountainWeight 数据）。
+      "swamp": 0.8 // 沼泽锚点权重，必须 >= 0。
+    },
+    "noiseGen": { // 海陆、山地与湿地共用的噪声尺度；修改会改变随机地图。
+      "featureCount": 6.0, // 最大地图跨度包含的基础波长数量，> 0；越小斑块越大。
+      "octaves": 2, // 叠加层数，整数 [1,8]；更多层增加细节，也更容易产生碎格。
+      "lacunarity": 2.0, // 每层频率倍率，范围 [1,8]。
+      "gain": 0.5 // 每层振幅倍率，范围 (0,1]。
+    },
+    "mountainGen": { // 随机图山地形状；山密度由菜单/options.json 控制。
+      "ridgeWeight": 0.45, // 山脊相对海拔的权重，>= 0；越大越沿脊线蜿蜒。
+      "ridgeSmoothPasses": 1 // 山脊边邻平滑次数，整数 [0,8]；增加可减少尖细碎格。
+    },
+    "swampGen": { // 随机图沼泽评分（地形系统 §5.2）；本轮未完成实验校准，K 等默认值待校准。
+      "riverWeight": 1.0, // 距河加分权重，必须 >= 0。
+      "seaWeight": 0.8, // 距海加分权重，必须 >= 0。
+      "lowWeight": 1.0, // 低海拔加分权重，必须 >= 0。
+      "flatWeight": 0.8, // 平坦加分权重，必须 >= 0。
+      "riverRangeU": 12.0, // 距河衰减尺度（世界单位 U），必须 > 0。
+      "seaRangeU": 14.0, // 距海岸衰减尺度（世界单位 U），必须 > 0。
+      "slopeScale": 0.8, // 坡度衰减尺度（世界空间梯度模长），必须 > 0。
+      "bias": 0.15, // 基础扣分，范围 [0,1]，使最不适宜环境得负分。
+      "neighborBonus": 2000.0, // 邻格加分 q（概率项为 q·x/d，d=该格边邻度数），必须 >= 0；高 q 增强聚合。
+      "densityScale": 0.05 // 固定校准倍率 K（全密铺共用），必须 > 0；2026-10-23 快速采样暂定，待 §6 全量校准。
+    },
     "forceCoastRangeMultiplier": 3.2, // 强制边缘海影响范围倍率，必须 >= 0。
     "forceCoastStrengthMultiplier": 1.0, // 边缘海拔衰减强度倍率，必须 >= 0。
     "tiling": "square" // 密铺名称，必须是 schema 中列出的已注册密铺。
@@ -26,13 +52,18 @@
     "goSeaChanceDenominator": 17700.0, // 下海概率公式分母，必须 > 0。
     "seaSpeedMult": 0.5 // 下海速度乘数，登陆时使用其倒数，必须 > 0。
   },
-  "terrain": { // 通道/概率参数为 0..255；山地进入概率在 [0,1]，速度倍率 > 0。
-    "_comment": "地形基图 RGB 概率权重；任一分量<32→海，否则→陆。",
-    "seaChannelMin": 32, // 任一 RGB 通道小于此值的格确定为海，整数 0..255。
-    "probFloor": 128, // 概率 ramp 的 0 点，整数 0..255。
-    "probScale": 127, // 概率 ramp 的缩放分母，整数 1..255。
-    "mountainEnterChance": 0.5, // 普通兵进入山地的基础概率，范围 [0,1]。
-    "mountainSpeedMult": 0.5 // 进入山地后的速度乘数，必须 > 0。
+  "terrain": { // 地形规则（地形系统 §3/§4/§9）：统一地形因子与子弹寿命消耗。
+    "_comment": "互斥地形：海/普通陆地/山/沼泽。城市与建筑是覆盖层。山地进入概率在 [0,1]，速度倍率与寿命消耗倍率 > 0。",
+    "mountain": {
+      "enterChance": 0.5, // 目标为山时成功进入的基础概率，范围 [0,1]（再乘兵种 mountainEnterMult）。
+      "speedMult": 0.5, // 山地地形速度因子，必须 > 0（开拓兵 mountainNoSlow 时为 1）。
+      "projectileLifespanCostMult": 2.0 // 子弹在山地每 tick 的寿命消耗倍率（普通地形为 1），必须 > 0。
+    },
+    "swamp": {
+      "speedMultFast": 0.6666666666666666, // 快档（无地形速度 >= v0×阈值倍率）速度因子，必须 > 0。
+      "speedMultSlow": 0.3333333333333333, // 慢档（无地形速度 < 阈值）速度因子，必须 > 0。
+      "speedThresholdMult": 1.0 // 相对 army.baseSpeed 的分档阈值倍率，必须 > 0。
+    }
   },
   "river": { // 河流系统：河是地块边属性；河边两侧必须都是陆地。
     "_comment": "过河判定：只有『陆→陆』跨边才可能触发河骰，顺序为 河 → 山 → 敌；失败反弹、不占领。",
@@ -79,10 +110,9 @@
       "beamSpreadPIFrac": 0.0909091
     }
   },
-  "projectile": { // drawSize > 0；山地寿命惩罚为非负整数。
+  "projectile": { // drawSize > 0；山地寿命消耗倍率在 terrain.mountain。
     "_comment": "射弹全局参数。",
-    "drawSize": 32,
-    "mountainLifespanPenalty": 1
+    "drawSize": 32
   },
   "economy": { // 收入/初始库存必须 >= 0；capitalBase 可为任意有限数。
     "_comment": "逐 tick 收入参数；城市等级形状表在 city_shapes.json。",

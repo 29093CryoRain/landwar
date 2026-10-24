@@ -48,7 +48,6 @@ struct RiverWorld {
             chooseTableDomain(static_cast<int>(tiling), width, height, width, height);
             map.configureCanonical(tiling, width, height);
         }
-        map.setTerrain(cfg.terrain);
         map.setCityConfig(cfg.city);
         factions.resize(static_cast<size_t>(kFactionTotal));
         for (int id = 0; id < kFactionTotal; ++id)
@@ -63,7 +62,7 @@ struct RiverWorld {
         definition.cols = map.geom().cols;
         definition.rows = map.geom().rows;
         definition.tiling = map.geom().type;
-        definition.terrain.assign(static_cast<std::size_t>(map.cellCount()), MapTerrain::Land);
+        definition.terrain.assign(static_cast<std::size_t>(map.cellCount()), lw::MapTerrain::Land);
         std::string error;
         EXPECT_TRUE(map.loadFromDefinition(definition, &error)) << error;
         for (int idx = 0; idx < map.cellCount(); ++idx) map.atIndex(idx).belongi = 1;
@@ -80,9 +79,13 @@ entt::entity addArmy(RiverWorld& w, double x, double y, int fid, ArmyType type, 
     auto e = w.reg.create();
     w.reg.emplace<comp::Position>(e, x, y);
     w.reg.emplace<comp::Velocity>(e, angle);
+    // 测试辅助：按传入的 onland/inMountain 反推无地形速度（实际速度 = base × 地形因子）。
+    double base = speed;
+    if (!onland) base = speed / w.cfg.sea.seaSpeedMult;
+    else if (inMountain && slowsInMountain(w.cfg, static_cast<int>(type)))
+        base = speed / w.cfg.terrain.mountain.speedMult;
     w.reg.emplace<comp::Speed>(e, speed);
-    w.reg.emplace<comp::OnLand>(e, onland);
-    w.reg.emplace<comp::MountainState>(e, inMountain);
+    w.reg.emplace<comp::BaseSpeed>(e, base);
     w.reg.emplace<comp::FactionId>(e, fid);
     w.reg.emplace<comp::UnitType>(e, type);
     w.reg.emplace<comp::Collider>(e, 1.1);
@@ -109,8 +112,8 @@ TEST(RiverMove, FailingRollBouncesWithoutEnteringOrConquering) {
     w.rng.results = {false};  // 河骰失败
     moveOnce(w, e);
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);   // 未减速
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_LT(w.reg.get<comp::Position>(e).x, 2.0);           // 反弹回原格，未进入
     EXPECT_EQ(w.map.atIndex(kDst).belongi, 2);                // 未占领
     // 反弹角：+x 撞竖边 → ≈ π（含随机小偏置）。
@@ -126,14 +129,14 @@ TEST(RiverMove, PassingRollEntersWithoutSlowing) {
     w.rng.units = {0.5};      // 抖动取样（0.5 → 0 偏置）
     moveOnce(w, e);
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);   // 通过不减速（对比山地 ×0.5）
-    // 二期反馈：过河停顿——本 tick 停在河边（x≈2.0 + 内侧微调），剩余 0.2 结转到下一 tick。
+    // 地形系统 §3.2：MoveCarry 是**时间份额**——走到边用 1/3 tick，剩余 2/3 tick 结转。
     const auto& pos = w.reg.get<comp::Position>(e);
     EXPECT_GT(pos.x, 2.0);
     EXPECT_LT(pos.x, 2.1);
     ASSERT_TRUE(w.reg.all_of<comp::MoveCarry>(e));
-    EXPECT_NEAR(w.reg.get<comp::MoveCarry>(e).value, 0.2, 1e-9);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_NEAR(w.reg.get<comp::MoveCarry>(e).value, 2.0 / 3.0, 1e-9);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     // 归自己 → 不触发征服骰（RNG 只消耗河骰 + 一次过河抖动）。
     EXPECT_EQ(w.rng.next, 1u);
     EXPECT_EQ(w.rng.nextUnit, 1u);
@@ -146,7 +149,7 @@ TEST(RiverMove, PassingRollEntersWithoutSlowing) {
 
 TEST(RiverMove, RiverThenMountainOrderAndNoConquerOnMountainFail) {
     RiverWorld w(5, 5);
-    w.map.atIndex(kDst).mountain = true;
+    w.map.atIndex(kDst).terrain = lw::MapTerrain::Mountain;
     w.map.atIndex(kDst).belongi = 2;
     std::string error;
     ASSERT_TRUE(w.map.setRiversFromDefinition({{kSrc, kRiverEdge}}, &error)) << error;
@@ -154,7 +157,7 @@ TEST(RiverMove, RiverThenMountainOrderAndNoConquerOnMountainFail) {
     w.rng.results = {true, false};  // 河通过 → 山骰失败
     moveOnce(w, e);
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);   // 未进山 → 未减速
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_LT(w.reg.get<comp::Position>(e).x, 2.0);           // 反弹
     EXPECT_EQ(w.map.atIndex(kDst).belongi, 2);                // 山骰失败不占领
     EXPECT_EQ(w.rng.next, 2u);                                // 恰好两骰：河 → 山
@@ -162,7 +165,7 @@ TEST(RiverMove, RiverThenMountainOrderAndNoConquerOnMountainFail) {
 
 TEST(RiverMove, RiverFailPreemptsMountainAndEnemyRolls) {
     RiverWorld w(5, 5);
-    w.map.atIndex(kDst).mountain = true;
+    w.map.atIndex(kDst).terrain = lw::MapTerrain::Mountain;
     w.map.atIndex(kDst).belongi = 2;
     std::string error;
     ASSERT_TRUE(w.map.setRiversFromDefinition({{kSrc, kRiverEdge}}, &error)) << error;
@@ -227,7 +230,7 @@ TEST(RiverMove, TiledPathUsesCrossedEdge) {
         auto e = addArmy(w, ax, ay, 1, ArmyType::normal, angle, speed);
         w.rng.results = {false};
         moveOnce(w, e);
-        EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain == false);
+        EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)) == false);
         EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, speed);
         EXPECT_LT(w.reg.get<comp::Position>(e).x, (ax + bx) * 0.5);  // 未越过边
         EXPECT_EQ(w.map.atIndex(dst).belongi, 1);
@@ -297,7 +300,7 @@ TEST(RiverMove, CrossingJittersDirectionOnceOnEntry) {
 TEST(RiverMove, RiverPassButMountainBounceAppliesNoJitterOrPause) {
     RiverWorld w(5, 5);
     w.cfg.river.crossAngleJitterRad = 0.4;
-    w.map.atIndex(kDst).mountain = true;
+    w.map.atIndex(kDst).terrain = lw::MapTerrain::Mountain;
     std::string error;
     ASSERT_TRUE(w.map.setRiversFromDefinition({{kSrc, kRiverEdge}}, &error)) << error;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3);
@@ -326,7 +329,7 @@ TEST(RiverMove, RiverPassButEnemyBounceAppliesNoJitterOrPause) {
     EXPECT_EQ(w.rng.nextUnit, 1u);  // 只有反弹自身的小抖动
 }
 
-// 停顿：本 tick 停在河边并结转剩余量；下一 tick 起始 = 结转量（不补满），两 tick 合计一份 speed。
+// 停顿：本 tick 停在河边并结转剩余时间；下一 tick 起始 = 结转时间（不补满），两 tick 合计一份 speed。
 TEST(RiverMove, PauseStopsAtBankAndCarriesRemainder) {
     RiverWorld w(5, 5);
     std::string error;
@@ -337,8 +340,8 @@ TEST(RiverMove, PauseStopsAtBankAndCarriesRemainder) {
     moveOnce(w, e);
     const auto& pos = w.reg.get<comp::Position>(e);
     EXPECT_GT(pos.x, 2.0);   // 已推入目标格内侧（避免下一 tick 重复触发同一条河）
-    EXPECT_LT(pos.x, 2.1);   // 但停在河边，没有继续走完剩余的 0.4
-    EXPECT_NEAR(w.reg.get<comp::MoveCarry>(e).value, 0.4, 1e-9);
+    EXPECT_LT(pos.x, 2.1);   // 但停在河边，没有继续走完剩余的 0.4 U（= 0.8 tick × 0.5）
+    EXPECT_NEAR(w.reg.get<comp::MoveCarry>(e).value, 0.8, 1e-9);
     EXPECT_EQ(w.rng.next, 1u);
     // 第二 tick：只走结转的 0.4（合计 0.1 + 0.4 = 0.5 = 一份 speed），且不重复掷河骰。
     moveOnce(w, e);

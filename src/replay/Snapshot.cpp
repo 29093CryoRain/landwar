@@ -25,7 +25,8 @@ namespace lw {
 namespace {
 using Json = nlohmann::json;
 
-constexpr int kSnapshotVersion = 17;  // v17：建造事项去掉 kind（拆除不再入队 → 记录为 3 元组，规格 §6.6）
+constexpr int kSnapshotVersion = 18;  // v18：统一地形（cells 带 terrain）、兵的无地形速度、MoveCarry 时间份额、
+                                      // 子弹剩余寿命（小数）。旧档按严格版本策略拒绝。
                                       // v16：建筑注册表 + 每势力建筑事项队列（建筑系统 §4.1）
                                       // v14：盟友 allianceId；v11：三种规则密铺统一使用周期块索引
                                       // v12：map.rivers（河流系统 §5.3）
@@ -202,11 +203,13 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
         for (const auto& value : map[key])
             if (!value.is_number_integer()) return fail(std::string("bad ") + key);
     for (const auto& cell : map["cells"]) {
-        // 建筑 §2：格记录带 buildingId（v16 起为 5 元组）。
-        if (!cell.is_array() || cell.size() != 5 || !cell[0].is_number_integer()
-            || !cell[1].is_boolean() || !cell[2].is_boolean() || !cell[3].is_number_integer()
-            || !cell[4].is_number_integer())
+        // v18：格记录 = {belongi, terrain, cityId, buildingId}。
+        if (!cell.is_array() || cell.size() != 4 || !cell[0].is_number_integer()
+            || !cell[1].is_number_integer() || !cell[2].is_number_integer()
+            || !cell[3].is_number_integer())
             return fail("bad map cell");
+        const int terrain = cell[1].get<int>();
+        if (terrain < 0 || terrain >= 4) return fail("bad map cell terrain");
     }
     // 建筑注册表：{id,type,owner,cell,facing,counter}。
     for (const auto& b : map["buildings"]) {
@@ -356,16 +359,14 @@ bool validateSnapshotShape(const Json& root, std::string* err) {
             return fail("bad entity unit type");
         }
         if (kind == 0) {
-            for (const auto& key : {"vel", "speed", "onLand", "radius", "lastLand", "inMountain",
+            for (const auto& key : {"vel", "speed", "baseSpeed", "radius", "lastLand",
                                     "moveCarry", "allyGate", "dead", "periodCounter"})
                 if (!entity.contains(key)) return fail(std::string("missing army field ") + key);
-            if (!entity["onLand"].is_boolean() || !entity["inMountain"].is_boolean()
-                || !entity["dead"].is_boolean())
-                return fail("bad army boolean");
+            if (!entity["dead"].is_boolean()) return fail("bad army boolean");
         } else if (kind == 1) {
-            for (const auto& key : {"vel", "speed", "radius", "lifespan", "inMountain"})
+            for (const auto& key : {"vel", "speed", "radius", "lifespan"})
                 if (!entity.contains(key)) return fail(std::string("missing projectile field ") + key);
-            if (!entity["inMountain"].is_boolean()) return fail("bad projectile boolean");
+            if (!entity["lifespan"].is_number()) return fail("bad projectile lifespan");
         } else {
             for (const auto& key : {"created", "p0", "p1", "p2", "creator"})
                 if (!entity.contains(key)) return fail(std::string("missing effect field ") + key);
@@ -479,8 +480,9 @@ std::string Snapshot::serialize(const Simulation& sim) {
     root["map"]["cells"] = Json::array();
     for (int idx = 0; idx < map.cellCount(); ++idx) {
         const MapCell& c = map.atIndex(idx);
-        // 建筑 §2：格记录带 buildingId（与建筑注册表双簿记）。
-        root["map"]["cells"].push_back({c.belongi, c.land, c.mountain, c.cityId, c.buildingId});
+        // v18：格记录 = 归属 + 地形枚举 + 城市/建筑覆盖层（地形是唯一事实源）。
+        root["map"]["cells"].push_back({c.belongi, static_cast<int>(c.terrain), c.cityId,
+                                        c.buildingId});
     }
     // 建筑注册表（建筑 §2）：id 不回收 → 墓碑（id<0）也要序列化以保持下标稳定。
     root["map"]["buildings"] = Json::array();
@@ -582,18 +584,16 @@ std::string Snapshot::serialize(const Simulation& sim) {
                 a["type"] = static_cast<int>(reg.get<comp::UnitType>(e).type);
                 a["radius"] = reg.get<comp::Collider>(e).radius;
                 a["lifespan"] = reg.get<comp::Projectile>(e).lifespanTicks;
-                a["inMountain"] = reg.get<comp::Projectile>(e).inMountain;
             } else if (reg.all_of<comp::UnitType>(e)) {
                 // 兵
                 a["kind"] = 0;
                 a["vel"] = reg.get<comp::Velocity>(e).angle;
                 a["speed"] = reg.get<comp::Speed>(e).value;
-                a["onLand"] = reg.get<comp::OnLand>(e).value;
+                a["baseSpeed"] = reg.get<comp::BaseSpeed>(e).value;
                 a["fid"] = reg.get<comp::FactionId>(e).value;
                 a["type"] = static_cast<int>(reg.get<comp::UnitType>(e).type);
                 a["radius"] = reg.get<comp::Collider>(e).radius;
                 a["lastLand"] = reg.get<comp::LandHistory>(e).lastLandTime;
-                a["inMountain"] = reg.get<comp::MountainState>(e).inMountain;
                 // v13：过河停顿结转（0 = 无）。try_get：防御未带该组件的旧实体。
                 const auto* moveCarry = reg.try_get<comp::MoveCarry>(e);
                 a["moveCarry"] = moveCarry ? moveCarry->value : 0.0;
@@ -698,10 +698,9 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
         const auto& c = cells[i];
         MapCell& out = m.cells_[i];
         out.belongi = c[0].get<int>();
-        out.land = c[1].get<bool>();
-        out.mountain = c[2].get<bool>();
-        out.cityId = c[3].get<int>();
-        out.buildingId = c[4].get<int>();
+        out.terrain = static_cast<MapTerrain>(c[1].get<int>());
+        out.cityId = c[2].get<int>();
+        out.buildingId = c[3].get<int>();
     }
     // 建筑 §2：注册表整体重建（下标即 id，含墓碑 id<0 → 下标稳定性逐位保留）。
     m.buildings_.clear();
@@ -844,17 +843,16 @@ bool Snapshot::deserializeInto(Simulation& sim, const std::string& json, std::st
             reg.emplace<comp::FactionId>(e, ej.at("fid").get<int>());
             reg.emplace<comp::UnitType>(e, static_cast<ArmyType>(ej.at("type").get<int>()));
             reg.emplace<comp::Collider>(e, ej.at("radius").get<double>());
-            reg.emplace<comp::Projectile>(e, comp::Projectile{ej.at("lifespan").get<int>(),
-                                                               ej.at("inMountain").get<bool>()});
+            reg.emplace<comp::Projectile>(
+                e, comp::Projectile{ej.at("lifespan").get<double>()});
         } else if (kind == 0) {  // 兵
             reg.emplace<comp::Velocity>(e, ej.at("vel").get<double>());
             reg.emplace<comp::Speed>(e, ej.at("speed").get<double>());
-            reg.emplace<comp::OnLand>(e, ej.at("onLand").get<bool>());
+            reg.emplace<comp::BaseSpeed>(e, ej.at("baseSpeed").get<double>());
             reg.emplace<comp::FactionId>(e, ej.at("fid").get<int>());
             reg.emplace<comp::UnitType>(e, static_cast<ArmyType>(ej.at("type").get<int>()));
             reg.emplace<comp::Collider>(e, ej.at("radius").get<double>());
             reg.emplace<comp::LandHistory>(e, ej.at("lastLand").get<int>());
-            reg.emplace<comp::MountainState>(e, ej.at("inMountain").get<bool>());
             reg.emplace<comp::MoveCarry>(e, comp::MoveCarry{ej.at("moveCarry").get<double>()});
             reg.emplace<comp::AllyGate>(e, comp::AllyGate{ej.at("allyGate").get<double>()});
             // P9 行为：静态字段从兵种定义 + 武器 profile 重填（与 spawnArmy 一致），

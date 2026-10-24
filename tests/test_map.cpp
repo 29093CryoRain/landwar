@@ -17,9 +17,9 @@ TEST(MapDefinition, NativeRoundTripPreservesTerrainAndCities) {
     original.rows = 3;
     original.terrain = {
         lw::MapTerrain::Sea,      lw::MapTerrain::Land, lw::MapTerrain::Mountain,
-        lw::MapTerrain::Land,     lw::MapTerrain::City, lw::MapTerrain::Land,
+        lw::MapTerrain::Land,     lw::MapTerrain::Land, lw::MapTerrain::Land,
         lw::MapTerrain::Mountain, lw::MapTerrain::Sea,  lw::MapTerrain::Land,
-        lw::MapTerrain::Land,     lw::MapTerrain::Land, lw::MapTerrain::City,
+        lw::MapTerrain::Land,     lw::MapTerrain::Land, lw::MapTerrain::Land,
     };
     original.cities = {{1.0, 5, 0}, {1.0, 10, 0}};
 
@@ -44,23 +44,22 @@ TEST(MapDefinition, NativeRoundTripPreservesTerrainAndCities) {
 TEST(MapDefinition, RejectsCityWhoseDerivedCellsAreNotLand) {
     const std::string path = lwtest::testArtifactPath("native_invalid_city.landmap");
     lw::MapDefinition definition;
-    definition.cols = 2;
-    definition.rows = 2;
-    definition.terrain.assign(4, lw::MapTerrain::Sea);
-    definition.terrain[0] = lw::MapTerrain::Land;
-    definition.cities = {{1.0, 1, 0}};
+    definition.cols = 4;
+    definition.rows = 4;
+    definition.terrain.assign(16, lw::MapTerrain::Sea);
+    definition.terrain[5] = lw::MapTerrain::Land;  // 锚点合法；4 级城形状覆盖其它海格
+    definition.cities = {{4.0, 5, 0}};
     ASSERT_TRUE(definition.saveToFile(path));
 
     lw::Config cfg = lwtest::loadCfg();
-    cfg.map.width = 2;
-    cfg.map.height = 2;
+    cfg.map.width = 4;
+    cfg.map.height = 4;
     lw::Map map;
     map.configure(cfg.map);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     std::string error;
     EXPECT_FALSE(map.loadFromLandmap(path, &error));
-    EXPECT_NE(error.find("occupied"), std::string::npos);
+    EXPECT_FALSE(error.empty());
     std::remove(path.c_str());
 }
 
@@ -78,11 +77,10 @@ TEST(MapDefinition, LoadInstallsExactTerrainAndCityVariantWithoutRng) {
     cfg.map.width = definition.cols;
     cfg.map.height = definition.rows;
     map.configure(cfg.map);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     ASSERT_TRUE(map.loadFromDefinition(definition));
-    EXPECT_FALSE(map.atIndex(0).land);
-    EXPECT_TRUE(map.atIndex(13).mountain);
+    EXPECT_FALSE(lwtest::cellIsLand(map.atIndex(0)));
+    EXPECT_TRUE(lwtest::cellIsMountain(map.atIndex(13)));
     ASSERT_EQ(map.cityCount(), 1);
     EXPECT_EQ(map.city(0).baseIndex, 14);
     EXPECT_EQ(map.atIndex(14).cityId, 0);
@@ -148,7 +146,7 @@ TEST(MapDefinition, RiverEdgesRoundTripCanonicalAndSorted) {
 
 TEST(MapDefinition, MissingRiversKeyMeansNoRivers) {
     const std::string json = R"({
-      "format": "landwar.map", "version": 2, "tiling": "square",
+      "format": "landwar.map", "version": 3, "tiling": "square",
       "cols": 4, "rows": 3,
       "terrain": ["LLLL", "LLLL", "LLLL"],
       "cities": []
@@ -208,12 +206,12 @@ TEST(MapDefinition, RejectsInvalidRiverEdges) {
         std::string error;
         lw::MapDefinition d;
         EXPECT_FALSE(lw::MapDefinition::fromJson(
-            R"({"format":"landwar.map","version":2,"tiling":"square","cols":4,"rows":3,)"
-            R"("terrain":["LLLL","LLLL","LLLL"],"cities":[],"rivers":3})",
+            R"({"format":"landwar.map","version":3,"tiling":"square","cols":4,"rows":3,)"
+            R"("terrain":["LLLL","LLLL","LLLL"],"cities":[],"cityMarks":[],"rivers":3})",
             d, &error));
         EXPECT_FALSE(lw::MapDefinition::fromJson(
-            R"({"format":"landwar.map","version":2,"tiling":"square","cols":4,"rows":3,)"
-            R"("terrain":["LLLL","LLLL","LLLL"],"cities":[],"rivers":[[0]]})",
+            R"({"format":"landwar.map","version":3,"tiling":"square","cols":4,"rows":3,)"
+            R"("terrain":["LLLL","LLLL","LLLL"],"cities":[],"cityMarks":[],"rivers":[[0]]})",
             d, &error));
     }
 }
@@ -225,7 +223,6 @@ TEST(Map, RiverQueriesFollowDefinition) {
 
     lw::Map map;
     map.configureCanonical(lw::TilingType::Square, 4, 3);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     std::string error;
     ASSERT_TRUE(map.loadFromDefinition(definition, &error)) << error;

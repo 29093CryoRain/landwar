@@ -87,7 +87,7 @@ bool BuildingRules::hasSeaNeighbor(const Map& map, int cellIndex) {
     const int n = g.neighborCount(cellIndex);
     for (int k = 0; k < n; ++k) {
         const int nb = g.neighbor(cellIndex, k);
-        if (nb >= 0 && !map.atIndex(nb).land) return true;
+        if (nb >= 0 && !isLandCell(map.atIndex(nb))) return true;
     }
     return false;
 }
@@ -102,7 +102,7 @@ bool BuildingRules::canPlaceCell(const Map& map, const Config& cfg, const Factio
                                   BuildingType type, int cellIndex) {
     if (cellIndex < 0 || cellIndex >= map.cellCount()) return false;
     const MapCell& cell = map.atIndex(cellIndex);
-    if (!cell.land) return false;                     // 必须陆地
+    if (!isLandCell(cell)) return false;               // 必须陆地
     if (cell.belongi != faction.id) return false;      // 必须己方（不含盟友；规格 §6.2）
     if (cell.cityId >= 0) return false;                // 非城市基建格
     if (cell.buildingId >= 0) return false;            // 一格一个建筑

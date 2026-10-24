@@ -56,8 +56,9 @@ struct MenuState {
     float mtnDensity = 0.08f;     // 随机图山密度（由 mtnT 派生）
     float cityDensity = 0.02f;    // 随机图城密度（由 cityT 派生）
     float riverDensity = 0.005f;  // 随机图河密度（由 riverT 派生；尝试数 = round(此值 × 陆地格数)）
-    // 山/城/河密度滑条位置（平方域 [0,1]，跨帧稳定——ImGui 直改它，避免每帧从密度重算导致手感黏滞）。
-    float mtnT = 0.5f, cityT = 0.5f, riverT = 0.5f;
+    float swampDensity = 0.08f;   // 随机图沼泽密度（由 swampT 派生；0 = 关闭）
+    // 山/城/河/沼密度滑条位置（平方域 [0,1]，跨帧稳定——ImGui 直改它，避免每帧从密度重算导致手感黏滞）。
+    float mtnT = 0.5f, cityT = 0.5f, riverT = 0.5f, swampT = 0.5f;
     bool forceCoast = false;      // 强制边缘为海（随机图）
     TilingType tiling = TilingType::Square;  // P12：密铺（随机图区下拉；预装恒方形）
     std::string genKey;           // 最近一次随机图预览的内存缓存 key

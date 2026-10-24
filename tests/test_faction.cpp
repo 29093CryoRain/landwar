@@ -24,7 +24,7 @@ struct SmallWorld {
         map.configure(mapCfg);
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < width; ++x)
-                lwtest::atXY(map, x, y).land = true;
+                lwtest::atXY(map, x, y).terrain = lw::MapTerrain::Land;
 
         const lw::Config cfg = lw::Config::loadFromJson("{}");
         factions.resize(static_cast<size_t>(lw::kFactionTotal));
@@ -36,7 +36,7 @@ struct SmallWorld {
         int neutralLand = 0;
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < width; ++x)
-                if (lwtest::atXY(map, x, y).land) ++neutralLand;
+                if (lwtest::cellIsLand(lwtest::atXY(map, x, y))) ++neutralLand;
         factions[0].landCount = neutralLand;
     }
 };

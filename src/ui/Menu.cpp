@@ -55,6 +55,8 @@ constexpr float kMtnLo = 0.0f, kMtnHi = 0.60f;
 constexpr float kCityLo = 0.0005f, kCityHi = 0.30f;
 // 河密度（河流系统 §9.1）：与山/城同款平方映射；显式 0 = 无河（无河回归）。
 constexpr float kRiverLo = 0.0f, kRiverHi = 0.02f;
+// 沼泽密度（地形系统 §5.2/§6）：范围 [0,0.9]，与山密度同款平方映射。
+constexpr float kSwampLo = 0.0f, kSwampHi = 0.90f;
 float squareTToDensity(float t, float lo, float hi) {
     return lo + (hi - lo) * t * t;
 }
@@ -75,12 +77,13 @@ void commitDrafts(MenuState& st, Options& options) {
         options.map.mountainDensity = st.mtnDensity;
         options.map.cityDensity = st.cityDensity;
         options.map.riverDensity = st.riverDensity;
+        options.map.swampDensity = st.swampDensity;
         options.map.forceCoast = st.forceCoast;
     } else {
         options.map.kind = MapSelection::Kind::File;
         if (!st.draftFile.empty()) options.map.file = st.draftFile;
     }
-    // P12：密铺（随机图生成用；预装 BMP 恒方形）。
+    // P12：密铺（随机图生成用；预装 .landmap 恒方形）。
     options.map.tiling = tilingName(st.tiling);
 }
 
@@ -96,9 +99,11 @@ void initDrafts(MenuState& st, const Options& options) {
     st.mtnDensity = static_cast<float>(options.map.mountainDensity);
     st.cityDensity = static_cast<float>(options.map.cityDensity);
     st.riverDensity = static_cast<float>(options.map.riverDensity);
+    st.swampDensity = static_cast<float>(options.map.swampDensity);
     st.mtnT = squareDensityToT(st.mtnDensity, kMtnLo, kMtnHi);   // 密度 → 滑条位置（平方域）
     st.cityT = squareDensityToT(st.cityDensity, kCityLo, kCityHi);
     st.riverT = squareDensityToT(st.riverDensity, kRiverLo, kRiverHi);
+    st.swampT = squareDensityToT(st.swampDensity, kSwampLo, kSwampHi);
     st.forceCoast = options.map.forceCoast;
     st.tiling = tilingFromName(options.map.tiling);  // P12：密铺（默认 square）
     st.seededOnce = true;
@@ -122,7 +127,6 @@ SDL_Texture* filePreview(MenuState& st, SDL_Renderer* ren, const Config& cfg,
     c.map.tiling = tilingName(definition.tiling);
     Map map;
     map.configure(c.map);
-    map.setTerrain(c.terrain);
     map.setCityConfig(c.city);
     if (!map.loadFromDefinition(definition, &error)) {
         spdlog::warn("menu preview: load '{}' failed: {}", file, error);
@@ -134,16 +138,13 @@ SDL_Texture* filePreview(MenuState& st, SDL_Renderer* ren, const Config& cfg,
 // 生成随机图（确定性：seed+params）并直接预览内存定义。
 bool generateRandomMap(MenuState& st, const Config& cfg, SDL_Renderer* ren) {
     const MapGenParams p{st.randW, st.randH, st.seaRatio, st.mtnDensity, st.cityDensity,
-                         st.riverDensity, cfg.map.cityMountainWeight, st.forceCoast, st.tiling,
+                         st.riverDensity, st.swampDensity, st.forceCoast, st.tiling,
                          cfg.map.forceCoastRangeMultiplier, cfg.map.forceCoastStrengthMultiplier};
-    st.genKey = "random:" + std::to_string(st.draftSeed) + ":" + tilingName(st.tiling) + ":" +
-                std::to_string(st.randW) + "x" + std::to_string(st.randH) + ":" +
-                std::to_string(st.seaRatio) + ":" + std::to_string(st.mtnDensity) + ":" +
-                std::to_string(st.cityDensity) + ":" + std::to_string(st.riverDensity) + ":" +
-                (st.forceCoast ? "1" : "0");
+    st.genKey = MapGenerator::defaultPath(st.draftSeed, p, cfg.river.gen, cfg.map)
+                + cfg.toJson();  // 配置热重载后不复用旧地形预览。
     st.genError.clear();
     MapDefinition definition;
-    if (!MapGenerator::generate(st.draftSeed, p, definition, cfg.city, cfg.river.gen)) {
+    if (!MapGenerator::generate(st.draftSeed, p, definition, cfg.city, cfg.river.gen, cfg.map)) {
         st.genError = "随机图生成失败";
         return false;
     }
@@ -153,7 +154,6 @@ bool generateRandomMap(MenuState& st, const Config& cfg, SDL_Renderer* ren) {
     c.map.tiling = tilingName(definition.tiling);
     Map map;
     map.configure(c.map);
-    map.setTerrain(c.terrain);
     map.setCityConfig(c.city);
     std::string error;
     if (!map.loadFromDefinition(definition, &error)) {
@@ -497,7 +497,7 @@ void drawMapSelectScreen(MenuState& st, SDL_Renderer* ren, Options& options, con
     } else {
         // ---- 随机地图参数 ----
         ImGui::TextUnformatted("随机地图参数");
-        // P12：密铺模式下拉（六/三角随机图；预装 BMP 恒为方形）。
+        // P12：密铺模式下拉（六/三角随机图；预装 .landmap 恒为方形）。
         // 2026-08-16：加入全部 7 种阿基米德密铺与 7 种 Laves 密铺。
         // 2026-08-23 用户修订：半正密铺前加 "Arch" 字样；半正密铺与对应 Laves 密铺
         //（对偶）按同一顶点构型顺序排列（33336、33434、3464、3636、31212、4612、488）。
@@ -582,6 +582,11 @@ void drawMapSelectScreen(MenuState& st, SDL_Renderer* ren, Options& options, con
         ImGui::TextDisabled("(约 %d 条)",
                             static_cast<int>(std::llround(
                                 static_cast<double>(st.riverDensity) * estLand)));
+        // 沼泽密度：与山密度同范围/同平方映射；0 = 关闭。
+        ImGui::SliderFloat("沼泽密度##swamp", &st.swampT, 0.0f, 1.0f, "");
+        st.swampDensity = squareTToDensity(st.swampT, kSwampLo, kSwampHi);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.4f", st.swampDensity);
         if (ImGui::Button("生成并预览")) generateRandomMap(st, cfg, ren);
 
         int tw = 0, th = 0;

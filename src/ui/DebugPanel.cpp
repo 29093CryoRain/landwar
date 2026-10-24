@@ -434,8 +434,11 @@ void DebugPanel::drawSelection(const Simulation& sim, const app::Selection& sel)
             }
             const auto& p = reg.get<comp::Position>(sel.army);
             const auto& speed = reg.get<comp::Speed>(sel.army);
-            const auto& onLand = reg.get<comp::OnLand>(sel.army);
+            const auto* baseSpeed = reg.try_get<comp::BaseSpeed>(sel.army);
             const auto& collider = reg.get<comp::Collider>(sel.army);
+            const int cellIndex = sim.map().geom().worldToCell(p.x, p.y);
+            const MapTerrain terrain = cellIndex >= 0 ? sim.map().atIndex(cellIndex).terrain
+                                                      : MapTerrain::Land;
             const int fid = reg.get<comp::FactionId>(sel.army).value;
             const ArmyType t = reg.get<comp::UnitType>(sel.army).type;
             ImGui::Text("%s ·", sim.config().unitDisplayName(static_cast<int>(t)).c_str());
@@ -443,8 +446,8 @@ void DebugPanel::drawSelection(const Simulation& sim, const app::Selection& sel)
             drawFactionName(sim, fid);
             std::snprintf(buf, sizeof(buf), "位置 (%.2f, %.2f)  速度 %.2f", p.x, p.y, speed.value);
             ImGui::TextUnformatted(buf);
-            std::snprintf(buf, sizeof(buf), "%s · 半径 %.2f", onLand.value ? "陆上" : "海上",
-                          collider.radius);
+            std::snprintf(buf, sizeof(buf), "%s · 半径 %.2f · 无地形速度 %.2f", terrainName(terrain),
+                          collider.radius, baseSpeed ? baseSpeed->value : 0.0);
             ImGui::TextUnformatted(buf);
             break;
         }
@@ -455,7 +458,7 @@ void DebugPanel::drawSelection(const Simulation& sim, const app::Selection& sel)
             }
             const MapCell& cell = sim.map().atIndex(sel.cellIndex);
             std::snprintf(buf, sizeof(buf), "格 (%d, %d)  %s%s · 归属", sel.cellX, sel.cellY,
-                          cell.land ? "陆地" : "海上", cell.cityId >= 0 ? "/城市" : "");
+                          isLandCell(cell) ? "陆地" : "海上", cell.cityId >= 0 ? "/城市" : "");
             ImGui::TextUnformatted(buf);
             ImGui::SameLine();
             if (cell.belongi == 0) ImGui::TextUnformatted("中立");

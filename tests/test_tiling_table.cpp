@@ -143,7 +143,7 @@ TEST(TilingTable, RegularCapitalPlacementUsesBlockBases) {
         const int baseCount = std::max(1, TilingGeom{type, definition.cols, definition.rows}.baseCount());
         definition.terrain.assign(static_cast<std::size_t>(definition.cols) * definition.rows
                                       * static_cast<std::size_t>(baseCount),
-                                  MapTerrain::Land);
+                                  lw::MapTerrain::Land);
         lwtest::seedTestCities(definition, 40);
         Map map;
         map.configureCanonical(definition.tiling, definition.cols, definition.rows);
@@ -291,7 +291,7 @@ TEST(TilingTable, SnubTilingsGenerateLoadAndCellRoundTrip) {
         int tc, tr;
         chooseTableDomain(static_cast<int>(t), width, height, tc, tr);
         const int expectCells = B * tc * tr;
-        MapGenParams gp{width, height, 0.35, 0.1, 0.06, /*riverDensity=*/0.0, 0.3, false, t};
+        MapGenParams gp{width, height, 0.35, 0.1, 0.06, /*riverDensity=*/0.0, 0.0, false, t};
         const std::string path = "userdata/maps/utest_snub_" + std::string(tilingName(t)) + ".landmap";
         ASSERT_TRUE(MapGenerator::generate(path, 42, gp)) << tilingName(t);
         Config::Map mc = cfg.map;
@@ -301,7 +301,6 @@ TEST(TilingTable, SnubTilingsGenerateLoadAndCellRoundTrip) {
         mc.file = path;
         Map map;
         map.configure(mc);
-        map.setTerrain(cfg.terrain);
         map.setCityConfig(cfg.city);
         Rng rng(42);
         std::string loadError;
@@ -315,7 +314,7 @@ TEST(TilingTable, SnubTilingsGenerateLoadAndCellRoundTrip) {
         if (map.geom().hasSkewedPeriod()) {
             long landCells = 0;
             for (int idx = 0; idx < map.cellCount(); ++idx)
-                if (map.atIndex(idx).land) ++landCells;
+                if (lwtest::cellIsLand(map.atIndex(idx))) ++landCells;
             const double frac = static_cast<double>(landCells) / map.cellCount();
             EXPECT_GT(frac, 0.30) << tilingName(t) << " land fraction " << frac;
             EXPECT_LT(frac, 0.80) << tilingName(t) << " land fraction " << frac;
@@ -382,7 +381,7 @@ TEST(TilingTable, Arch488MapGenerationAndCapitalPlacement) {
     const Config cfg = Config::loadFromJson("{}");
     // 2026-08 比例保持映射：arch_488 的输入长/宽须为 Ra=7、Rb=10 的倍数（见 Tiling.cpp
     // tableDomainParams），否则会被向上取整。此处传合规值，使命中"长*宽=总格数"精确成立。
-    MapGenParams gp{84, 120, 0.4, 0.1, 0.02, /*riverDensity=*/0.0, 0.3, false, TilingType::Arch488};
+    MapGenParams gp{84, 120, 0.4, 0.1, 0.02, /*riverDensity=*/0.0, 0.0, false, TilingType::Arch488};
     const std::string path = "userdata/maps/utest_arch488.landmap";
     ASSERT_TRUE(MapGenerator::generate(path, 42, gp));
     Config::Map mc = cfg.map;
@@ -392,7 +391,6 @@ TEST(TilingTable, Arch488MapGenerationAndCapitalPlacement) {
     mc.file = path;
     Map map;
     map.configure(mc);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     Rng rng(42);
     ASSERT_TRUE(map.loadFromLandmap(path));
@@ -403,7 +401,7 @@ TEST(TilingTable, Arch488MapGenerationAndCapitalPlacement) {
 
 TEST(TilingTable, Laves488MapGenerationAndCapitalPlacement) {
     const Config cfg = Config::loadFromJson("{}");
-    MapGenParams gp{32, 32, 0.4, 0.1, 0.02, /*riverDensity=*/0.0, 0.3, false, TilingType::Laves488};
+    MapGenParams gp{32, 32, 0.4, 0.1, 0.02, /*riverDensity=*/0.0, 0.0, false, TilingType::Laves488};
     const std::string path = "userdata/maps/utest_laves488.landmap";
     ASSERT_TRUE(MapGenerator::generate(path, 42, gp));
     Config::Map mc = cfg.map;
@@ -413,7 +411,6 @@ TEST(TilingTable, Laves488MapGenerationAndCapitalPlacement) {
     mc.file = path;
     Map map;
     map.configure(mc);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     Rng rng(42);
     ASSERT_TRUE(map.loadFromLandmap(path));
@@ -802,7 +799,7 @@ TEST(TilingTable, AllTenTilingsGenerateCitiesWithMultipleLevels) {
         int tc, tr;
         chooseTableDomain(static_cast<int>(t), width, hc, tc, tr);
         const int expectCells = B * tc * tr;
-        MapGenParams gp{width, hc, 0.3, 0.1, 0.08, /*riverDensity=*/0.0, 0.3, false, t};
+        MapGenParams gp{width, hc, 0.3, 0.1, 0.08, /*riverDensity=*/0.0, 0.0, false, t};
         const std::string path = "userdata/maps/utest_all10_" + std::string(tilingName(t)) + ".landmap";
         ASSERT_TRUE(MapGenerator::generate(path, 42, gp)) << tilingName(t);
         Config::Map mc = cfg.map;
@@ -812,7 +809,6 @@ TEST(TilingTable, AllTenTilingsGenerateCitiesWithMultipleLevels) {
         mc.file = path;
         Map map;
         map.configure(mc);
-        map.setTerrain(cfg.terrain);
         map.setCityConfig(cfg.city);
         Rng rng(42);
         ASSERT_TRUE(map.loadFromLandmap(path)) << tilingName(t);
@@ -833,7 +829,7 @@ TEST(TilingTable, AllTenTilingsGenerateCitiesWithMultipleLevels) {
 
 TEST(TilingTable, Arch488GeneratedCitiesHaveMultipleTextureLevels) {
     const Config cfg = Config::loadFromJson("{}");
-    MapGenParams gp{63, 40, 0.3, 0.1, 0.08, /*riverDensity=*/0.0, 0.3, false, TilingType::Arch488};
+    MapGenParams gp{63, 40, 0.3, 0.1, 0.08, /*riverDensity=*/0.0, 0.0, false, TilingType::Arch488};
     const std::string path = "userdata/maps/utest_arch488_levels.landmap";
     ASSERT_TRUE(MapGenerator::generate(path, 42, gp));
     Config::Map mc = cfg.map;
@@ -843,7 +839,6 @@ TEST(TilingTable, Arch488GeneratedCitiesHaveMultipleTextureLevels) {
     mc.file = path;
     Map map;
     map.configure(mc);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     Rng rng(42);
     ASSERT_TRUE(map.loadFromLandmap(path));
@@ -1016,7 +1011,7 @@ TEST(TilingTable, AllTilingsPlaceCapitalsWithIdenticalRules) {
         mapConfig.width = 40;
         mapConfig.height = 36;
         mapConfig.capitalMinDistance = 28;
-        const MapGenParams gp{40, 36, 0.30, 0.08, 0.02, 0.0, 0.3, false, t};
+        const MapGenParams gp{40, 36, 0.30, 0.08, 0.02, 0.0, 0.0, false, t};
         MapDefinition definition;
         ASSERT_TRUE(MapGenerator::generate(4242u, gp, definition, cfg.city, cfg.river.gen))
             << tilingName(t);

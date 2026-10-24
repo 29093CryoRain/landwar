@@ -170,8 +170,9 @@ bool Application::init() {
     // 双色势力渲染（视觉工程改进 ⑫）：主副色与混合比例全部来自 config.json
     //（factions[i].color/secondary + render.tile / render.city.mix；F7 重烘焙肉眼评美）。
 
-    mapRenderer_ = std::make_unique<render::MapRenderer>(ren_, camera_, uiConfig_.render.mountain,
-                                                          uiConfig_.render.river);
+    mapRenderer_ = std::make_unique<render::MapRenderer>(
+        ren_, camera_, uiConfig_.render.mountain, uiConfig_.render.river,
+        uiConfig_.render.swamp, uiConfig_.render.sea);
     // P13 城市渲染：基建格贴图 + 等级图标 + 高缩放细线围区（在 MapRenderer 之后绘制）。
     cityRenderer_ = std::make_unique<render::CityRenderer>(ren_, camera_);
     armyRenderer_ = std::make_unique<render::ArmyRenderer>(ren_, sheet_, camera_,
@@ -421,7 +422,9 @@ void Application::renderFrame() {
     SDL_SetRenderDrawColor(ren_, 0, 0, 0, 255);  // 背景黑（海 = 背景黑，见 §2.9）
     SDL_RenderClear(ren_);
     computeCounts();
-    mapRenderer_->draw(sim_.map(), tileColors_, tileGradeColors_);
+    // 地形系统 §8.3：海洋波浪用模拟 tick（暂停冻结、倍速同步、读档/回放同图案）。
+    mapRenderer_->draw(sim_.map(), tileColors_, tileGradeColors_,
+                       static_cast<double>(sim_.tickCount()));
     // P13：城市渲染（基建格贴图 + 等级塔图标 + 高缩放细线围区）。画在陆军/子弹/特效之下，
     // 兵/子弹/特效压在城市上；渲染常数走 uiConfig_（视图层配置，F5 重载同步）。
     // P15：capitalStatus[c.id]（0 普通 / 1 正式首都 / 2 候补指定新都）→ 首都图标/更粗细线/虚化。
@@ -678,7 +681,7 @@ void Application::pickSelection() {
     const int cellIdx = sim_.map().geom().worldToCell(wx, wy);
     if (cellIdx >= 0) {
         const MapCell& cell = sim_.map().atIndex(cellIdx);
-        if (cell.land) {
+        if (isLandCell(cell)) {
             // 格坐标（列, 行）供显示（全密铺统一；方 B=1 时与 index/cols 等价）。
             int rr = 0, cc = 0, bb = 0;
             sim_.map().geom().indexToRowCol(cellIdx, rr, cc, bb);
@@ -1505,13 +1508,13 @@ void Application::resolveMapSelection(Config& cfg) {
         const std::uint32_t mapSeed = effectiveMapSeed() == 0 ? seed_ : effectiveMapSeed();
         const MapGenParams p{options_.map.width,   options_.map.height,
                              options_.map.seaRatio, options_.map.mountainDensity,
-                              options_.map.cityDensity, options_.map.riverDensity,
-                              cfg.map.cityMountainWeight,
-                              options_.map.forceCoast, tilingFromName(options_.map.tiling),
-                              cfg.map.forceCoastRangeMultiplier,
-                              cfg.map.forceCoastStrengthMultiplier};
+                             options_.map.cityDensity, options_.map.riverDensity,
+                             options_.map.swampDensity,
+                             options_.map.forceCoast, tilingFromName(options_.map.tiling),
+                             cfg.map.forceCoastRangeMultiplier,
+                             cfg.map.forceCoastStrengthMultiplier};
         MapDefinition definition;
-        if (MapGenerator::generate(mapSeed, p, definition, cfg.city, cfg.river.gen)) {
+        if (MapGenerator::generate(mapSeed, p, definition, cfg.city, cfg.river.gen, cfg.map)) {
             resolvedMapDefinition_ = std::move(definition);
             cfg.map.width = resolvedMapDefinition_->cols;
             cfg.map.height = resolvedMapDefinition_->rows;
@@ -1536,6 +1539,7 @@ bool Application::buildSimulation() {
     }
     sim_ = std::move(fresh);
     simReady_ = true;
+    if (mapRenderer_) mapRenderer_->invalidateWaveCache();  // 新地图/同尺寸新地形：丢弃波纹分组缓存
     uiConfig_ = sim_.config();
     rebuildTilePalette();  // 双色密铺分档：按当前地图密铺重算地块配色（tileColorIndex 用）
     syncCameraToMap();  // 随机图尺寸可能 ≠ 默认 → 重配屏幕变换与相机（大图平移够到边缘）

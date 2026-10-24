@@ -9,11 +9,11 @@
 
 namespace lw::editor {
 
-// Editable terrain. City is a first-class terrain value; resolved city ids are
-// derived records for preview/export and never become runtime Map ids.
+// 编辑器单格 = 地形 + 城市标记（地形系统 §7.1）。地形与城市是两层：
+// 地形笔只改 terrain；城市标记只改 cityMark。海格不能有城市标记。
 struct MapEditorCell {
     MapTerrain terrain = MapTerrain::Sea;
-    bool mountain = false;
+    bool cityMark = false;
 
     bool operator==(const MapEditorCell&) const = default;
 };
@@ -124,8 +124,8 @@ public:
     // after changing a configuration and is also called by every edit operation.
     void resolveCities();
 
-    // Returns fully native data. Unresolved city marks remain city terrain and
-    // are reported through warnings(), so the editor's visible intent is kept.
+    // Returns fully native v3 data. Unresolved city marks go to `cityMarks` (not terrain),
+    // and are reported through warnings(), so the editor's visible intent is kept.
     MapDefinition toDefinition() const;
     MapDefinition exportDefinition() const { return toDefinition(); }
     bool saveToFile(const std::string& path, std::string* err = nullptr) const;

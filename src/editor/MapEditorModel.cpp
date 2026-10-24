@@ -1,6 +1,7 @@
 #include "editor/MapEditorModel.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -17,22 +18,11 @@ namespace {
 // 单主干求解限时：超时就用多项式可解的"最短距离最大点对之间的最短路"兜底。
 constexpr int kRiverTrunkTimeLimitMs = 2000;
 
+// 地形笔只改地形层：画海会清城市标记（海不能有城），画其它地形保留标记。
 MapEditorCell paintedCell(const MapEditorCell& current, MapTerrain terrain) {
     MapEditorCell next = current;
-    switch (terrain) {
-        case MapTerrain::Sea:
-        case MapTerrain::Land:
-            next.terrain = terrain;
-            next.mountain = false;
-            break;
-        case MapTerrain::Mountain:
-            next.mountain = true;
-            if (next.terrain != MapTerrain::City) next.terrain = MapTerrain::Mountain;
-            break;
-        case MapTerrain::City:
-            next.terrain = MapTerrain::City;
-            break;
-    }
+    next.terrain = terrain;
+    if (terrain == MapTerrain::Sea) next.cityMark = false;
     return next;
 }
 
@@ -97,13 +87,10 @@ bool MapEditorModel::loadDefinition(const MapDefinition& definition, std::string
     // 严格校验：validate() 会拒绝越界/地图边界/临海/重复的河，所以载入后 rivers_ 必然全合法。
     if (!definition.validate(err)) return false;
     if (!configureCanonical(definition.tiling, definition.cols, definition.rows, err)) return false;
-    for (std::size_t i = 0; i < definition.terrain.size(); ++i) {
+    for (std::size_t i = 0; i < definition.terrain.size(); ++i)
         cells_[i].terrain = definition.terrain[i];
-        cells_[i].mountain = definition.terrain[i] == MapTerrain::Mountain;
-    }
 
-    // Native cities become marks by expanding their configured shape. The
-    // imported resolved records are retained only when they can be expanded.
+    // 已解析城市 → 城市标记层（地形保持不变：山地城/沼泽城不再改写地形码）。
     for (const auto& city : definition.cities) {
         const std::vector<int> occupied = shapeCells(city.level, city.baseIndex, city.shapeVariant);
         if (occupied.empty()) {
@@ -112,13 +99,22 @@ bool MapEditorModel::loadDefinition(const MapDefinition& definition, std::string
         }
         bool valid = true;
         for (int index : occupied) {
-            if (!validIndex(index)) {
+            if (!validIndex(index) || !isLandTerrain(cells_[static_cast<std::size_t>(index)].terrain)) {
                 valid = false;
                 break;
             }
-            cells_[static_cast<std::size_t>(index)].terrain = MapTerrain::City;
+            cells_[static_cast<std::size_t>(index)].cityMark = true;
         }
         if (!valid) warnings_.push_back("city record has cells outside the editor geometry");
+    }
+    // 未解析城市标记只改城市层；不得与已解析城市基建格重叠（输入错误，直接拒绝）。
+    for (const int mark : definition.cityMarks) {
+        if (!validIndex(mark) || !isLandTerrain(cells_[static_cast<std::size_t>(mark)].terrain)
+            || cells_[static_cast<std::size_t>(mark)].cityMark) {
+            if (err) *err = "editor cityMark overlaps a resolved city or lies on sea";
+            return false;
+        }
+        cells_[static_cast<std::size_t>(mark)].cityMark = true;
     }
     // 河：validate() 已保证全部合法；这里只折到规范侧并保持升序去重。
     rivers_.clear();
@@ -154,11 +150,11 @@ const MapEditorCell& MapEditorModel::cell(int index) const {
 MapTerrain MapEditorModel::terrainAt(int index) const { return cell(index).terrain; }
 
 bool MapEditorModel::cityMarked(int index) const {
-    return validIndex(index) && cell(index).terrain == MapTerrain::City;
+    return validIndex(index) && cell(index).cityMark;
 }
 
 bool MapEditorModel::mountainMarked(int index) const {
-    return validIndex(index) && cell(index).mountain;
+    return validIndex(index) && cell(index).terrain == MapTerrain::Mountain;
 }
 
 int MapEditorModel::resolvedCityIdAt(int index) const {
@@ -171,12 +167,12 @@ bool MapEditorModel::applyCell(int index, const MapEditorCell& next) {
     if (!validIndex(index)) return false;
     MapEditorCell& current = cells_[static_cast<std::size_t>(index)];
     if (current == next) return false;
+    // 分层不变量：海格没有城市标记（地形笔/城市笔都保证；此处硬拦双事实源）。
+    assert(!(next.terrain == MapTerrain::Sea && next.cityMark));
     const State before = batchActive_ ? State{} : snapshot();
     const MapTerrain previousTerrain = current.terrain;
-    const bool cityStateAffected = (current.terrain == MapTerrain::City) !=
-                                   (next.terrain == MapTerrain::City);
-    const bool addingCity = current.terrain != MapTerrain::City &&
-                            next.terrain == MapTerrain::City;
+    const bool cityStateAffected = current.cityMark != next.cityMark;
+    const bool addingCity = !current.cityMark && next.cityMark;
     current = next;
     mountainCoastViolationsDirty_ = true;
     // 陆地改海 → 该格上的河会临海，必须一并删除（河里不允许出现非法项）。
@@ -244,10 +240,13 @@ bool MapEditorModel::paintCell(int index, MapTerrain terrain) {
 
 bool MapEditorModel::setCityMark(int index, bool marked) {
     if (!validIndex(index) || cityMarked(index) == marked) return false;
+    if (marked && terrainAt(index) == MapTerrain::Sea) {
+        warnings_.push_back("城市标记不能画在海格上（已拒绝）");
+        return false;
+    }
     discardRiverStroke();
     MapEditorCell next = cells_[static_cast<std::size_t>(index)];
-    next.terrain = marked ? MapTerrain::City
-                           : (next.mountain ? MapTerrain::Mountain : MapTerrain::Land);
+    next.cityMark = marked;
     return applyCell(index, next);
 }
 
@@ -271,10 +270,13 @@ int MapEditorModel::floodFillTerrain(int index, MapTerrain terrain) {
         seen[static_cast<std::size_t>(current)] = true;
         MapEditorCell& cell = cells_[static_cast<std::size_t>(current)];
         const MapEditorCell next = paintedCell(cell, terrain);
-        const bool cityChanged = (cell.terrain == MapTerrain::City) !=
-                                 (next.terrain == MapTerrain::City);
+        const bool cityChanged = cell.cityMark != next.cityMark;
         if (cell != next) {
+            const MapTerrain previousTerrain = cell.terrain;
             cell = next;
+            // 填充与单点笔刷同样的覆盖规则：改成海时清掉该格上的河（否则临海非法）。
+            if (next.terrain == MapTerrain::Sea && previousTerrain != MapTerrain::Sea)
+                removeRiversAtCell(current);
             changedIndices.push_back(current);
             ++changed;
         }
@@ -289,9 +291,8 @@ int MapEditorModel::floodFillTerrain(int index, MapTerrain terrain) {
         if (cityStateAffected) rebuildResolution(changedIndices);
         if (batchActive_) {
             batchChanged_ = true;
-            if (terrain == MapTerrain::City) batchCityMarkIncrease_ += changed;
         } else {
-            lastCityMarkIncrease_ = terrain == MapTerrain::City ? changed : 0;
+            lastCityMarkIncrease_ = 0;
             beginOperation(before);
         }
     }
@@ -299,12 +300,9 @@ int MapEditorModel::floodFillTerrain(int index, MapTerrain terrain) {
 }
 
 int MapEditorModel::floodFillCityMarks(int index, bool marked) {
-    if (!validIndex(index)) return 0;
-    if (cityMarked(index) == marked) return 0;
+    if (!validIndex(index) || cityMarked(index) == marked) return 0;
+    if (marked && terrainAt(index) == MapTerrain::Sea) return 0;  // 海格不能有城市标记
     discardRiverStroke();
-    if (marked) return floodFillTerrain(index, MapTerrain::City);
-
-    const MapTerrain original = terrainAt(index);
     const State before = batchActive_ ? State{} : snapshot();
     std::vector<int> todo{index};
     std::vector<bool> seen(cells_.size(), false);
@@ -313,12 +311,11 @@ int MapEditorModel::floodFillCityMarks(int index, bool marked) {
     while (!todo.empty()) {
         const int current = todo.back();
         todo.pop_back();
-        if (!validIndex(current) || seen[static_cast<std::size_t>(current)] ||
-            terrainAt(current) != original)
-            continue;
+        if (!validIndex(current) || seen[static_cast<std::size_t>(current)]) continue;
+        if (cityMarked(current) == marked) continue;
+        if (terrainAt(current) == MapTerrain::Sea) continue;  // 填充不跨海
         seen[static_cast<std::size_t>(current)] = true;
-        MapEditorCell& cell = cells_[static_cast<std::size_t>(current)];
-        cell.terrain = cell.mountain ? MapTerrain::Mountain : MapTerrain::Land;
+        cells_[static_cast<std::size_t>(current)].cityMark = marked;
         changedIndices.push_back(current);
         ++changed;
         for (int k = 0; k < geometry_.neighborCount(current); ++k) {
@@ -327,12 +324,12 @@ int MapEditorModel::floodFillCityMarks(int index, bool marked) {
         }
     }
     if (changed == 0) return 0;
-    mountainCoastViolationsDirty_ = true;
     rebuildResolution(changedIndices);
     if (batchActive_) {
         batchChanged_ = true;
+        if (marked) batchCityMarkIncrease_ += changed;
     } else {
-        lastCityMarkIncrease_ = 0;
+        lastCityMarkIncrease_ = marked ? changed : 0;
         beginOperation(before);
     }
     return changed;
@@ -506,7 +503,7 @@ MapEditorModel::ResolvedComponent MapEditorModel::resolveComponent(
                     for (int occupiedIndex : occupied) {
                         if (!validIndex(occupiedIndex) ||
                             remaining.find(occupiedIndex) == remaining.end() ||
-                            cells_[static_cast<std::size_t>(occupiedIndex)].terrain == MapTerrain::Sea ||
+                            !isLandTerrain(cells_[static_cast<std::size_t>(occupiedIndex)].terrain) ||
                             !unique.insert(occupiedIndex).second) {
                             feasible = false;
                             break;
@@ -845,17 +842,14 @@ MapDefinition MapEditorModel::toDefinition() const {
     definition.rows = geometry_.rows;
     definition.tiling = geometry_.type;
     definition.terrain.reserve(cells_.size());
-    for (std::size_t i = 0; i < cells_.size(); ++i) {
-        const MapEditorCell& cell = cells_[i];
-        // A resolved city can share its infrastructure cells with a mountain.
-        // MapDefinition represents that combination as mountain terrain plus a
-        // city record; unresolved marks remain city terrain for editor intent.
-        if (cell.terrain == MapTerrain::City && cell.mountain && resolvedCityIds_[i] >= 0)
-            definition.terrain.push_back(MapTerrain::Mountain);
-        else
-            definition.terrain.push_back(cell.terrain);
-    }
+    for (const MapEditorCell& cell : cells_) definition.terrain.push_back(cell.terrain);
     definition.cities = resolvedCities_;
+    // 未解析标记：只导出尚未被形状解析掉的标记格（升序、无重复）。
+    definition.cityMarks = unresolvedMarks_;
+    std::sort(definition.cityMarks.begin(), definition.cityMarks.end());
+    definition.cityMarks.erase(
+        std::unique(definition.cityMarks.begin(), definition.cityMarks.end()),
+        definition.cityMarks.end());
     definition.rivers = rivers_;  // 恒为合法河（画河判合法 + 改海连带删除）
     return definition;
 }

@@ -6,6 +6,7 @@
 
 #include "core/MathUtil.h"
 #include "core/Simulation.h"
+#include "world/TerrainRules.h"
 
 namespace lw {
 
@@ -34,25 +35,24 @@ entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int fac
 
     // 速度链（§2.2）：base × 势力速度增益（P7 改读 mods，含原 speedMultAll/pioneerSpeedMult）
     // × 类型乘数。基线 mods.speedMult=1.0 → ×1.0 恒等，行为不变。
-    double speed = cfg.army.baseSpeed;
-    speed *= sim.faction(factionId).mods.speedMult[static_cast<size_t>(type)];
-    speed *= cfg.units[static_cast<int>(type)].speedMult;
+    // 无地形速度（地形系统 §3.2）：出生时按实际出生格初始化，含兵种/势力/科技。
+    double baseSpeed = cfg.army.baseSpeed;
+    baseSpeed *= sim.faction(factionId).mods.speedMult[static_cast<size_t>(type)];
+    baseSpeed *= cfg.units[static_cast<int>(type)].speedMult;
 
     const double size = cfg.army.baseSize * cfg.units[static_cast<int>(type)].sizeMult;
 
-    // 出生在山格（P5：山城等）→ 直接处于山地，速度按山地系数缩放（与 moveArmy 语义自洽）。
-    // 细节改进：开拓兵在山地不减速 → 出生在山也不缩放。不消耗 RNG；现有地图无山 → 基线行为不变。
-    // 全密铺统一：按格下标判定山（floor 坐标在六/三角下取错格）。
+    // 出生地形因子：按出生格（山城/沼泽城等）统一走 terrainSpeedFactor，不另写倍率。
     const int spawnIdx = sim.map().geom().worldToCell(x, y);
-    const bool spawnInMountain = spawnIdx >= 0 && sim.map().atIndex(spawnIdx).mountain;
-    if (spawnInMountain && slowsInMountain(cfg, static_cast<int>(type)))
-        speed *= cfg.terrain.mountainSpeedMult;
+    const MapTerrain spawnTerrain =
+        spawnIdx >= 0 ? sim.map().atIndex(spawnIdx).terrain : MapTerrain::Land;
+    const double speed =
+        baseSpeed * terrainSpeedFactor(cfg, static_cast<int>(type), spawnTerrain, baseSpeed);
 
     reg.emplace<comp::Position>(e, x, y);
     reg.emplace<comp::Velocity>(e, angle);
     reg.emplace<comp::Speed>(e, speed);
-    reg.emplace<comp::OnLand>(e, true);
-    reg.emplace<comp::MountainState>(e, spawnInMountain);
+    reg.emplace<comp::BaseSpeed>(e, baseSpeed);
     reg.emplace<comp::FactionId>(e, factionId);
     reg.emplace<comp::UnitType>(e, type);
     reg.emplace<comp::Collider>(e, size);
@@ -84,12 +84,6 @@ entt::entity SpawnSystem::spawnWeaponProjectile(Simulation& sim, double x, doubl
     auto& reg = sim.registry();
     entt::entity e = sim.createEntity();  // 单调 id
 
-    // 子弹出生在山格（发射者山内开火）→ inMountain=true（山地留存惩罚；陆→山仍会消失）。
-    // 全密铺统一：按格下标判定山。
-    const Map& map = sim.map();
-    const int inMountainCell = map.geom().worldToCell(x, y);
-    const bool inMountain = inMountainCell >= 0 && map.atIndex(inMountainCell).mountain;
-
     reg.emplace<comp::Position>(e, x, y);
     reg.emplace<comp::CombatEntity>(e);
     reg.emplace<comp::Velocity>(e, angle);
@@ -98,7 +92,7 @@ entt::entity SpawnSystem::spawnWeaponProjectile(Simulation& sim, double x, doubl
     reg.emplace<comp::UnitType>(e, visualType);
     reg.emplace<comp::Collider>(e, weapon.bulletSize);
     reg.emplace<comp::Projectile>(
-        e, comp::Projectile{weapon.bulletLifespanTicks, inMountain, sourceCategory});
+        e, comp::Projectile{static_cast<double>(weapon.bulletLifespanTicks), sourceCategory});
     return e;
 }
 

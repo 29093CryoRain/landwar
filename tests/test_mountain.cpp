@@ -33,18 +33,17 @@ TEST(Mountain, BaselineMapHasZeroMountains) {
     Config cfg = lwtest::loadCfg();
     Map map;
     map.configure(cfg.map);
-    map.setTerrain(cfg.terrain);
     MapDefinition definition;
     definition.cols = map.width();
     definition.rows = map.height();
     definition.tiling = map.tiling();
-    definition.terrain.assign(static_cast<std::size_t>(map.cellCount()), MapTerrain::Land);
+    definition.terrain.assign(static_cast<std::size_t>(map.cellCount()), lw::MapTerrain::Land);
     std::string error;
     ASSERT_TRUE(map.loadFromDefinition(definition, &error)) << error;
     int mountains = 0;
     for (int y = 0; y < map.height(); ++y)
         for (int x = 0; x < map.width(); ++x)
-            if (lwtest::atXY(map, x, y).mountain) ++mountains;
+            if (lwtest::cellIsMountain(lwtest::atXY(map, x, y))) ++mountains;
     EXPECT_EQ(mountains, 0);
 }
 
@@ -61,60 +60,13 @@ TEST(Mountain, DemoMapFlagsExactlyPaintedCells) {
     int mtn = 0;
     for (int y = 0; y < map.height(); ++y)
         for (int x = 0; x < map.width(); ++x)
-            if (lwtest::atXY(map, x, y).mountain) ++mtn;
+            if (lwtest::cellIsMountain(lwtest::atXY(map, x, y))) ++mtn;
     EXPECT_EQ(mtn, 3);
-    EXPECT_TRUE(lwtest::atXY(map, 50, 50).mountain);
-    EXPECT_TRUE(lwtest::atXY(map, 30, 80).mountain);
-    EXPECT_TRUE(lwtest::atXY(map, 80, 30).mountain);
-    EXPECT_FALSE(lwtest::atXY(map, 0, 0).mountain);  // 海
-    EXPECT_FALSE(lwtest::atXY(map, 60, 60).mountain);  // 普通陆
-}
-
-TEST(Mountain, CoastCorrectionClearsSeaAdjacent) {
-    // 手工建 3×3：中心是山，但右上角是海 → 8 邻域含海 → 中心清为普通陆。
-    Config cfg = lwtest::loadCfg();
-    cfg.map.width = 3;
-    cfg.map.height = 3;
-    Map map;
-    map.configure(cfg.map);
-    map.setTerrain(cfg.terrain);
-    for (int y = 0; y < 3; ++y)
-        for (int x = 0; x < 3; ++x) lwtest::atXY(map, x, y).land = true;
-    lwtest::atXY(map, 1, 2).land = false;         // 右上角海（邻居中心 (1,1)）
-    lwtest::atXY(map, 1, 1).mountain = true;      // 邻海 → 待清
-    lwtest::atXY(map, 2, 0).mountain = true;      // 内陆山 → 保留
-    map.correctMountainCoast();
-    EXPECT_FALSE(lwtest::atXY(map, 1, 1).mountain);  // 邻海清除
-    EXPECT_TRUE(lwtest::atXY(map, 2, 0).mountain);   // 内陆保留
-}
-
-TEST(Mountain, TiledCoastCorrectionClearsPointAdjacentMountain) {
-    Config cfg = lwtest::loadCfg();
-    cfg.map.tiling = "tri";
-    cfg.map.width = 12;
-    cfg.map.height = 12;
-    Map map;
-    map.configure(cfg.map);
-    map.setTerrain(cfg.terrain);
-    for (int idx = 0; idx < map.cellCount(); ++idx) map.atIndex(idx).land = true;
-
-    const int mountain = map.geom().cellIndexAt(3, 3, 0);  // interior upward triangle
-    int sea = -1;
-    for (int k = 0; k < map.geom().pointNeighborCount(mountain); ++k) {
-        const int candidate = map.geom().pointNeighbor(mountain, k);
-        bool edgeNeighbor = false;
-        for (int ek = 0; ek < map.geom().neighborCount(mountain); ++ek)
-            if (map.geom().neighbor(mountain, ek) == candidate) edgeNeighbor = true;
-        if (candidate >= 0 && !edgeNeighbor) {
-            sea = candidate;
-            break;
-        }
-    }
-    ASSERT_GE(sea, 0);
-    map.atIndex(mountain).mountain = true;
-    map.atIndex(sea).land = false;
-    map.correctMountainCoast();
-    EXPECT_FALSE(map.atIndex(mountain).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(map, 50, 50)));
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(map, 30, 80)));
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(map, 80, 30)));
+    EXPECT_FALSE(lwtest::cellIsMountain(lwtest::atXY(map, 0, 0)));  // 海
+    EXPECT_FALSE(lwtest::cellIsMountain(lwtest::atXY(map, 60, 60)));  // 普通陆
 }
 
 // ---- Native terrain records ----
@@ -128,7 +80,6 @@ struct TinyMap {
         cfg.map.width = w;
         cfg.map.height = h;
         map.configure(cfg.map);
-        map.setTerrain(cfg.terrain);
     }
     void write(const std::vector<std::array<int, 3>>& px) {
         MapDefinition definition;
@@ -139,8 +90,8 @@ struct TinyMap {
             const auto& color = px[i];
             const bool sea = color[0] < 32 || color[1] < 32 || color[2] < 32;
             const bool mountain = !sea && color[0] >= 128;
-            definition.terrain.push_back(sea ? MapTerrain::Sea
-                                             : mountain ? MapTerrain::Mountain : MapTerrain::Land);
+            definition.terrain.push_back(sea ? lw::MapTerrain::Sea
+                                             : mountain ? lw::MapTerrain::Mountain : lw::MapTerrain::Land);
             if (!sea && color[1] > 128) definition.cities.push_back({1.0, static_cast<int>(i), 0});
         }
         ASSERT_TRUE(definition.saveToFile(lwtest::testArtifactPath("tiny_map.landmap")));
@@ -157,9 +108,9 @@ TEST(MountainEnc, SeaWhenAnyChannelBelow32) {
     t.write({std::array<int, 3>{0, 0, 0}, std::array<int, 3>{31, 200, 200},
              std::array<int, 3>{255, 0, 255}});
     t.load();
-    EXPECT_FALSE(lwtest::atXY(t.map, 0, 0).land);
-    EXPECT_FALSE(lwtest::atXY(t.map, 1, 0).land);  // min=31 <32
-    EXPECT_FALSE(lwtest::atXY(t.map, 2, 0).land);  // min=0 <32
+    EXPECT_FALSE(lwtest::cellIsLand(lwtest::atXY(t.map, 0, 0)));
+    EXPECT_FALSE(lwtest::cellIsLand(lwtest::atXY(t.map, 1, 0)));  // min=31 <32
+    EXPECT_FALSE(lwtest::cellIsLand(lwtest::atXY(t.map, 2, 0)));  // min=0 <32
     EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).cityId == -1);
 }
 
@@ -168,8 +119,8 @@ TEST(MountainEnc, MountainProbabilityFromRChannel) {
     t.rng.results = {true};  // 山骰=true（当前每陆格仅一骰：山；城许可为确定性 ramp(G)>0）
     t.write({std::array<int, 3>{255, 32, 32}});  // r=255 → p_mtn=1；g=32 → 城许可 false
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).land);
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).mountain);
+    EXPECT_TRUE(lwtest::cellIsLand(lwtest::atXY(t.map, 0, 0)));
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
     EXPECT_FALSE(lwtest::atXY(t.map, 0, 0).cityId >= 0);
 }
 
@@ -178,9 +129,9 @@ TEST(MountainEnc, CityProbabilityFromGChannel) {
     t.rng.results = {false};  // 山骰=false；城许可由 ramp(G) 决定（确定性，非骰）
     t.write({std::array<int, 3>{32, 255, 32}});  // g=255 → 城许可 true；r=32 → p_mtn=0
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).land);
+    EXPECT_TRUE(lwtest::cellIsLand(lwtest::atXY(t.map, 0, 0)));
     EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).cityId >= 0);
-    EXPECT_FALSE(lwtest::atXY(t.map, 0, 0).mountain);
+    EXPECT_FALSE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
 }
 
 TEST(MountainEnc, MountainAndCityCoexist) {
@@ -188,7 +139,7 @@ TEST(MountainEnc, MountainAndCityCoexist) {
     t.rng.results = {true, true};  // 两骰独立 → 山+城同格
     t.write({std::array<int, 3>{255, 255, 32}});
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
     EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).cityId >= 0);
 }
 
@@ -198,10 +149,10 @@ TEST(MountainEnc, BChannelIdleButPartOfSeaRule) {
     t.rng.results = {false, false};  // (0,0) 陆格：城/山均 false
     t.write({std::array<int, 3>{32, 32, 255}, std::array<int, 3>{32, 32, 31}});
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).land);
-    EXPECT_FALSE(lwtest::atXY(t.map, 0, 0).mountain);
+    EXPECT_TRUE(lwtest::cellIsLand(lwtest::atXY(t.map, 0, 0)));
+    EXPECT_FALSE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
     EXPECT_FALSE(lwtest::atXY(t.map, 0, 0).cityId >= 0);
-    EXPECT_FALSE(lwtest::atXY(t.map, 1, 0).land);  // b=31 <32 → 海
+    EXPECT_FALSE(lwtest::cellIsLand(lwtest::atXY(t.map, 1, 0)));  // b=31 <32 → 海
 }
 
 TEST(MountainEnc, FractionalRampConsumesRng) {
@@ -210,12 +161,12 @@ TEST(MountainEnc, FractionalRampConsumesRng) {
     t.rng.results = {true};   // retained fixture field; native terrain is exact
     t.write({std::array<int, 3>{200, 32, 32}});
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
     EXPECT_FALSE(lwtest::atXY(t.map, 0, 0).cityId >= 0);
     // 另一个中等概率没抽中：
     t.rng.results = {false, false};
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
 }
 
 TEST(MountainEnc, NativeLoadPreservesExactMountainRecords) {
@@ -228,9 +179,9 @@ TEST(MountainEnc, NativeLoadPreservesExactMountainRecords) {
     t.rng.results = {true, true, true, true, true, true, true, true};
     t.write({M, S, P, P, P, P, P, P, M});
     t.load();
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).mountain);
-    EXPECT_TRUE(lwtest::atXY(t.map, 0, 0).land);
-    EXPECT_TRUE(lwtest::atXY(t.map, 2, 2).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(t.map, 0, 0)));
+    EXPECT_TRUE(lwtest::cellIsLand(lwtest::atXY(t.map, 0, 0)));
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(t.map, 2, 2)));
 }
 
 // ---- 移动（复刻 test_army.cpp TestWorld 模式，含 inMountain）----
@@ -251,7 +202,6 @@ struct MountainWorld {
         cfg.map.width = width;
         cfg.map.height = height;
         map.configure(cfg.map);
-        map.setTerrain(cfg.terrain);
         factions.resize(static_cast<size_t>(kFactionTotal));
         for (int id = 0; id < kFactionTotal; ++id)
             factions[static_cast<size_t>(id)].initFromDef(cfg.factions[static_cast<size_t>(id)], cfg);
@@ -268,9 +218,13 @@ entt::entity addArmy(MountainWorld& w, double x, double y, int fid, ArmyType typ
     auto e = w.reg.create();
     w.reg.emplace<comp::Position>(e, x, y);
     w.reg.emplace<comp::Velocity>(e, angle);
+    // 测试辅助：按传入的 onland/inMountain 反推无地形速度（实际速度 = base × 地形因子）。
+    double base = speed;
+    if (!onland) base = speed / w.cfg.sea.seaSpeedMult;
+    else if (inMountain && slowsInMountain(w.cfg, static_cast<int>(type)))
+        base = speed / w.cfg.terrain.mountain.speedMult;
     w.reg.emplace<comp::Speed>(e, speed);
-    w.reg.emplace<comp::OnLand>(e, onland);
-    w.reg.emplace<comp::MountainState>(e, inMountain);
+    w.reg.emplace<comp::BaseSpeed>(e, base);
     w.reg.emplace<comp::FactionId>(e, fid);
     w.reg.emplace<comp::UnitType>(e, type);
     w.reg.emplace<comp::Collider>(e, 1.1);
@@ -285,31 +239,31 @@ void moveOnce(MountainWorld& w, entt::entity e) {
 
 TEST(MountainMove, EnterMountainSlowsAndKeepsState) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;   // 己方平地
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;   // 己方山（避免征服分支干扰）
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {true};  // 进山成功
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.15);  // ×0.5
     EXPECT_NEAR(w.reg.get<comp::Position>(e).x, 2.1, 1e-9);  // 剩余步长减半后继续入山
 }
 
 TEST(MountainMove, EnterMountainFailsBounces) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {false};  // 进山失败 → 水平反弹，不攻占
     moveOnce(w, e);
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);  // 未减速
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, kPi, 0.02);  // 反弹 + 随机小偏置
     EXPECT_EQ(lwtest::atXY(w.map, 2, 1).belongi, 1);  // 未占领目标山格（仍己方，未触发征服）
@@ -317,102 +271,102 @@ TEST(MountainMove, EnterMountainFailsBounces) {
 
 TEST(MountainMove, LeaveMountainRestoresSpeed) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 1;  // 平地目标
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, true, /*inMountain=*/true);
     moveOnce(w, e);  // 离开山地 → 速度复原
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);  // /0.5
 }
 
 TEST(MountainMove, SeaToMountainLandingEntersMountain) {
     MountainWorld w;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, false);  // 海上
     w.rng.results = {true};  // 山地骰通过 → 登陆进山
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);   // 登陆到山 → 进山
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));   // 登陆到山 → 进山
     EXPECT_NEAR(w.reg.get<comp::Speed>(e).value, 0.15, 1e-9);    // 登陆/0.5 再进山×0.5 = 海速
 }
 
 TEST(MountainMove, SeaToMountainLandingBounces) {
     // 细节改进：海→山（不管当前格）也掷山地阻挡；失败 → 反弹留海、不登陆。
     MountainWorld w;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, false);  // 海上
     w.rng.results = {false};  // 山地阻挡 → 反弹
     moveOnce(w, e);
-    EXPECT_FALSE(w.reg.get<comp::OnLand>(e).value);   // 未登陆
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_FALSE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));   // 未登陆
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, kPi, 0.02);  // 反弹 + 随机小偏置
 }
 
 TEST(MountainMove, MountainToMountainBounces) {
     // 细节改进：山→山（不管当前格）也掷山地阻挡；失败 → 反弹（留在原地山地）。
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
-    lwtest::atXY(w.map, 1, 1).mountain = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, true, /*inMountain=*/true);
     w.rng.results = {false};  // 山地阻挡 → 反弹
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);   // 仍留在山地
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));   // 仍留在山地
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, kPi, 0.02);  // 反弹
 }
 
 TEST(MountainMove, MountainToSeaFailedLandingKeepsMountainState) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
-    lwtest::atXY(w.map, 1, 1).mountain = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, true,
                      /*inMountain=*/true);
     w.rng.results = {false};  // 下海失败 → 反弹回原山地格
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.15);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
 }
 
 TEST(MountainMove, MountainToEnemyPlainBounceKeepsMountainState) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
-    lwtest::atXY(w.map, 1, 1).mountain = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, true,
                      /*inMountain=*/true);
     w.rng.results = {true};  // 敌方领土反弹
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.15);
     EXPECT_EQ(lwtest::atXY(w.map, 2, 1).belongi, 1);  // 征服副作用仍保留
 }
 
 TEST(MountainMove, PlainToEnemyMountainBounceKeepsPlainState) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {true, true};  // 进山通过，敌方反弹
     moveOnce(w, e);
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);
     EXPECT_EQ(lwtest::atXY(w.map, 2, 1).belongi, 1);  // 征服副作用仍保留
 }
@@ -420,16 +374,16 @@ TEST(MountainMove, PlainToEnemyMountainBounceKeepsPlainState) {
 TEST(MountainMove, MountainToMountainPasses) {
     // 山→山 山地骰通过 → 继续前进，状态不变（已在山地不重复减速）。
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
-    lwtest::atXY(w.map, 1, 1).mountain = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, true, /*inMountain=*/true);
     w.rng.results = {true};  // 山地骰通过
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, 0.0, 1e-9);
     EXPECT_GT(w.reg.get<comp::Position>(e).x, 2.0);  // 越过边界进入新山格
 }
@@ -437,15 +391,15 @@ TEST(MountainMove, MountainToMountainPasses) {
 TEST(MountainMove, PioneerMountainNoSlow) {
     // 细节改进：开拓兵在山地不减速（进山 inMountain=true 但速度不变）。
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::pioneer, 0.0, 0.3, true);
     w.rng.results = {true};  // 进山成功
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);  // 开拓不减速
 }
 
@@ -460,16 +414,16 @@ TEST(MountainMove, PioneerMountainEnterChanceHigher) {
 TEST(MountainMove, VanguardCrossesEnemyMountainBothPass) {
     // 敌方+山地：先锋两骰（山地 + 敌方反弹）独立且都通过 → 不反弹、进入并征服。
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::vanguard, 0.0, 0.3, true);
     w.rng.results = {true, false};  // 山地骰过 + 敌方反弹不中 → 进入
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_EQ(lwtest::atXY(w.map, 2, 1).belongi, 1);   // 征服目标格
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, 0.0, 1e-9);  // 不反弹
 }
@@ -477,10 +431,10 @@ TEST(MountainMove, VanguardCrossesEnemyMountainBothPass) {
 TEST(MountainMove, NormalAlwaysBouncesOnEnemyMountain) {
     // 敌方+山地：非先锋（bounceMult=1.0）敌方阻挡必然反弹——用真实 Rng 验证（chance(1.0) 恒真）。
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
@@ -493,14 +447,14 @@ TEST(MountainMove, NormalAlwaysBouncesOnEnemyMountain) {
 
 TEST(MountainMove, MountainToSeaRestoresBeforeGoingSea) {
     MountainWorld w;
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
     // (2,1) 默认海
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, true, /*inMountain=*/true);
     w.rng.results = {true};  // 下海成功
     moveOnce(w, e);
-    EXPECT_FALSE(w.reg.get<comp::OnLand>(e).value);
-    EXPECT_FALSE(w.reg.get<comp::MountainState>(e).inMountain);  // 出山
+    EXPECT_FALSE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
+    EXPECT_FALSE(lwtest::armyInMountain(w.map, w.reg.get<comp::Position>(e)));  // 出山
     EXPECT_NEAR(w.reg.get<comp::Speed>(e).value, 0.15, 1e-9);    // 复原0.3 再 /0.5 = 0.15
 }
 
@@ -514,12 +468,12 @@ TEST(MountainMove, SpawnInMountainScalesSpeed) {
     Simulation sim(cfg, 7);
     ASSERT_TRUE(sim.init());
     const int mx = 52, my = 47;
-    EXPECT_TRUE(lwtest::atXY(sim.map(), mx, my).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(lwtest::atXY(sim.map(), mx, my)));
     auto e = SpawnSystem::spawnArmy(sim, mx + 0.5, my + 0.5, 1, ArmyType::normal);
     ASSERT_TRUE(e != entt::null);
-    EXPECT_TRUE(sim.registry().get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(sim.map(), sim.registry().get<comp::Position>(e)));
     EXPECT_NEAR(sim.registry().get<comp::Speed>(e).value,
-                cfg.army.baseSpeed * cfg.terrain.mountainSpeedMult, 1e-12);
+                cfg.army.baseSpeed * cfg.terrain.mountain.speedMult, 1e-12);
 }
 
 TEST(MountainMove, PioneerSpawnInMountainNotSlowed) {
@@ -532,7 +486,7 @@ TEST(MountainMove, PioneerSpawnInMountainNotSlowed) {
     ASSERT_TRUE(sim.init());
     auto e = SpawnSystem::spawnArmy(sim, 52 + 0.5, 47 + 0.5, 1, ArmyType::pioneer);
     ASSERT_TRUE(e != entt::null);
-    EXPECT_TRUE(sim.registry().get<comp::MountainState>(e).inMountain);
+    EXPECT_TRUE(lwtest::armyInMountain(sim.map(), sim.registry().get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(sim.registry().get<comp::Speed>(e).value, cfg.army.baseSpeed);  // 未减速
 }
 

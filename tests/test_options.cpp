@@ -171,9 +171,9 @@ TEST(OptionsSim, DisabledFactionHasNoCapitalAndStaysNeutral) {
     // 陆地总数由地图决定，与势力列表无关。
     int landA = 0, landB = 0;
     for (int i = 0; i < a.map().cellCount(); ++i)
-        if (a.map().atIndex(i).land) ++landA;
+        if (lwtest::cellIsLand(a.map().atIndex(i))) ++landA;
     for (int i = 0; i < b.map().cellCount(); ++i)
-        if (b.map().atIndex(i).land) ++landB;
+        if (lwtest::cellIsLand(b.map().atIndex(i))) ++landB;
     EXPECT_EQ(landA, landB);
     EXPECT_GE(a.map().totalCities(), a.map().capitalCount());
     EXPECT_GE(b.map().totalCities(), b.map().capitalCount());

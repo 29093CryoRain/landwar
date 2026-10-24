@@ -1,6 +1,8 @@
 // TechSystem.cpp — 科技系统实现（开发计划 P8，思路"科技细节"节为准）。
 #include "sim/systems/TechSystem.h"
 
+#include "world/TerrainRules.h"
+
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -42,8 +44,9 @@ std::vector<int> sampleCandidates(Simulation& sim, Faction& f, const Config& cfg
     return candidates;
 }
 
-// 行军重缩放：该级含 UnitSpeedAdd 时，把涉及兵种（param<0 → 全兵）的现有兵（非子弹）Speed
-// × (新/旧 mods) 一次；同兵种多条只缩放一次。不消耗 RNG；无速度效果时零遍历。
+// 行军重缩放（地形系统 §3.2）：该级含 UnitSpeedAdd 时，把涉及兵种（param<0 → 全兵）的现有兵
+// 的**无地形速度** × (新/旧 mods)，随后立即用当前地形重算 Speed（慢兵在沼泽内跨过阈值时
+// 立刻改用快档；不通过"除旧倍率"恢复）。同兵种多条只缩放一次。不消耗 RNG。
 void rescaleExistingArmySpeed(Simulation& sim, int factionId,
                               const std::vector<Config::Tech::Level>& levelBuffs,
                               const FactionMods& oldMods) {
@@ -67,11 +70,21 @@ void rescaleExistingArmySpeed(Simulation& sim, int factionId,
         if (oldM <= 0.0) continue;
         const double ratio = newM / oldM;
         if (ratio == 1.0) continue;
-        for (auto e : reg.view<comp::FactionId, comp::UnitType, comp::Speed>()) {
+        for (auto e : reg.view<comp::FactionId, comp::UnitType, comp::Speed,
+                              comp::BaseSpeed, comp::Position>()) {
             if (reg.all_of<comp::Projectile>(e)) continue;  // 子弹不受行军
             if (reg.get<comp::FactionId>(e).value != factionId) continue;
             if (static_cast<int>(reg.get<comp::UnitType>(e).type) != t) continue;
-            reg.get<comp::Speed>(e).value *= ratio;
+            auto& base = reg.get<comp::BaseSpeed>(e);
+            base.value *= ratio;
+            const auto& pos = reg.get<comp::Position>(e);
+            const int cell = sim.map().geom().worldToCell(pos.x, pos.y);
+            const MapTerrain terrain =
+                cell >= 0 ? sim.map().atIndex(cell).terrain : MapTerrain::Land;
+            reg.get<comp::Speed>(e).value =
+                base.value
+                * terrainSpeedFactor(sim.config(), static_cast<int>(reg.get<comp::UnitType>(e).type),
+                                     terrain, base.value);
         }
     }
 }

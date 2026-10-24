@@ -16,6 +16,36 @@
 
 namespace {
 
+TEST(MapGen, MountainConfigurationChangesShapeAndNoiseChangesCoast) {
+    const lw::MapGenParams params{64, 64, 0.4, 0.15, 0.0};
+    lw::Config::Map base;
+    lw::MapDefinition original, ridge, smooth, scale;
+    ASSERT_TRUE(lw::MapGenerator::generate(42, params, original, {}, {}, base));
+    auto changed = base;
+    changed.mountainGen.ridgeWeight = 0.0;
+    ASSERT_TRUE(lw::MapGenerator::generate(42, params, ridge, {}, {}, changed));
+    EXPECT_NE(original.terrain, ridge.terrain);
+    EXPECT_EQ(std::count(original.terrain.begin(), original.terrain.end(), lw::MapTerrain::Mountain),
+              std::count(ridge.terrain.begin(), ridge.terrain.end(), lw::MapTerrain::Mountain));
+    for (std::size_t i = 0; i < original.terrain.size(); ++i)
+        EXPECT_EQ(original.terrain[i] == lw::MapTerrain::Sea,
+                  ridge.terrain[i] == lw::MapTerrain::Sea);
+    changed = base;
+    changed.mountainGen.ridgeSmoothPasses = 3;
+    ASSERT_TRUE(lw::MapGenerator::generate(42, params, smooth, {}, {}, changed));
+    EXPECT_NE(original.terrain, smooth.terrain);
+    changed = base;
+    changed.noiseGen.featureCount = 3.0;
+    ASSERT_TRUE(lw::MapGenerator::generate(42, params, scale, {}, {}, changed));
+    int coastChanges = 0;
+    for (std::size_t i = 0; i < original.terrain.size(); ++i)
+        coastChanges += (original.terrain[i] == lw::MapTerrain::Sea)
+                        != (scale.terrain[i] == lw::MapTerrain::Sea);
+    EXPECT_GT(coastChanges, 100);
+    EXPECT_NE(lw::MapGenerator::defaultPath(42, params, {}, base),
+              lw::MapGenerator::defaultPath(42, params, {}, changed));
+}
+
 TEST(MapGen, SameSeedProducesIdenticalNativeDefinition) {
     const lw::Config cfg = lwtest::loadCfg();
     const lw::MapGenParams params{48, 40, 0.35, 0.08, 0.03};
@@ -64,15 +94,14 @@ TEST(MapGen, GeneratedDefinitionLoadsWithExactTerrain) {
     mapConfig.tiling = lw::tilingName(definition.tiling);
     lw::Map map;
     map.configure(mapConfig);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     ASSERT_TRUE(map.loadFromDefinition(definition));
     ASSERT_EQ(map.cellCount(), static_cast<int>(definition.terrain.size()));
     ASSERT_EQ(map.cityCount(), static_cast<int>(definition.cities.size()));
     for (int idx = 0; idx < map.cellCount(); ++idx) {
         const auto terrain = definition.terrain[static_cast<std::size_t>(idx)];
-        EXPECT_EQ(map.atIndex(idx).land, terrain != lw::MapTerrain::Sea);
-        EXPECT_EQ(map.atIndex(idx).mountain, terrain == lw::MapTerrain::Mountain);
+        EXPECT_EQ(lwtest::cellIsLand(map.atIndex(idx)), terrain != lw::MapTerrain::Sea);
+        EXPECT_EQ(lwtest::cellIsMountain(map.atIndex(idx)), terrain == lw::MapTerrain::Mountain);
     }
 }
 
@@ -186,7 +215,7 @@ void expectRiverInvariants(const lw::MapDefinition& definition) {
 }
 
 lw::MapGenParams riverParams(lw::TilingType tiling, double density) {
-    lw::MapGenParams params{56, 48, 0.35, 0.10, 0.02, density, 0.3, false, tiling};
+    lw::MapGenParams params{56, 48, 0.35, 0.10, 0.02, density, 0.0, false, tiling};
     return params;
 }
 
@@ -225,7 +254,7 @@ TEST(MapGen, RiverDensityZeroProducesNoRiversAndKeepsTerrainAndCities) {
         std::string signature;
         signature.reserve(static_cast<std::size_t>(map.cellCount()));
         for (int i = 0; i < map.cellCount(); ++i)
-            signature.push_back(map.atIndex(i).land ? 'L' : 'S');
+            signature.push_back(lwtest::cellIsLand(map.atIndex(i)) ? 'L' : 'S');
         return signature;
     };
     const lw::MapGenParams withRivers = riverParams(lw::TilingType::Square, 0.02);
@@ -365,7 +394,7 @@ TEST(MapGen, MountainSourceWeightAdaptsToMountainDensity) {
 //（否则山图标不画、进格不掷山骰，河源看起来凭空出现在城格上）。
 TEST(MapGen, MountainCityKeepsMountainTerrainAndRuntimeFlag) {
     const lw::Config cfg = lwtest::loadCfg();
-    lw::MapGenParams plain{105, 95, 0.46, 0.10, 0.0, 0.02, 0.3, false, lw::TilingType::Square};
+    lw::MapGenParams plain{105, 95, 0.46, 0.10, 0.0, 0.02, 0.0, false, lw::TilingType::Square};
     lw::MapGenParams withCities = plain;
     withCities.cityDensity = 0.02;
     lw::MapDefinition base, city;
@@ -373,12 +402,8 @@ TEST(MapGen, MountainCityKeepsMountainTerrainAndRuntimeFlag) {
     ASSERT_TRUE(lw::MapGenerator::generate(42, withCities, city, cfg.city, cfg.river.gen));
     ASSERT_EQ(base.terrain.size(), city.terrain.size());
 
-    // 山是只增不减的：每个生成时的山格在成品里仍是 Mountain（城格也不例外）。
-    for (std::size_t i = 0; i < base.terrain.size(); ++i) {
-        if (base.terrain[i] == lw::MapTerrain::Mountain) {
-            ASSERT_EQ(city.terrain[i], lw::MapTerrain::Mountain) << "cell " << i;
-        }
-    }
+    // 城市是覆盖层：生成城市不改变任何地形码（山城/沼泽城仍保留原地形）。
+    EXPECT_EQ(city.terrain, base.terrain);
 
     lw::Map map;
     map.configureCanonical(city.tiling, city.cols, city.rows);
@@ -391,15 +416,15 @@ TEST(MapGen, MountainCityKeepsMountainTerrainAndRuntimeFlag) {
         if (map.atIndex(i).cityId < 0) continue;
         ++cityCells;
         const bool wasMountain = base.terrain[static_cast<std::size_t>(i)] == lw::MapTerrain::Mountain;
-        EXPECT_EQ(map.atIndex(i).mountain, wasMountain) << "cell " << i;
+        EXPECT_EQ(lwtest::cellIsMountain(map.atIndex(i)), wasMountain) << "cell " << i;
         EXPECT_EQ(city.terrain[static_cast<std::size_t>(i)],
-                  wasMountain ? lw::MapTerrain::Mountain : lw::MapTerrain::City)
+                  base.terrain[static_cast<std::size_t>(i)])
             << "cell " << i;
         if (wasMountain) ++mountainCities; else ++plainCities;
     }
     EXPECT_GT(cityCells, 0);
     EXPECT_GT(mountainCities, 0) << "该参数组合应产生山城（否则用例没覆盖到组合）";
-    EXPECT_GT(plainCities, 0) << "非山城格仍应写 City（没有把城全写成山）";
+    EXPECT_GT(plainCities, 0) << "非山城格仍应保留普通地形（没有把城全写成山）";
 }
 
 TEST(MapGen, RiversAreDeterministicAndSeedDependent) {
@@ -638,7 +663,7 @@ TEST(MapGen, SeaRatioIsExactCellCountQuantile) {
          {lw::TilingType::Square, lw::TilingType::Arch31212, lw::TilingType::Laves31212,
           lw::TilingType::Arch4612}) {
         for (const double sea : {0.30, 0.45, 0.60}) {
-            lw::MapGenParams params{64, 64, sea, 0.10, 0.0, 0.0, 0.3, /*forceCoast=*/false, tiling};
+            lw::MapGenParams params{64, 64, sea, 0.10, 0.0, 0.0, 0.0, /*forceCoast=*/false, tiling};
             lw::MapDefinition definition;
             ASSERT_TRUE(lw::MapGenerator::generate(42, params, definition, cfg.city, cfg.river.gen))
                 << lw::tilingName(tiling);
@@ -675,7 +700,7 @@ TEST(MapGen, TerrainSpecksStayRareAcrossTilings) {
         for (const double sea : {0.30, 0.45}) {
             for (const bool forceCoast : {false, true}) {
                 for (const std::uint32_t seed : {1u, 42u}) {
-                    lw::MapGenParams params{64, 64, sea, 0.12, 0.0, 0.0, 0.3, forceCoast, tiling};
+                    lw::MapGenParams params{64, 64, sea, 0.12, 0.0, 0.0, 0.0, forceCoast, tiling};
                     lw::MapDefinition definition;
                     ASSERT_TRUE(lw::MapGenerator::generate(seed, params, definition, cfg.city,
                                                            cfg.river.gen))

@@ -46,11 +46,12 @@ public:
     static double chooseTurnTowerFacing(const Map& map, const std::vector<Faction>& factions,
                                         const Config& cfg, const Faction& faction, int cellIndex,
                                         Rng& rng);
-    // 沿 direction 模拟一颗武器子弹经过的敌格数（规格 §8.3 的模拟：直线飞行、山地寿命惩罚、
-    // 撞山消失、山地外不减速；**忽略**抖动与命中）。
+    // 沿 direction 模拟一颗武器子弹经过的敌格数（规格 §8.3：读取实际弹速与寿命，走与
+    // ProjectileSystem 相同的 ProjectileTraversal；**忽略**抖动与命中）。
     static int countEnemyCellsOnPath(const Map& map, const std::vector<Faction>& factions,
                                      const Config& cfg, const Faction& faction, int cellIndex,
-                                     double directionRad, int lifespanTicks);
+                                     double directionRad, double bulletSpeed,
+                                     double lifespanTicks);
     // 沿 direction 逐格前进 maxSteps 格经过的敌格数（转向塔策略；遇海停止）。
     static int countEnemyCellsAlong(const Map& map, const std::vector<Faction>& factions,
                                     const Faction& faction, int cellIndex, double directionRad,

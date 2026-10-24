@@ -12,6 +12,7 @@
 #include "core/GameDefs.h"
 #include "core/Simulation.h"
 #include "sim/ConquestRules.h"
+#include "sim/ProjectileTraversal.h"
 #include "sim/systems/BuildingRules.h"
 
 namespace lw {
@@ -24,7 +25,7 @@ bool isEnemyCell(const Map& map, const std::vector<Faction>& factions, const Fac
                  int cellIndex) {
     if (cellIndex < 0 || cellIndex >= map.cellCount()) return false;
     const MapCell& cell = map.atIndex(cellIndex);
-    if (!cell.land) return false;
+    if (!isLandCell(cell)) return false;
     if (cell.belongi == self.id) return false;
     if (areAllied(factions, self.id, cell.belongi)) return false;
     return true;
@@ -88,32 +89,22 @@ std::vector<int> BuildingPlacement::samplePlaceableCells(const Map& map, const C
 int BuildingPlacement::countEnemyCellsOnPath(const Map& map, const std::vector<Faction>& factions,
                                              const Config& cfg, const Faction& faction,
                                              int cellIndex, double directionRad,
-                                             int lifespanTicks) {
-    // 模拟口径（规格 §8.3）：直线飞行、山地寿命惩罚、陆→山消失、山地外不减速；
-    // **忽略**抖动与命中。计数单位是"经过的格"（从所在地开始），山地格额外扣寿命。
-    // 说明：真实子弹的寿命按 tick 扣，这里按"经过的格数"扣（近似，规格允许"只算经过的格"）。
-    if (cellIndex < 0 || cellIndex >= map.cellCount()) return 0;
-    const TilingGeom& g = map.geom();
-    const int penalty = std::max(0, cfg.projectile.mountainLifespanPenalty);
-    int remaining = lifespanTicks;
-    int inMountain = map.atIndex(cellIndex).mountain ? 1 : 0;
-    int enemyCells = isEnemyCell(map, factions, faction, cellIndex) ? 1 : 0;
-    int current = cellIndex;
-    int prev = -1;
-    const int guard = std::max(1, lifespanTicks) + 8;  // 每格至少扣 1 → 寿命即格数上限
-    for (int step = 0; step < guard; ++step) {
-        if (inMountain != 0) remaining -= penalty;
-        remaining -= 1;
-        if (remaining <= 0) break;
-        const int next = stepTowards(g, current, directionRad, prev);
-        if (next < 0) break;  // 出界/撞地图边界：真实子弹此处也会 nudge 或销毁
-        prev = current;
-        current = next;
-        const MapCell& cell = map.atIndex(current);
-        if (cell.mountain && inMountain == 0) break;  // 陆→山：子弹消失
-        inMountain = cell.mountain ? 1 : 0;
-        if (isEnemyCell(map, factions, faction, current)) ++enemyCells;
-    }
+                                             double bulletSpeed, double lifespanTicks) {
+    // 与真实子弹共用 ProjectileTraversal：直线飞行、按实际弹速与地形寿命消耗推进；
+    // 非山→山在边界消失。AI 忽略抖动与命中（规格 §8.3 允许）。
+    if (cellIndex < 0 || cellIndex >= map.cellCount() || !(bulletSpeed > 0.0)
+        || !(lifespanTicks > 0.0))
+        return 0;
+    double x = 0.0, y = 0.0;
+    map.cellCenter(cellIndex, x, y);
+    int enemyCells = 0;
+    const auto onEnter = [&](int cell) {
+        if (isEnemyCell(map, factions, faction, cell)) ++enemyCells;
+        return true;
+    };
+    const auto onFinish = [](double, double) { return true; };
+    traverseProjectile(map, cfg, x, y, directionRad, bulletSpeed, lifespanTicks, onEnter,
+                       onFinish);
     return enemyCells;
 }
 
@@ -130,7 +121,7 @@ int BuildingPlacement::countEnemyCellsAlong(const Map& map, const std::vector<Fa
         if (next < 0) break;  // 到边界/无路可走：模拟结束
         prev = current;
         current = next;
-        if (!map.atIndex(current).land) break;  // 走到海里就停（把兵导向陆地才有意义）
+        if (!isLandCell(map.atIndex(current))) break;  // 走到海里就停（把兵导向陆地才有意义）
         if (isEnemyCell(map, factions, faction, current)) ++enemyCells;
     }
     return enemyCells;
@@ -141,13 +132,14 @@ double BuildingPlacement::chooseTurretFacing(const Map& map, const std::vector<F
                                              int cellIndex, Rng& rng) {
     const int sampleCount = std::max(1, cfg.buildingsCfg.facingSampleCount);
     const Config::Weapon& weapon = cfg.weapon(cfg.buildingDef(BuildingType::turret).weapon);
-    const int lifespan = std::max(1, weapon.bulletLifespanTicks);
+    const double speed = std::max(1e-9, weapon.bulletSpeed);
+    const double lifespan = static_cast<double>(std::max(0, weapon.bulletLifespanTicks));
     double best = 0.0;
     int bestScore = -1;
     for (int i = 0; i < sampleCount; ++i) {
         const double angle = rng.range(0.0, 2.0 * kPi);
-        const int score =
-            countEnemyCellsOnPath(map, factions, cfg, faction, cellIndex, angle, lifespan);
+        const int score = countEnemyCellsOnPath(map, factions, cfg, faction, cellIndex, angle,
+                                                speed, lifespan);
         if (score > bestScore) {
             bestScore = score;
             best = angle;
@@ -243,7 +235,8 @@ int BuildingPlacement::choosePlacement(Simulation& sim, const Faction& faction, 
             int bestCell = -1;
             int bestScore = -1;
             const Config::Weapon& weapon = cfg.weapon(cfg.buildingDef(type).weapon);
-            const int lifespan = std::max(1, weapon.bulletLifespanTicks);
+            const double bulletSpeed = std::max(1e-9, weapon.bulletSpeed);
+            const double lifespan = static_cast<double>(std::max(0, weapon.bulletLifespanTicks));
             const int distance = std::max(1, cfg.buildingsCfg.directionSimDistance);
             for (int cell : candidates) {
                 const double angle = (type == BuildingType::turret)
@@ -254,7 +247,7 @@ int BuildingPlacement::choosePlacement(Simulation& sim, const Faction& faction, 
                 const int score =
                     (type == BuildingType::turret)
                         ? countEnemyCellsOnPath(sim.map(), sim.factions(), cfg, faction, cell, angle,
-                                                lifespan)
+                                                bulletSpeed, lifespan)
                         : countEnemyCellsAlong(sim.map(), sim.factions(), faction, cell, angle,
                                                distance);
                 if (score > bestScore) {

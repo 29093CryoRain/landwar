@@ -9,6 +9,7 @@
 
 #include "core/Simulation.h"
 #include "sim/ConquestRules.h"
+#include "world/TerrainRules.h"
 #include "sim/systems/CombatSystem.h"
 
 namespace lw {
@@ -63,8 +64,7 @@ void bounceLine(MoveContext& ctx, comp::Velocity& vel, double lineAngle) {
 // 进入格处理的结果（原 bool 的扩展；二期反馈：过河停顿）。
 struct EnterResult {
     bool bounced = false;      // true = 反弹（未进入目标格，调用方保持原格跟踪）
-    bool riverPaused = false;  // true = 过河通过且已进入目标格 → 调用方把兵推入目标格内侧
-    double riverCarry = 0.0;   // 结转到下一 tick 的剩余步长（过河停顿）
+    bool riverPaused = false;  // true = 过河通过且已进入目标格 → 调用方结转剩余时间并推入格内侧
 };
 
 // 过河停顿：兵停在边上时，沿速度方向推进目标格内一小步（与密铺顶点穿越同一量级：相对格尺寸）。
@@ -120,19 +120,22 @@ bool ownBuildingOfType(const MoveContext& ctx, int cellIndex, int factionId, Bui
     return b.ownerId == factionId && b.type == type;
 }
 
-// 进入格处理（陆/海/山/征服；goalIdx 已定，goalCell = atIndex(goalIdx)）。所有密铺共用：
-// 反弹路径由调用方注入（bounceLine(边序号)）。修改
-// vel/speed/remLength/onLand/mtn/hist；RNG 顺序与旧 moveArmy 逐位一致（河骰 + 过河抖动为新增）。
-// 返回 EnterResult：bounced / 过河停顿（见结构体注释）。
+// 进入格处理（地形系统 §3）：目标格已定（goalIdx），按 河 → 山 → 可占领性/敌方 的顺序判定。
+// 成功进入后才提交目标地形速度效果（Speed = BaseSpeed × terrainSpeedFactor(目标地形)）；
+// 任何反弹都保留源格速度。RNG 顺序与旧实现一致（河骰 + 过河抖动 + 下海/山/敌骰）。
+// 返回 EnterResult：bounced / 过河停顿（调用方把本 tick 剩余**时间份额**结转到下一 tick）。
 template <typename Bounce>
 EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int edgeK,
                                Bounce&& doBounce, comp::Velocity& vel, comp::Speed& speed,
-                               double& remLength, comp::OnLand& onLand, comp::MountainState& mtn,
-                               comp::FactionId& fid, comp::UnitType& unit,
-                               comp::LandHistory& hist, comp::AllyGate& gate,
-                               double posSnapshotX, double posSnapshotY) {
+                               comp::BaseSpeed& baseSpeed, comp::FactionId& fid,
+                               comp::UnitType& unit, comp::LandHistory& hist,
+                               comp::AllyGate& gate, double posSnapshotX, double posSnapshotY) {
     const auto& cfg = ctx.config;
-    const MapCell* goalCell = &ctx.map.atIndex(goalIdx);
+    const MapCell& goalCell = ctx.map.atIndex(goalIdx);
+    const MapTerrain srcTerrain = ctx.map.atIndex(srcIdx).terrain;
+    const MapTerrain dstTerrain = goalCell.terrain;
+    const bool srcLand = isLandTerrain(srcTerrain);
+    const bool dstLand = isLandTerrain(dstTerrain);
     // 兵运动规范（开发文档 §4）：可占领性只由"势力 + 兵种 + 格"决定；海恒不可占领，
     // 但海洋走独立闸门（下海骰），不参与规则 1/2 分流。
     const int ut = static_cast<int>(unit.type);
@@ -140,168 +143,94 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
     const bool dstConquerable = canConquerCell(ctx.map, ctx.factions, fid.value, ut, goalIdx);
     // 盟友边界闸门（开发文档 §12）：一次"盟友边界尝试" = 从非盟友土地一侧试图进入盟友领土。
     // 河骰 / 山骰失败与盟友规则反弹都发生在这条边界上，一并计入观测；规则 1/3 的直接穿过不计。
-    // 惰性判定：只在目标格是盟友陆地时才查（&& 短路）；无联盟 / 非盟友目标 → 恒 false，
-    // 热路径上除两次指针比较外零额外开销（盟友陆必 !dstConquerable，故用它做先验早退）。
     const bool dstAllyLand =
-        !dstConquerable && goalCell->belongi != fid.value
+        !dstConquerable && goalCell.belongi != fid.value
         && isAlliedLand(ctx.map, ctx.factions, fid.value, goalIdx);
     const bool atAllyBorder =
         dstAllyLand && !isAlliedLand(ctx.map, ctx.factions, fid.value, srcIdx);
-    // 边界反弹计数（+1）+ 实际反弹。观测只在"盟友边界"上累加，其余反弹不喂养闸门。
     auto bounceAtBorder = [&] {
         if (atAllyBorder) gate.cusum += 1.0;
         doBounce();
     };
-    // Terrain changes are provisional until the target cell is actually entered. A later
-    // sea/mountain/enemy rejection bounces the army back into its original cell.
-    double nextSpeed = speed.value;
-    double nextRemLength = remLength;
-    bool nextOnLand = onLand.value;
-    bool nextInMountain = mtn.inMountain;
     int nextLastLandTime = hist.lastLandTime;
-    // 二期反馈：过河（通过且最终真正进入目标格）→ 方向抖动 + 停顿结转。
     bool crossedRiver = false;
-    double riverCarry = 0.0;
-    if (!goalCell->land && onLand.value) {
-        // 陆/山→海：山→海 先复原山地速度（若该兵种在山地减速），再走原下海路径。
-        if (nextInMountain) {
-            nextInMountain = false;
-            if (slowsInMountain(cfg, static_cast<int>(unit.type))) {
-                nextSpeed /= cfg.terrain.mountainSpeedMult;
-                nextRemLength /= cfg.terrain.mountainSpeedMult;
-            }
-        }
-        // 陆→海：概率下海，失败反弹。
+    if (!dstLand && srcLand) {
+        // 陆/山/沼 → 海：概率下海，失败反弹。
         double goSeaChance = (ctx.ttime - hist.lastLandTime + cfg.sea.goSeaChanceConst)
                              * ctx.goSeaProbability / cfg.sea.goSeaChanceDenominator;
-        // P7：下海概率 × 势力增益（基线 seaChanceMult=1.0 → 恒等，行为不变）。
         goSeaChance *= ctx.factions[static_cast<size_t>(fid.value)].mods.seaChanceMult;
         // 建筑系统 §3：己方港口格 → 覆盖为 1.0（在全局公式与 seaChanceMult 之后覆盖）。
-        // **照常掷一次骰**（不短路跳过 RNG）：chance(1.0) 恒真但消耗一次 unit()，保持
-        // "港口只改概率、不改 RNG 消耗结构"。
+        // **照常掷一次骰**（不短路跳过 RNG）：chance(1.0) 恒真但消耗一次 unit()。
         if (ownBuildingOfType(ctx, srcIdx, fid.value, BuildingType::harbor)) goSeaChance = 1.0;
-        if (ctx.rng.chance(goSeaChance)) {
-            nextOnLand = false;
-            nextSpeed *= cfg.sea.seaSpeedMult;   // 下海 speed ×0.5（永久降为海速）
-            nextRemLength *= cfg.sea.seaSpeedMult;     // 剩余移动量按新海速折算
-            // 2026-08 用户定夺：去掉原版紧随的 `break`——不再丢弃本 tick 剩余移动，下海后续走
-            // （速度与剩余量同步减半，语义自洽；原版 `rem/=2; break` 里 `rem/=2` 因 break 成死代码）。
-        } else {
+        if (!ctx.rng.chance(goSeaChance)) {
             bounceAtBorder();
-            return {true, false, 0.0};
+            return {true, false};
         }
-    } else if (goalCell->land && onLand.value) {
-        // 河流系统 §6.1（R4）：河骰最前——失败 → 反弹并立即返回，局部量（nextSpeed/
-        // nextRemLength/nextInMountain/nextLastLandTime）一个都不写回，因此速度/剩余长度/
-        // 山地状态/占领全部保持原样（"前几个阶段失败不可占领"）。通过则**不减速**，继续走。
-        // 河边两侧必为陆地（加载校验），所以只有本分支（陆→陆）可能遇到河。
-        if (ctx.map.hasRiverEdge(srcIdx, edgeK)) {
+    } else if (dstLand && srcLand) {
+        // 河流系统 §6.1（R4）：河骰最前——失败 → 反弹并立即返回（速度/占领全部保持原样）。
+        if (edgeK >= 0 && ctx.map.hasRiverEdge(srcIdx, edgeK)) {
             const double riverChance =
                 std::clamp(cfg.river.crossChance
-                               * cfg.units[static_cast<int>(unit.type)].riverCrossMult,
+                               * cfg.units[ut].riverCrossMult,
                            0.0, 1.0);
             if (!ctx.rng.chance(riverChance)) {
                 bounceAtBorder();
-                return {true, false, 0.0};
+                return {true, false};
             }
-            // 通过：先记下"过河了"，但方向抖动与停顿都**只在最终真正进入目标格时**结算
-            //（下面还有山骰/敌方格，被弹回则不算过河）。
             crossedRiver = true;
-            riverCarry = remLength;  // 过河瞬间未用完的剩余步长（此后只改 nextRemLength 副本）
         }
-        // 陆→陆（含山）：目标非山时先复原离开山地；山地阻挡先判（失败→反弹，不进入不征服）。
-        if (nextInMountain && !goalCell->mountain) {
-            // 山→平地：离开山地，速度复原（若该兵种在山地减速；开拓不减速）。
-            nextInMountain = false;
-            if (slowsInMountain(cfg, static_cast<int>(unit.type))) {
-                nextSpeed /= cfg.terrain.mountainSpeedMult;
-                nextRemLength /= cfg.terrain.mountainSpeedMult;
-            }
-        }
-        // 山地骰：下一格为山（不管当前格是什么，含陆→山/海→山/山→山）都掷进入概率；
-        // 失败→反弹，通过才进入山地（减速，开拓不减速）。
-        if (goalCell->mountain) {
-            if (!ctx.rng.chance(mountainEnterChanceFor(cfg, static_cast<int>(unit.type)))) {
+        // 山地骰：目标为山（含山→山、陆→山、沼→山）都掷进入概率；失败反弹。
+        if (dstTerrain == MapTerrain::Mountain) {
+            if (!ctx.rng.chance(mountainEnterChanceFor(cfg, ut))) {
                 bounceAtBorder();
-                return {true, false, 0.0};
-            }
-            if (!nextInMountain) {
-                nextInMountain = true;
-                if (slowsInMountain(cfg, static_cast<int>(unit.type))) {
-                    nextSpeed *= cfg.terrain.mountainSpeedMult;
-                    nextRemLength *= cfg.terrain.mountainSpeedMult;
-                }
+                return {true, false};
             }
         }
-        // 攻占敌方/中立领地：先征服目标格（开拓连占边邻格），再掷敌方反弹——
-        // 与山地骰【独立计算】：本格既为敌又为山时两骰各掷一次（非先锋 bounceMult=1.0
-        // 敌方必然反弹；先锋 bounceMult<1 两骰都过才不反弹）。反弹是征服后的"弹回"（原版语义）。
-        // 不可占领格（盟友 / 禁征服敌土）走兵运动规范：
-        //   规则 2（原格可占领）→ 确定反弹、不征服、不掷骰；
-        //   规则 1（原格也不可占领）→ 不反弹、不征服，继续前进；
-        //   规则 3（目标可占领、原格不可占领）→ 征服后不掷反弹骰。
-        if (goalCell->belongi != fid.value) {
+        // 攻占敌方/中立领地：先征服目标格（开拓连占边邻格），再掷敌方反弹
+        //（与山地骰独立：既敌又山时两骰各掷一次）。
+        if (goalCell.belongi != fid.value) {
             if (!dstConquerable) {
                 if (srcConquerable) {
-                    // 盟友边界闸门（开发文档 §12）：持续受压已报警 → 本次穿越放行
-                    //（不反弹、不征服），并清零统计量；否则按规则 2 确定反弹并喂养闸门。
+                    // 盟友边界闸门：持续受压已报警 → 本次穿越放行（不反弹、不征服），清零统计量。
                     if (atAllyBorder && gate.cusum >= cfg.allyGate.alarmThreshold) {
                         gate.cusum = 0.0;
                     } else {
                         bounceAtBorder();
-                        return {true, false, 0.0};
+                        return {true, false};
                     }
                 }
             } else {
                 conquerCell(ctx, goalIdx, fid.value, unit.type, srcIdx, /*attackerPosValid=*/true,
                             posSnapshotX, posSnapshotY);
                 if (srcConquerable) {
-                    // P7：反弹概率 × 势力增益（基线 bounceChanceMult=1.0 → 恒等，行为不变）。
                     double reboundChance =
-                        cfg.units[static_cast<int>(unit.type)].bounceMult
+                        cfg.units[ut].bounceMult
                         * ctx.factions[static_cast<size_t>(fid.value)].mods.bounceChanceMult;
                     if (ctx.rng.chance(reboundChance)) {
                         bounceAtBorder();
-                        return {true, false, 0.0};
+                        return {true, false};
                     }
                 }
             }
         }
-    } else if (goalCell->land && !onLand.value) {
-        // 海→陆 登陆：目标为山先掷进入概率（失败→反弹留海）；通过后登陆 + 复原陆速
-        // + 进山（若减速）+ 征服（开拓连占邻格）。
-        if (goalCell->mountain
-            && !ctx.rng.chance(mountainEnterChanceFor(cfg, static_cast<int>(unit.type)))) {
+    } else if (dstLand && !srcLand) {
+        // 海→陆 登陆：目标为山先掷进入概率（失败→反弹留海）；通过后登陆 + 征服。
+        if (dstTerrain == MapTerrain::Mountain
+            && !ctx.rng.chance(mountainEnterChanceFor(cfg, ut))) {
             bounceAtBorder();
-            return {true, false, 0.0};
+            return {true, false};
         }
-        nextOnLand = true;
-        nextSpeed /= cfg.sea.seaSpeedMult;   // 复原陆速（=×2）
-        nextRemLength /= cfg.sea.seaSpeedMult;
         nextLastLandTime = ctx.ttime;
-        if (goalCell->mountain) {
-            nextInMountain = true;
-            if (slowsInMountain(cfg, static_cast<int>(unit.type))) {
-                nextSpeed *= cfg.terrain.mountainSpeedMult;
-                nextRemLength *= cfg.terrain.mountainSpeedMult;
-            }
-        }
-        // 规则 3（目标可占领）：登陆 + 征服，不反弹（原格为海=不可占领）。
-        // 规则 1（目标也不可占领，如盟友陆）：登陆但不征服、不反弹，见开发文档 §4.4。
         if (dstConquerable)
             conquerCell(ctx, goalIdx, fid.value, unit.type, srcIdx, /*attackerPosValid=*/true,
                         posSnapshotX, posSnapshotY);
     }
-    speed.value = nextSpeed;
-    remLength = nextRemLength;
-    onLand.value = nextOnLand;
-    mtn.inMountain = nextInMountain;
+    // 真正进入目标格：按目标地形统一重算速度（离开旧地形的因子不通过除法恢复）。
+    speed.value = baseSpeed.value
+                  * terrainSpeedFactor(cfg, ut, dstTerrain, baseSpeed.value);
     hist.lastLandTime = nextLastLandTime;
-    // 成功进入盟友领土（本次穿越没有被弹回）→ 压力解除：闸门统计量清零。
     if (atAllyBorder) gate.cusum = 0.0;
-    // 建筑系统 §3：己方转向塔 —— 进入格后本 tick 剩余步长沿新方向继续。
-    // 只改方向（速度大小不变）；调用方用同一 vel 继续 while(remLength>0) → 自然沿新方向走。
-    // 仅在"确实进入目标格"时生效（上面的反弹分支都已 return）；只对己方兵生效。
+    // 建筑系统 §3：己方转向塔 —— 进入格后本 tick 剩余步长沿新方向继续（只改方向）。
     {
         const int bid = ctx.map.buildingAt(goalIdx);
         if (bid >= 0) {
@@ -310,52 +239,52 @@ EnterResult processEnteredCell(MoveContext& ctx, int goalIdx, int srcIdx, int ed
         }
     }
     if (crossedRiver) {
-        // 过河（真正进入目标格）：方向随机抖动一次（对称区间 [-θ, θ]，与反弹抖动同型），
-        // 且本 tick 剩余步长归零（停在河边）；未用完的量由调用方结转下一 tick。
+        // 过河（真正进入目标格）：方向随机抖动一次；本 tick 剩余时间由调用方结转下一 tick。
         vel.angle += (ctx.rng.unit() * 2.0 - 1.0) * cfg.river.crossAngleJitterRad;
-        remLength = 0.0;
-        return {false, true, riverCarry};
+        return {false, true};
     }
-    return {false, false, 0.0};
+    return {false, false};
 }
 
 // 通用移动路径（方/六/三/半正/Laves 统一）：crossEdge 边穿越 + 顶点穿越 + 边线反射反弹 + 边邻征服。
 // 边界语义：废除环绕后统一为**反弹**（沿所撞边的直线角反射 + 随机小偏置）。
-// 简洁原则：不做位置 clamp 兜底（clamp 会掩盖"军队真到边界"的信号，把贴界顶点误判为
-// 仍在格内 → 无限循环卡死）。军队只通过 crossEdge/顶点穿越推进；一旦 worldToCell 无法
-// 解析当前位置（贴界顶点/越界），即按反弹处理。
+// 地形系统 §3.2：本 tick 预算是"时间份额"（1.0 = 整 tick），每段用当前速度换算距离；
+// 过河结转也是时间份额，速度改变时按新速度执行结转时间。
 static void moveArmyGeom(MoveContext& ctx, entt::entity e, comp::Position& pos,
-                         comp::Velocity& vel, comp::Speed& speed, comp::OnLand& onLand,
-                         comp::MountainState& mtn, comp::Collider& col, comp::FactionId& fid,
-                         comp::UnitType& unit, comp::LandHistory& hist, comp::MoveCarry& carry,
-                         comp::AllyGate& gate) {
+                         comp::Velocity& vel, comp::Speed& speed, comp::BaseSpeed& baseSpeed,
+                         comp::Collider& col, comp::FactionId& fid, comp::UnitType& unit,
+                         comp::LandHistory& hist, comp::MoveCarry& carry, comp::AllyGate& gate) {
     const auto& map = ctx.map;
     const TilingGeom& g = map.geom();
-    double remLength = speed.value;
-    // 过河停顿结转（二期反馈）：本 tick 起始步长 = 上一 tick 结转的剩余量（不补满），用掉即清零。
-    if (carry.value > 0.0) {
-        remLength = carry.value;
-        carry.value = 0.0;
-    }
-    // 盟友边界闸门（开发文档 §12）：先按**本 tick 步长**结算泄漏（乘步长 = 结合该兵速度，
-    // 判据按"每格尝试次数"计），再在盟友边界反弹处 +1（见 processEnteredCell 的 bounceAtBorder）。
-    // CUSUM 反射于 0：S = max(0, S − (c+η)·步长) + 反弹数。放行/成功进入盟友领土时清零。
-    const auto& gateCfg = ctx.config.allyGate;
-    gate.cusum = std::max(
-        0.0, gate.cusum - (gateCfg.leakPerCell + gateCfg.tolerancePerCell) * remLength);
     int cellIdx = g.worldToCell(pos.x, pos.y);
     // 起始位置若恰落顶点/越界（贴界 spawn）：向内微调一步再取（仅起始兜底，非循环）。
     if (cellIdx < 0) {
-        const double ox = pos.x, oy = pos.y;
-        pos.x = std::clamp(ox, kEps, map.worldWidth() - kEps);
-        pos.y = std::clamp(oy, kEps, map.worldHeight() - kEps);
+        pos.x = std::clamp(pos.x, kEps, map.worldWidth() - kEps);
+        pos.y = std::clamp(pos.y, kEps, map.worldHeight() - kEps);
         cellIdx = g.worldToCell(pos.x, pos.y);
     }
-    int guard = 0;  // 防死循环（异常路径；正常远用不到）
-    while (remLength > 0) {
+    // 起始地形速度统一重算（科技等在上一 tick 内改 BaseSpeed 时立即生效）。
+    const MapTerrain startTerrain =
+        cellIdx >= 0 ? map.atIndex(cellIdx).terrain : MapTerrain::Land;
+    speed.value = baseSpeed.value
+                  * terrainSpeedFactor(ctx.config, static_cast<int>(unit.type), startTerrain,
+                                       baseSpeed.value);
+    // 本 tick 时间预算：过河停顿结转优先（不补满）；否则整 tick。
+    double remTime = 1.0;
+    if (carry.value > 0.0) {
+        remTime = carry.value;
+        carry.value = 0.0;
+    }
+    // 盟友边界闸门（开发文档 §12）：泄漏按**本 tick 步长**归一（= 速度 × 时间预算）。
+    const auto& gateCfg = ctx.config.allyGate;
+    gate.cusum = std::max(
+        0.0, gate.cusum - (gateCfg.leakPerCell + gateCfg.tolerancePerCell)
+                              * (speed.value * remTime));
+    int guard = 0;
+    while (remTime > 1e-9) {
         if (++guard > 1000) {
-            spdlog::warn("moveArmyGeom: stuck guard (pos {:.3f},{:.3f} cell {} rem {:.4f})", pos.x,
-                         pos.y, cellIdx, remLength);
+            spdlog::warn("moveArmyGeom: stuck guard (pos {:.3f},{:.3f} cell {} remTime {:.4f})",
+                         pos.x, pos.y, cellIdx, remTime);
             break;
         }
         // 战斗检查：每跨一格一次（§2.4）。
@@ -363,35 +292,62 @@ static void moveArmyGeom(MoveContext& ctx, entt::entity e, comp::Position& pos,
             MoveTimer ct(ctx.moveProfile, &ctx.moveProfile->combatNs);
             if (CombatSystem::checkAt(ctx, e, pos, col, fid)) return;
         }
-
+        // 无速度（冻结/测试/未来停止状态）→ 不再移动或触发顶点微扰。
+        if (!(speed.value > 1e-12)) break;
+        const double speedThisSegment = speed.value;
+        double remDist = remTime * speedThisSegment;
         const auto t_geom = ctx.moveProfile ? Clock::now() : Clock::time_point{};
         const int crossed =
-            (cellIdx >= 0) ? g.crossEdge(cellIdx, pos.x, pos.y, vel.angle, remLength) : -1;
+            (cellIdx >= 0) ? g.crossEdge(cellIdx, pos.x, pos.y, vel.angle, remDist) : -1;
         if (ctx.moveProfile)
             ctx.moveProfile->geomNs += static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t_geom).count());
+        // 本段耗时（tick 份额）；速度变化只在下一次进入格成功后发生。
+        const double timeLeftInSegment = remDist / speedThisSegment;
+        remTime = std::min(remTime, std::max(0.0, timeLeftInSegment));
         if (crossed == -2) {
-            // 走完本段：本 tick 不再跨边、没有新的"进入格"事件 → 不征服（2026-09 用户定夺：
-            // 删除旧的"终点格补占"）。途经而未走进入格处理的格由进入下一格时携带的
-            // originIndex 补占（见 conquerCell / Faction::conquerIndex）。仅夹取位置后返回。
+            // 走完本段：本 tick 不再跨边、没有新的"进入格"事件 → 不征服。
             pos.x = std::clamp(pos.x, 0.0, map.worldWidth());
             pos.y = std::clamp(pos.y, 0.0, map.worldHeight());
             return;
         }
         if (crossed == -1) {
-            // 顶点命中/贴边：沿方向 nudge 穿越顶点，重新解析。crossEdge 已把位置推进到顶点
-            //（贴顶点/角的测度零位置）；kEps 太小可能仍"贴着"顶点原路返回 → 死锁。
-            // 用一个小而有意义的步长（相对格对角线尺度）确保越过顶点进入相邻格。
+            // 顶点命中/贴边：沿方向 nudge 穿越顶点，重新解析。真实换格也必须走与跨边相同的
+            // 地形/海/山/敌方格检查（不能借顶点绕过）；被拒绝时退回原格并反向。
             const double nudge = std::max(1e-3, 0.02 * std::min(map.worldWidth(),
                                                                map.worldHeight())
                                                       / static_cast<double>(std::max(1, g.cols)));
+            const double beforeX = pos.x, beforeY = pos.y;
+            const double attackerX = pos.x, attackerY = pos.y;
             pos.x += nudge * std::cos(vel.angle);
             pos.y += nudge * std::sin(vel.angle);
-            cellIdx = g.worldToCell(pos.x, pos.y);
-            if (cellIdx >= 0) continue;  // 已穿越进入相邻格
-            // 顶点两侧都无格：贴地图边界顶点/角。反向 + jitter（纯 π 翻角，无边长可依）。
-            vel.angle = wrapAngle(vel.angle + kPi + 4.0 * kEps) + bounceJitter(ctx);
-            continue;
+            const int nextCell = g.worldToCell(pos.x, pos.y);
+            if (nextCell != cellIdx) {
+                if (nextCell >= 0) {
+                    const auto doVertexBounce = [&] {
+                        vel.angle = wrapAngle(vel.angle + kPi + 4.0 * kEps) + bounceJitter(ctx);
+                    };
+                    const EnterResult result = processEnteredCell(
+                        ctx, nextCell, cellIdx, /*edgeK=*/-1, doVertexBounce, vel, speed,
+                        baseSpeed, fid, unit, hist, gate, attackerX, attackerY);
+                    if (result.bounced) {
+                        // 退回顶点并沿新方向推回原格内侧，避免下一轮再次命中同一顶点。
+                        pos.x = beforeX;
+                        pos.y = beforeY;
+                        pos.x += nudge * std::cos(vel.angle);
+                        pos.y += nudge * std::sin(vel.angle);
+                    } else {
+                        cellIdx = nextCell;
+                    }
+                    continue;
+                }
+                // 顶点落在图外：贴地图边界顶点/角 → 反向 + jitter。
+                pos.x = beforeX;
+                pos.y = beforeY;
+                vel.angle = wrapAngle(vel.angle + kPi + 4.0 * kEps) + bounceJitter(ctx);
+                continue;
+            }
+            continue;  // nudge 后仍在原格
         }
         // 正常穿越：crossed = 边序号；先判邻格是否越界（地图边界），再进入。
         int nr, nc;
@@ -399,39 +355,33 @@ static void moveArmyGeom(MoveContext& ctx, entt::entity e, comp::Position& pos,
         const bool offX = (nc < 0 || nc >= g.cols);
         const bool offY = (nr < 0 || nr >= g.rows);
         if (offX || offY) {
-            // 撞地图边界：边线反射反弹。
             bounceLine(ctx, vel, edgeLineAngle(g, cellIdx, crossed));
             continue;
         }
-        // 进入邻格（neighbor 返回界内下标）。
         const int nb = g.neighbor(cellIdx, crossed);
         if (nb < 0) {  // 防御（不应发生；界内已判）
             bounceLine(ctx, vel, edgeLineAngle(g, cellIdx, crossed));
             continue;
         }
         const auto doBounce = [&] { bounceLine(ctx, vel, edgeLineAngle(g, cellIdx, crossed)); };
-        // 攻占者位置快照（建筑 §3 待拆记录/弹药库效果方向）：crossEdge 已把 pos 推进到穿边点，
-        // 退一点点取"来向"一侧的位置（弹药库激光朝攻占者来向释放，语义更直观）。
         const double posSnapshotX = pos.x - std::cos(vel.angle) * 1e-6;
         const double posSnapshotY = pos.y - std::sin(vel.angle) * 1e-6;
         const EnterResult result = [&] {
             MoveTimer et(ctx.moveProfile, &ctx.moveProfile->enterNs);
-            return processEnteredCell(ctx, nb, cellIdx, crossed, doBounce, vel, speed, remLength,
-                                      onLand, mtn, fid, unit, hist, gate, posSnapshotX,
-                                      posSnapshotY);
+            return processEnteredCell(ctx, nb, cellIdx, crossed, doBounce, vel, speed, baseSpeed,
+                                      fid, unit, hist, gate, posSnapshotX, posSnapshotY);
         }();
-        // 反弹 → 保持原格（退回）；成功进入 → 跟踪目标格。过河停顿再推入目标格内侧一小步
-        //（否则下一 tick worldToCell 可能仍解析回原格 → 反复触发同一条河）。
         if (!result.bounced) {
             cellIdx = nb;
             if (result.riverPaused) {
-                carry.value = result.riverCarry;
+                // 过河停顿：本 tick 剩余时间结转到下一 tick（不补满）。
+                carry.value = remTime;
                 nudgeIntoEnteredCell(g, pos, vel.angle);
+                remTime = 0.0;
+                break;
             }
         }
     }
-    // 顶点穿越/边界反弹过程中位置可能略越出真实边界（贴界顶点残差），夹回界内——
-    // 仅在移动结束后（循环已退出），不会掩盖"撞边界"信号（否则无法反弹，见卡死分析）。
     pos.x = std::clamp(pos.x, 0.0, map.worldWidth());
     pos.y = std::clamp(pos.y, 0.0, map.worldHeight());
 }
@@ -458,7 +408,7 @@ void MovementSystem::update(Simulation& sim) {
     const auto t_h1 = prof ? Clock::now() : Clock::time_point{};
     if (prof) setMoveProfile(sim.profile().moveHashNs, t_h1 - t_h0);
     auto view = ctx.registry
-                    .view<comp::Position, comp::Velocity, comp::Speed, comp::OnLand,
+                    .view<comp::Position, comp::Velocity, comp::Speed, comp::BaseSpeed,
                           comp::Collider, comp::FactionId, comp::UnitType, comp::LandHistory>();
     // P9 确定性：按实体 id 降序迭代（等价无回收时视图逆序），与存储序无关 →
     // 快照读档后逐 tick RNG 与直跑一致。移动有 RNG（crossEdge 顶点穿越/下海/山地/征服/反弹）。
@@ -480,8 +430,7 @@ void MovementSystem::moveArmy(MoveContext& ctx, entt::entity e) {
     auto& pos = ctx.registry.get<comp::Position>(e);
     auto& vel = ctx.registry.get<comp::Velocity>(e);
     auto& speed = ctx.registry.get<comp::Speed>(e);
-    auto& onLand = ctx.registry.get<comp::OnLand>(e);
-    auto& mtn = ctx.registry.get<comp::MountainState>(e);  // P5：山地状态
+    auto& baseSpeed = ctx.registry.get<comp::BaseSpeed>(e);
     auto& col = ctx.registry.get<comp::Collider>(e);
     auto& fid = ctx.registry.get<comp::FactionId>(e);
     auto& unit = ctx.registry.get<comp::UnitType>(e);
@@ -493,7 +442,7 @@ void MovementSystem::moveArmy(MoveContext& ctx, entt::entity e) {
 
     MoveTimer loopTimer(ctx.moveProfile, ctx.moveProfile ? &ctx.moveProfile->loopNs : nullptr);
     // 全密铺统一走几何路径（方/六/三/半正/Laves 同一条）。
-    moveArmyGeom(ctx, e, pos, vel, speed, onLand, mtn, col, fid, unit, hist, carry, gate);
+    moveArmyGeom(ctx, e, pos, vel, speed, baseSpeed, col, fid, unit, hist, carry, gate);
 }
 
 }  // namespace lw

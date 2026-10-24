@@ -44,11 +44,11 @@ std::string registryDump(const Simulation& sim) {
         std::sort(ents.begin(), ents.end(),
                   [](entt::entity a, entt::entity b) { return entt::to_integral(a) < entt::to_integral(b); });
         for (auto e : ents) {
-            if (sim.registry().all_of<comp::Projectile>(e)) continue;  // 子弹无 OnLand（P9 回归陷阱）
+            if (sim.registry().all_of<comp::Projectile>(e)) continue;
             const auto& p = sim.registry().get<comp::Position>(e);
             const auto& v = sim.registry().get<comp::Velocity>(e);
             const auto& s = sim.registry().get<comp::Speed>(e);
-            const auto& o = sim.registry().get<comp::OnLand>(e);
+            const auto& base = sim.registry().get<comp::BaseSpeed>(e);
             const auto& f = sim.registry().get<comp::FactionId>(e);
             const auto& u = sim.registry().get<comp::UnitType>(e);
             const auto& c = sim.registry().get<comp::Collider>(e);
@@ -56,7 +56,8 @@ std::string registryDump(const Simulation& sim) {
             const auto* mc = sim.registry().try_get<comp::MoveCarry>(e);
             const auto* ag = sim.registry().try_get<comp::AllyGate>(e);
             oss << "A" << entt::to_integral(e) << "(" << p.x << "," << p.y << "," << v.angle << ","
-                << s.value << "," << o.value << "," << f.value << "," << static_cast<int>(u.type)
+                << s.value << "," << base.value << "," << f.value << ","
+                << static_cast<int>(u.type)
                 << "," << c.radius << "," << l.lastLandTime << ","
                 << (mc ? mc->value : 0.0) << "," << (ag ? ag->cusum : 0.0) << ","
                 << sim.registry().all_of<comp::Dead>(e) << ");";
@@ -178,9 +179,9 @@ TEST(Snapshot, RoundTripPreservesState) {
             const auto& a = lwtest::atXY(sim.map(), x, y);
             const auto& b = lwtest::atXY(r.map(), x, y);
             EXPECT_EQ(a.belongi, b.belongi) << "(" << x << "," << y << ")";
-            EXPECT_EQ(a.land, b.land) << "(" << x << "," << y << ")";
+            EXPECT_EQ(a.terrain, b.terrain) << "(" << x << "," << y << ")";
             EXPECT_EQ(a.cityId, b.cityId) << "(" << x << "," << y << ")";
-            EXPECT_EQ(a.mountain, b.mountain) << "(" << x << "," << y << ")";
+
         }
     }
 
@@ -374,7 +375,7 @@ MapDefinition allLandRiverDefinition() {
     definition.cols = 48;
     definition.rows = 48;
     definition.tiling = TilingType::Square;
-    definition.terrain.assign(48u * 48u, MapTerrain::Land);
+    definition.terrain.assign(48u * 48u, lw::MapTerrain::Land);
     lwtest::seedTestCities(definition);  // 首都只能落在已有城市上
     return definition;
 }
@@ -432,8 +433,7 @@ TEST(Snapshot, ArmyMoveCarryRoundTripsAndIsRequired) {
     reg.emplace<comp::Position>(e, 1.0, 2.0);
     reg.emplace<comp::Velocity>(e, 0.0);
     reg.emplace<comp::Speed>(e, 0.3);
-    reg.emplace<comp::OnLand>(e, true);
-    reg.emplace<comp::MountainState>(e, false);
+    reg.emplace<comp::BaseSpeed>(e, 0.3);
     reg.emplace<comp::FactionId>(e, 1);
     reg.emplace<comp::UnitType>(e, ArmyType::normal);
     reg.emplace<comp::Collider>(e, 1.1);
@@ -477,8 +477,7 @@ TEST(Snapshot, ArmyAllyGateRoundTripsAndIsRequired) {
     reg.emplace<comp::Position>(e, 1.0, 2.0);
     reg.emplace<comp::Velocity>(e, 0.0);
     reg.emplace<comp::Speed>(e, 0.3);
-    reg.emplace<comp::OnLand>(e, true);
-    reg.emplace<comp::MountainState>(e, false);
+    reg.emplace<comp::BaseSpeed>(e, 0.3);
     reg.emplace<comp::FactionId>(e, 1);
     reg.emplace<comp::UnitType>(e, ArmyType::normal);
     reg.emplace<comp::Collider>(e, 1.1);

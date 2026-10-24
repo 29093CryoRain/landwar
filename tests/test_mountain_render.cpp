@@ -43,8 +43,8 @@ TEST(MountainRender, BakesAndDrawsAllTilingScales) {
         lw::Map map;
         map.configure(mapConfig);
         for (int idx = 0; idx < map.cellCount(); ++idx) {
-            map.atIndex(idx).land = true;
-            map.atIndex(idx).mountain = true;
+            map.atIndex(idx).terrain = lw::MapTerrain::Land;
+            map.atIndex(idx).terrain = lw::MapTerrain::Mountain;
             map.atIndex(idx).belongi = 1;
         }
         lw::render::Camera camera;
@@ -89,8 +89,8 @@ TEST(MountainRender, RebakesScalesWhenMapChanges) {
         lw::Map map;
         map.configure(mapConfig);
         for (int idx = 0; idx < map.cellCount(); ++idx) {
-            map.atIndex(idx).land = true;
-            map.atIndex(idx).mountain = true;
+            map.atIndex(idx).terrain = lw::MapTerrain::Land;
+            map.atIndex(idx).terrain = lw::MapTerrain::Mountain;
             map.atIndex(idx).belongi = 1;
         }
         camera.configure(lw::math::ScreenTransform{15.0, 0, map.worldHeight()}, 800, 600,

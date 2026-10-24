@@ -13,6 +13,7 @@
 #include "core/Simulation.h"
 #include "replay/Snapshot.h"
 #include "sim/components.h"
+#include "sim/systems/ProjectileSystem.h"
 #include "sim/systems/SpawnSystem.h"
 #include "TestUtil.h"
 
@@ -29,9 +30,8 @@ Simulation makeCleanSim() {
     for (int y = 0; y < sim.map().height(); ++y)
         for (int x = 0; x < sim.map().width(); ++x) {
             auto& c = lwtest::atXY(sim.map(), x, y);
-            c.land = true;
+            c.terrain = lw::MapTerrain::Land;
             c.cityId = -1;
-            c.mountain = false;
             c.belongi = 0;
         }
     std::vector<entt::entity> all;
@@ -62,6 +62,7 @@ entt::entity placeFrozen(Simulation& sim, double x, double y, int fid, ArmyType 
                          double angle) {
     auto e = SpawnSystem::spawnArmy(sim, x, y, fid, type);
     sim.registry().get<comp::Velocity>(e).angle = angle;
+    sim.registry().get<comp::BaseSpeed>(e).value = 0.0;
     sim.registry().get<comp::Speed>(e).value = 0.0;
     return e;
 }
@@ -159,11 +160,42 @@ TEST(Projectile, BulletTimesOut) {
     EXPECT_EQ(countBullets(sim), 0);
 }
 
+TEST(Projectile, TinyRemainingLifespanDoesNotLeaveStationarySeaBullet) {
+    Simulation sim = makeCleanSim();
+    lwtest::atXY(sim.map(), 50, 50).terrain = MapTerrain::Sea;
+    const auto bullet = SpawnSystem::spawnProjectile(sim, 50.5, 50.5, 1, ArmyType::pistol,
+                                                      0.37, 0.25);
+    sim.registry().get<comp::Projectile>(bullet).lifespanTicks = 1e-13;
+    ProjectileSystem::update(sim);
+    EXPECT_FALSE(sim.registry().valid(bullet));
+}
+
+TEST(Projectile, MovingSeaBulletsExpireAfterFullLifespan) {
+    Simulation sim = makeCleanSim();
+    for (int idx = 0; idx < sim.map().cellCount(); ++idx)
+        sim.map().atIndex(idx).terrain = MapTerrain::Sea;
+    // 斜向飞行、跨格和非二进制精确弹速会产生小数寿命舍入误差。
+    for (const double angle : {0.0, 0.37, 1.1, 2.3})
+        for (const auto type : {ArmyType::pistol, ArmyType::shotgun}) {
+            const auto& weapon = sim.config().unitWeapon(static_cast<int>(type));
+            SpawnSystem::spawnProjectile(sim, 50.5, 50.5, 1, type, angle, weapon.bulletSpeed);
+        }
+    const int maxLifespan = sim.config().unitWeapon(static_cast<int>(ArmyType::pistol))
+                               .bulletLifespanTicks;
+    for (int tick = 0; tick <= maxLifespan; ++tick) ProjectileSystem::update(sim);
+    for (const auto e : sim.registry().view<comp::Projectile>()) {
+        ADD_FAILURE() << "残留子弹 angle=" << sim.registry().get<comp::Velocity>(e).angle
+                      << " lifespan=" << sim.registry().get<comp::Projectile>(e).lifespanTicks;
+    }
+    EXPECT_EQ(countBullets(sim), 0);
+}
+
 TEST(Projectile, BulletKillsEnemyBothDie) {
     Simulation sim = makeCleanSim();
     auto pistol = placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);
     auto enemy = SpawnSystem::spawnArmy(sim, 23.5, 20.5, 2, ArmyType::normal);
-    sim.registry().get<comp::Speed>(enemy).value = 0.0;  // 敌兵冻结
+    sim.registry().get<comp::BaseSpeed>(enemy).value = 0.0;  // 敌兵冻结
+    sim.registry().get<comp::Speed>(enemy).value = 0.0;
     const int period = baseCfg().unitWeapon(static_cast<int>(ArmyType::pistol)).periodTicks;
     for (int t = 0; t < period; ++t) sim.tick();  // 第 period tick 发射
     EXPECT_EQ(countBullets(sim), 1);
@@ -188,7 +220,7 @@ TEST(Projectile, BulletDoesNotConquerTerritory) {
 TEST(Projectile, BulletCrossesSeaWithoutSlow) {
     Simulation sim = makeCleanSim();
     // 正东路径铺海格（belongi 保持 0；海格征服为 no-op）。
-    for (int x = 21; x <= 30; ++x) lwtest::atXY(sim.map(), x, 20).land = false;
+    for (int x = 21; x <= 30; ++x) lwtest::atXY(sim.map(), x, 20).terrain = lw::MapTerrain::Sea;
     placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);
     for (int t = 0; t < 300; ++t) sim.tick();  // 0.25 U/tick：跨到 >30 U 约需 40 tick，余量充足
     EXPECT_EQ(countBullets(sim), 1) << "子弹穿海不沉、不减速（仍存活）";
@@ -200,7 +232,7 @@ TEST(Projectile, BulletCrossesSeaWithoutSlow) {
 
 TEST(Projectile, BulletDisappearsEnteringMountain) {
     Simulation sim = makeCleanSim();
-    lwtest::atXY(sim.map(), 21, 20).mountain = true;  // 子弹正东第一格为山
+    lwtest::atXY(sim.map(), 21, 20).terrain = lw::MapTerrain::Mountain;  // 子弹正东第一格为山
     placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);
     for (int t = 0; t < 241; ++t) sim.tick();  // 发射后立即撞山
     EXPECT_EQ(countBullets(sim), 0) << "陆→山子弹消失";
@@ -210,7 +242,7 @@ TEST(Projectile, BulletInMountainLifespanShorter) {
     // 全山地图：子弹始终在山地 → 每 tick 额外扣 1 寿命 → 180/2 ≈ 90 tick 内消失。
     Simulation sim = makeCleanSim();
     for (int y = 0; y < sim.map().height(); ++y)
-        for (int x = 0; x < sim.map().width(); ++x) lwtest::atXY(sim.map(), x, y).mountain = true;
+        for (int x = 0; x < sim.map().width(); ++x) lwtest::atXY(sim.map(), x, y).terrain = lw::MapTerrain::Mountain;
     placeFrozen(sim, 20.5, 20.5, 1, ArmyType::pistol, 0.0);
     for (int t = 0; t < 240; ++t) sim.tick();  // 发射
     EXPECT_EQ(countBullets(sim), 1);

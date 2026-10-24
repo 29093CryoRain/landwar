@@ -33,9 +33,8 @@ Simulation makeCleanSim(bool allLand = true) {
         for (int y = 0; y < sim.map().height(); ++y)
             for (int x = 0; x < sim.map().width(); ++x) {
                 auto& c = lwtest::atXY(sim.map(), x, y);
-                c.land = true;
+                c.terrain = lw::MapTerrain::Land;
                 c.cityId = -1;
-                c.mountain = false;
                 c.belongi = 0;
             }
     }
@@ -77,7 +76,7 @@ void ownArea(Simulation& sim, int x0, int y0, int w, int h, int fid) {
         for (int x = x0; x < x0 + w; ++x) {
             if (x < 0 || y < 0 || x >= sim.map().width() || y >= sim.map().height()) continue;
             auto& c = lwtest::atXY(sim.map(), x, y);
-            if (c.land && c.belongi != fid) {
+            if (lwtest::cellIsLand(c) && c.belongi != fid) {
                 c.belongi = fid;
                 sim.faction(fid).landCount++;
             }
@@ -101,9 +100,9 @@ TEST(Building, PlaceValidationRejectsIllegalCells) {
     // 非己方格。
     EXPECT_FALSE(BuildingRules::canPlace(sim, 1, BuildingType::turret, cellAt(sim, 20, 20)));
     // 非陆地。
-    lwtest::atXY(sim.map(), 13, 12).land = false;
+    lwtest::atXY(sim.map(), 13, 12).terrain = lw::MapTerrain::Sea;
     EXPECT_FALSE(BuildingRules::canPlace(sim, 1, BuildingType::turret, cellAt(sim, 13, 12)));
-    lwtest::atXY(sim.map(), 13, 12).land = true;
+    lwtest::atXY(sim.map(), 13, 12).terrain = lw::MapTerrain::Land;
     // 城格。
     lwtest::atXY(sim.map(), 14, 12).cityId = 3;
     EXPECT_FALSE(BuildingRules::canPlace(sim, 1, BuildingType::turret, cellAt(sim, 14, 12)));
@@ -113,7 +112,7 @@ TEST(Building, PlaceValidationRejectsIllegalCells) {
     EXPECT_FALSE(BuildingRules::canPlace(sim, 1, BuildingType::turret, ok));
     // 港口必须临海。
     EXPECT_FALSE(BuildingRules::canPlace(sim, 1, BuildingType::harbor, cellAt(sim, 11, 11)));
-    lwtest::atXY(sim.map(), 11, 10).land = false;  // 给 (11,11) 造一个海邻
+    lwtest::atXY(sim.map(), 11, 10).terrain = lw::MapTerrain::Sea;  // 给 (11,11) 造一个海邻
     EXPECT_TRUE(BuildingRules::canPlace(sim, 1, BuildingType::harbor, cellAt(sim, 11, 11)));
 }
 
@@ -359,7 +358,7 @@ TEST(Building, HarborForcesOwnArmyToSea) {
         ownArea(sim, 10, 10, 8, 8, 1);
         // 港口格西侧为海：兵向东走过港口格（x=12）后撞上 (13,12) 的海。
         const int harborCell = cellAt(sim, 12, 12);
-        lwtest::atXY(sim.map(), 13, 12).land = false;
+        lwtest::atXY(sim.map(), 13, 12).terrain = lw::MapTerrain::Sea;
         if (withHarbor) {
             EXPECT_GE(sim.map().addBuilding(BuildingType::harbor, 1, harborCell, 0.0), 0);
             sim.faction(1).buildingCount = 1;
@@ -374,7 +373,7 @@ TEST(Building, HarborForcesOwnArmyToSea) {
         sim.registry().get<comp::Velocity>(e).angle = 0.0;  // 正东
         for (int i = 0; i < 60; ++i) {
             sim.tick();
-            if (!sim.registry().get<comp::OnLand>(e).value) return i;
+            if (!lwtest::armyOnLand(sim.map(), sim.registry().get<comp::Position>(e))) return i;
         }
         return -1;
     };
@@ -388,7 +387,7 @@ TEST(Building, HarborDoesNotAffectEnemy) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 8, 8, 1);
     const int harborCell = cellAt(sim, 12, 12);
-    lwtest::atXY(sim.map(), 13, 12).land = false;
+    lwtest::atXY(sim.map(), 13, 12).terrain = lw::MapTerrain::Sea;
     ASSERT_GE(sim.map().addBuilding(BuildingType::harbor, 1, harborCell, 0.0), 0);
     sim.faction(1).alive = true;
     sim.faction(2).alive = true;
@@ -400,7 +399,7 @@ TEST(Building, HarborDoesNotAffectEnemy) {
     // 用 20 tick 的短窗口（必下海会在首 tick 跨边时立刻发生）。
     Simulation sim2 = makeCleanSim();
     ownArea(sim2, 10, 10, 8, 8, 1);
-    lwtest::atXY(sim2.map(), 13, 12).land = false;
+    lwtest::atXY(sim2.map(), 13, 12).terrain = lw::MapTerrain::Sea;
     ASSERT_GE(sim2.map().addBuilding(BuildingType::harbor, 1, cellAt(sim2, 12, 12), 0.0), 0);
     sim2.faction(1).alive = true;
     sim2.faction(2).alive = true;
@@ -410,7 +409,7 @@ TEST(Building, HarborDoesNotAffectEnemy) {
     sim2.registry().get<comp::Position>(e2) = comp::Position{wx, wy};
     sim2.registry().get<comp::Velocity>(e2).angle = 0.0;
     for (int i = 0; i < 20; ++i) sim2.tick();
-    EXPECT_TRUE(sim2.registry().get<comp::OnLand>(e2).value)
+    EXPECT_TRUE(lwtest::armyOnLand(sim2.map(), sim2.registry().get<comp::Position>(e2)))
         << "敌方兵不受己方港口影响（下海概率照常，20 tick 内不应必下海）";
     (void)e;
 }
@@ -458,6 +457,9 @@ TEST(Building, TurretFiresAlongFacing) {
     // → 敌兵被标死（tick 末销毁）。"敌兵死亡"即"炮塔确实发射了"的证据（不受子弹飞行/消失影响）。
     auto enemy = SpawnSystem::spawnArmy(sim, 12.5 + 0.5, 12.5, 2, ArmyType::normal);
     ASSERT_TRUE(enemy != entt::null);
+    // 冻结敌兵：本用例只验证炮塔周期发射与命中，避免敌兵随机朝向后反过来拆掉炮塔。
+    sim.registry().get<comp::BaseSpeed>(enemy).value = 0.0;
+    sim.registry().get<comp::Speed>(enemy).value = 0.0;
     sim.faction(2).alive = true;
     for (int i = 0; i < 2; ++i) sim.tick();  // 触发发射 + 子弹飞行
     EXPECT_FALSE(sim.registry().valid(enemy)) << "炮塔应在 UnitAction 阶段发射并命中（与兵同 tick）";
@@ -579,7 +581,7 @@ TEST(Building, AiEnabledEnqueuesWithoutAdvancingSpawnAngle) {
     sim.configForTest().buildings[static_cast<size_t>(BuildingType::turret)].aiEnabled = 1;
     for (int idx = 0; idx < sim.map().cellCount(); ++idx) {
         auto& c = sim.map().atIndex(idx);
-        if (!c.land) continue;
+        if (!lwtest::cellIsLand(c)) continue;
         c.cityId = -1;
         c.belongi = 1;
     }
@@ -618,9 +620,8 @@ TEST(Building, AiBuiltMapSnapshotContinuationMatchesDirect) {
         sim.map().configureCanonical(TilingType::Square, 32, 32);
         for (int idx = 0; idx < sim.map().cellCount(); ++idx) {
             MapCell& c = sim.map().atIndex(idx);
-            c.land = true;
+            c.terrain = lw::MapTerrain::Land;
             c.cityId = -1;
-            c.mountain = false;
             c.belongi = 0;
         }
         // 打开全部建筑 AI（这是第一批默认值之外的场景）。
@@ -629,7 +630,7 @@ TEST(Building, AiBuiltMapSnapshotContinuationMatchesDirect) {
         // 全陆地归势力1（含临海格：海邻由地图原有海岸提供 → 港口也可建）。
         for (int idx = 0; idx < sim.map().cellCount(); ++idx) {
             auto& c = sim.map().atIndex(idx);
-            if (c.land) c.belongi = 1;
+            if (lwtest::cellIsLand(c)) c.belongi = 1;
         }
         for (int id = 2; id <= 8; ++id) sim.faction(id).alive = false;
         Faction& f = sim.faction(1);

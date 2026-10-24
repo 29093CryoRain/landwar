@@ -30,6 +30,9 @@ struct CliOptions {
     // 显式传 0 → 无河回归路径）。
     double riverDensity = 0.005;
     bool riverDensitySet = false;
+    // 地形系统：--swamp-density <d> 覆盖随机图沼泽密度（默认 0 = 无沼，便于烟测/基线隔离）。
+    double swampDensity = 0.0;
+    bool swampDensitySet = false;
 };
 
 // 解析 argv。任何模拟控制参数（--seed/--ticks/--speed/--summary/--save/--load/--replay）都视作无头。

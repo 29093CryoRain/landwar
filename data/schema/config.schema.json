@@ -14,7 +14,7 @@
     "color": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "integer", "minimum": 0, "maximum": 255}, {"type": "integer", "minimum": 0, "maximum": 255}], "minItems": 3, "maxItems": 3},
     "map": {
       "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
-      "required": ["blockSize", "panelWidth", "capitalMinDistance", "cityMountainWeight", "forceCoastRangeMultiplier", "forceCoastStrengthMultiplier", "tiling"],
+      "required": ["blockSize", "panelWidth", "capitalMinDistance", "cityTerrainWeight", "noiseGen", "mountainGen", "swampGen", "forceCoastRangeMultiplier", "forceCoastStrengthMultiplier", "tiling"],
       "properties": {
     "weapons": {"type": "array", "items": {"$ref": "#/$defs/weapon"}},
     "buildings": {"type": "array", "items": {"$ref": "#/$defs/building"}},
@@ -29,7 +29,11 @@
       }
     },
         "blockSize": {"type": "integer", "exclusiveMinimum": 0}, "panelWidth": {"type": "integer", "minimum": 0}, "capitalMinDistance": {"type": "integer", "minimum": 0},
-        "cityMountainWeight": {"$ref": "#/$defs/nonNegative"}, "forceCoastRangeMultiplier": {"$ref": "#/$defs/nonNegative"}, "forceCoastStrengthMultiplier": {"$ref": "#/$defs/nonNegative"},
+        "cityTerrainWeight": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["land", "mountain", "swamp"], "properties": {"land": {"$ref": "#/$defs/nonNegative"}, "mountain": {"$ref": "#/$defs/nonNegative"}, "swamp": {"$ref": "#/$defs/nonNegative"}}},
+        "noiseGen": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["featureCount", "octaves", "lacunarity", "gain"], "properties": {"featureCount": {"$ref": "#/$defs/positive"}, "octaves": {"type": "integer", "minimum": 1, "maximum": 8}, "lacunarity": {"type": "number", "minimum": 1, "maximum": 8}, "gain": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}}},
+        "mountainGen": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["ridgeWeight", "ridgeSmoothPasses"], "properties": {"ridgeWeight": {"$ref": "#/$defs/nonNegative"}, "ridgeSmoothPasses": {"type": "integer", "minimum": 0, "maximum": 8}}},
+        "swampGen": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU", "seaRangeU", "slopeScale", "bias", "neighborBonus", "densityScale"], "properties": {"riverWeight": {"$ref": "#/$defs/nonNegative"}, "seaWeight": {"$ref": "#/$defs/nonNegative"}, "lowWeight": {"$ref": "#/$defs/nonNegative"}, "flatWeight": {"$ref": "#/$defs/nonNegative"}, "riverRangeU": {"$ref": "#/$defs/positive"}, "seaRangeU": {"$ref": "#/$defs/positive"}, "slopeScale": {"$ref": "#/$defs/positive"}, "bias": {"$ref": "#/$defs/unitInterval"}, "neighborBonus": {"$ref": "#/$defs/nonNegative"}, "densityScale": {"$ref": "#/$defs/positive"}}},
+        "forceCoastRangeMultiplier": {"$ref": "#/$defs/nonNegative"}, "forceCoastStrengthMultiplier": {"$ref": "#/$defs/nonNegative"},
         "tiling": {"type": "string", "enum": ["square", "hex", "tri", "arch_33336", "arch_33434", "arch_3464", "arch_3636", "arch_31212", "arch_4612", "arch_488", "laves_3636", "laves_31212", "laves_4612", "laves_488", "laves_33434", "laves_33336", "laves_3464"]}
       }
     },
@@ -42,8 +46,11 @@
       "properties": {"initialGoSeaProbability": {"$ref": "#/$defs/unitInterval"}, "goSeaIncrease": {"$ref": "#/$defs/nonNegative"}, "goSeaChanceConst": {"$ref": "#/$defs/nonNegative"}, "goSeaChanceDenominator": {"$ref": "#/$defs/positive"}, "seaSpeedMult": {"$ref": "#/$defs/positive"}}
     },
     "terrain": {
-      "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["seaChannelMin", "probFloor", "probScale", "mountainEnterChance", "mountainSpeedMult"],
-      "properties": {"seaChannelMin": {"type": "integer", "minimum": 0, "maximum": 255}, "probFloor": {"type": "integer", "minimum": 0, "maximum": 255}, "probScale": {"type": "integer", "exclusiveMinimum": 0, "maximum": 255}, "mountainEnterChance": {"$ref": "#/$defs/unitInterval"}, "mountainSpeedMult": {"$ref": "#/$defs/positive"}}
+      "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["mountain", "swamp"],
+      "properties": {
+        "mountain": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["enterChance", "speedMult", "projectileLifespanCostMult"], "properties": {"enterChance": {"$ref": "#/$defs/unitInterval"}, "speedMult": {"$ref": "#/$defs/positive"}, "projectileLifespanCostMult": {"$ref": "#/$defs/positive"}}},
+        "swamp": {"type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["speedMultFast", "speedMultSlow", "speedThresholdMult"], "properties": {"speedMultFast": {"$ref": "#/$defs/positive"}, "speedMultSlow": {"$ref": "#/$defs/positive"}, "speedThresholdMult": {"$ref": "#/$defs/positive"}}}
+      }
     },
     "allyGate": {
       "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}}, "required": ["leakPerCell", "tolerancePerCell", "alarmThreshold"],

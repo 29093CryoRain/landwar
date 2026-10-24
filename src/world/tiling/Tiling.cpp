@@ -1267,6 +1267,37 @@ void TilingGeom::gridCenter(int index, double& gx, double& gy) const {
     gy = table_->inv10 * ux + table_->inv11 * uy;
 }
 
+void TilingGeom::gridPointAt(double wx, double wy, double& gx, double& gy) const {
+    if (!hasSkewedPeriod()) {
+        gx = wx;
+        gy = wy;
+        return;
+    }
+    ensureTable();
+    if (!table_) {
+        gx = gy = 0.0;
+        return;
+    }
+    const double ux = wx + worldMinX();
+    const double uy = wy + worldMinY();
+    gx = table_->inv00 * ux + table_->inv01 * uy;
+    gy = table_->inv10 * ux + table_->inv11 * uy;
+}
+
+double TilingGeom::boundaryDistanceAt(double wx, double wy) const {
+    ensureTable();
+    if (!table_) return 0.0;
+    double u = 0.0, v = 0.0;
+    periodicCoordinates(*table_, wx + worldMinX(), wy + worldMinY(), u, v);
+    const double mapUmax = table_->umax + static_cast<double>(cols - 1);
+    const double mapVmax = table_->vmax + static_cast<double>(rows - 1);
+    double distance = (u - table_->umin) * table_->uDistanceScale;
+    distance = std::min(distance, (mapUmax - u) * table_->uDistanceScale);
+    distance = std::min(distance, (v - table_->vmin) * table_->vDistanceScale);
+    distance = std::min(distance, (mapVmax - v) * table_->vDistanceScale);
+    return std::max(0.0, distance);
+}
+
 double TilingGeom::cellBoundaryDistance(int index) const {
     ensureTable();
     if (!table_ || index < 0 || index >= cellCount()) return 0.0;

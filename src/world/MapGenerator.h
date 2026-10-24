@@ -21,9 +21,11 @@ struct MapGenParams {
     double mountainDensity = 0.08;  // 内陆山占比目标（clamp [0,0.9]，期望值经骰子近似）
     double cityDensity = 0.02;      // 城占比目标（占陆地格）
     // 河密度（河流系统 §9.1）：河数 = round(riverDensity × **总格数**)；0 = 无河（不消耗 RNG）。
-    // 成员默认 0.0（"不显式给值 = 无河"）；菜单/Options 侧默认 0.02。
+    // 成员默认 0.0（"不显式给值 = 无河"）；菜单/Options 侧默认 0.005。
     double riverDensity = 0.0;
-    double cityMountainWeight = 0.3; // 山地格城市权重（普通陆地=1.0）
+    // 沼泽密度（地形系统 §5.2/§6）：生成强度（不是承诺的格数占比），范围 [0,0.9]。
+    // 0 = 关闭：直接跳过，不洗牌、不消耗任何 RNG。
+    double swampDensity = 0.0;
     bool forceCoast = false;        // 强制边缘为海：真实界外点邻接格必为海，并向内平滑削减海拔
     TilingType tiling = TilingType::Square;  // P12：密铺（square/hex/tri）
     double forceCoastRangeMultiplier = 1.0;    // 边缘海拔衰减范围倍率
@@ -37,7 +39,8 @@ public:
     // riverGen = cfg.river.gen（随机成河参数；默认值即代码默认，测试可直接省略）。
     static bool generate(std::uint32_t seed, const MapGenParams& params, MapDefinition& out,
                          const Config::City& cityConfig = Config::City{},
-                         const Config::River::Gen& riverGen = Config::River::Gen{});
+                         const Config::River::Gen& riverGen = Config::River::Gen{},
+                         const Config::Map& mapConfig = Config::Map{});
 
     // Explicit native export API（导出到文件）。**必须转发与内存版相同的 city/river 配置**，
     // 否则同一个 (seed, params) 在"导出文件"与"直接生成"两条路径上会因等级幂律指数不同
@@ -45,11 +48,13 @@ public:
     // 该用例此前只因两次采样的等级恰好相同而偶然通过）。默认值只为兼容旧调用点。
     static bool generate(const std::string& path, std::uint32_t seed, const MapGenParams& p,
                          const Config::City& cityConfig = Config::City{},
-                         const Config::River::Gen& riverGen = Config::River::Gen{});
+                         const Config::River::Gen& riverGen = Config::River::Gen{},
+                         const Config::Map& mapConfig = Config::Map{});
 
-    // Default native export path, ending in .landmap（含河密度，避免不同密度撞名）。
+    // Default native export path, ending in .landmap（含河/沼密度与影响生成的配置，避免撞名）。
     static std::string defaultPath(std::uint32_t seed, const MapGenParams& p,
-                                   const Config::River::Gen& riverGen = Config::River::Gen{});
+                                   const Config::River::Gen& riverGen = Config::River::Gen{},
+                                   const Config::Map& mapConfig = Config::Map{});
 };
 
 }  // namespace lw

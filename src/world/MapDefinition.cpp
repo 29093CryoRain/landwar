@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -18,38 +19,6 @@ using Json = nlohmann::json;
 
 void setError(std::string* err, const std::string& message) {
     if (err) *err = message;
-}
-
-char terrainCode(MapTerrain terrain) {
-    switch (terrain) {
-        case MapTerrain::Sea: return 'S';
-        case MapTerrain::Land: return 'L';
-        case MapTerrain::Mountain: return 'M';
-        case MapTerrain::City: return 'C';
-    }
-    return 'S';
-}
-
-bool parseTerrain(const Json& value, MapTerrain& out) {
-    if (!value.is_string()) return false;
-    const std::string name = value.get<std::string>();
-    if (name == "sea") {
-        out = MapTerrain::Sea;
-        return true;
-    }
-    if (name == "land") {
-        out = MapTerrain::Land;
-        return true;
-    }
-    if (name == "mountain") {
-        out = MapTerrain::Mountain;
-        return true;
-    }
-    if (name == "city") {
-        out = MapTerrain::City;
-        return true;
-    }
-    return false;
 }
 
 bool lessEdgeRef(const MapEdgeRef& a, const MapEdgeRef& b) {
@@ -69,6 +38,56 @@ MapEdgeRef canonicalEdgeRef(const TilingGeom& geometry, const MapEdgeRef& ref) {
 }
 
 }  // namespace
+
+const char* terrainName(MapTerrain terrain) {
+    switch (terrain) {
+        case MapTerrain::Sea: return "sea";
+        case MapTerrain::Land: return "land";
+        case MapTerrain::Mountain: return "mountain";
+        case MapTerrain::Swamp: return "swamp";
+    }
+    return "sea";
+}
+
+char terrainCode(MapTerrain terrain) {
+    switch (terrain) {
+        case MapTerrain::Sea: return 'S';
+        case MapTerrain::Land: return 'L';
+        case MapTerrain::Mountain: return 'M';
+        case MapTerrain::Swamp: return 'W';
+    }
+    return 'S';
+}
+
+bool terrainFromName(const std::string& name, MapTerrain& out) {
+    if (name == "sea") {
+        out = MapTerrain::Sea;
+        return true;
+    }
+    if (name == "land") {
+        out = MapTerrain::Land;
+        return true;
+    }
+    if (name == "mountain") {
+        out = MapTerrain::Mountain;
+        return true;
+    }
+    if (name == "swamp") {
+        out = MapTerrain::Swamp;
+        return true;
+    }
+    return false;
+}
+
+bool terrainFromCode(char code, MapTerrain& out) {
+    switch (code) {
+        case 'S': out = MapTerrain::Sea; return true;
+        case 'L': out = MapTerrain::Land; return true;
+        case 'M': out = MapTerrain::Mountain; return true;
+        case 'W': out = MapTerrain::Swamp; return true;
+        default: return false;
+    }
+}
 
 bool normalizeRiverRefs(const TilingGeom& geometry, const std::vector<MapEdgeRef>& input,
                         const std::function<bool(int)>& isLand, std::vector<MapEdgeRef>& out,
@@ -124,7 +143,7 @@ bool MapDefinition::validate(std::string* err) const {
     }
     for (const MapTerrain value : terrain) {
         if (value != MapTerrain::Sea && value != MapTerrain::Land &&
-            value != MapTerrain::Mountain && value != MapTerrain::City) {
+            value != MapTerrain::Mountain && value != MapTerrain::Swamp) {
             setError(err, "map definition has invalid terrain");
             return false;
         }
@@ -136,12 +155,34 @@ bool MapDefinition::validate(std::string* err) const {
             setError(err, "map definition has invalid city record");
             return false;
         }
+        if (terrain[static_cast<size_t>(city.baseIndex)] == MapTerrain::Sea) {
+            setError(err, "map definition city anchor lies on sea");
+            return false;
+        }
+    }
+    // 未解析城市标记：下标合法、非海、无重复。与已解析城市基建格的重叠由 Map 载入时
+    // 按城市形状表校验（MapDefinition 不知道配置里的形状）。
+    std::vector<int> sortedMarks = cityMarks;
+    std::sort(sortedMarks.begin(), sortedMarks.end());
+    if (std::adjacent_find(sortedMarks.begin(), sortedMarks.end()) != sortedMarks.end()) {
+        setError(err, "map definition cityMarks contains duplicates");
+        return false;
+    }
+    for (const int mark : sortedMarks) {
+        if (mark < 0 || mark >= geometry.cellCount()) {
+            setError(err, "map definition cityMarks is out of range");
+            return false;
+        }
+        if (terrain[static_cast<size_t>(mark)] == MapTerrain::Sea) {
+            setError(err, "map definition cityMark lies on sea");
+            return false;
+        }
     }
     std::vector<MapEdgeRef> normalizedRivers;
     if (!normalizeRiverRefs(
             geometry, rivers,
             [this](int index) {
-                return terrain[static_cast<size_t>(index)] != MapTerrain::Sea;
+                return isLandTerrain(terrain[static_cast<size_t>(index)]);
             },
             normalizedRivers, err))
         return false;
@@ -151,7 +192,7 @@ bool MapDefinition::validate(std::string* err) const {
 std::string MapDefinition::toJson() const {
     Json root;
     root["format"] = "landwar.map";
-    root["version"] = 2;
+    root["version"] = 3;
     root["tiling"] = tilingName(tiling);
     root["cols"] = cols;
     root["rows"] = rows;
@@ -173,6 +214,11 @@ std::string MapDefinition::toJson() const {
                                    {"baseIndex", city.baseIndex},
                                    {"shapeVariant", city.shapeVariant}});
     }
+    // 未解析城市标记：始终输出（空数组也输出，便于人读与 diff），升序、无重复。
+    std::vector<int> marks = cityMarks;
+    std::sort(marks.begin(), marks.end());
+    marks.erase(std::unique(marks.begin(), marks.end()), marks.end());
+    root["cityMarks"] = marks;
     // 河（§5.1）：始终输出（空数组也输出，便于人读与 diff）；规范 + 升序 + 去重，
     // 保证同一逻辑内容字节稳定。非法引用（临海/边界）由 validate() 拦截，不在此报错。
     std::vector<MapEdgeRef> ordered;
@@ -194,13 +240,13 @@ bool MapDefinition::fromJson(const std::string& text, MapDefinition& out, std::s
         return false;
     }
     if (!root.is_object() || root.value("format", "") != "landwar.map" ||
-        root.value("version", 0) != 2 || !root.contains("tiling") ||
+        root.value("version", 0) != 3 || !root.contains("tiling") ||
         !root["tiling"].is_string() || !root.contains("cols") ||
         !root["cols"].is_number_integer() || !root.contains("rows") ||
         !root["rows"].is_number_integer() || !root.contains("terrain") ||
         !root["terrain"].is_array() || !root.contains("cities") ||
         !root["cities"].is_array()) {
-        setError(err, "map definition has an invalid header");
+        setError(err, "map definition has an invalid header (expected format landwar.map v3)");
         return false;
     }
 
@@ -223,7 +269,7 @@ bool MapDefinition::fromJson(const std::string& text, MapDefinition& out, std::s
     const auto isCompactRow = [](const Json& value, std::size_t width) {
         if (!value.is_string() || value.get<std::string>().size() != width) return false;
         for (char code : value.get<std::string>())
-             if (code != 'S' && code != 'L' && code != 'M' && code != 'C') return false;
+            if (code != 'S' && code != 'L' && code != 'M' && code != 'W') return false;
         return true;
     };
     const bool rowEncoding = terrain.size() == static_cast<size_t>(parsed.rows) &&
@@ -236,21 +282,19 @@ bool MapDefinition::fromJson(const std::string& text, MapDefinition& out, std::s
                 return false;
             }
             for (char code : row.get<std::string>()) {
-                if (code == 'S') parsed.terrain.push_back(MapTerrain::Sea);
-                else if (code == 'L') parsed.terrain.push_back(MapTerrain::Land);
-                else if (code == 'M') parsed.terrain.push_back(MapTerrain::Mountain);
-                else if (code == 'C') parsed.terrain.push_back(MapTerrain::City);
-                else {
+                MapTerrain value;
+                if (!terrainFromCode(code, value)) {
                     setError(err, "map definition has an invalid terrain code");
                     return false;
                 }
+                parsed.terrain.push_back(value);
             }
         }
     } else {
         parsed.terrain.reserve(terrain.size());
         for (const auto& value : terrain) {
             MapTerrain parsedTerrain;
-            if (!parseTerrain(value, parsedTerrain)) {
+            if (!value.is_string() || !terrainFromName(value.get<std::string>(), parsedTerrain)) {
                 setError(err, "map definition has an invalid terrain value");
                 return false;
             }
@@ -267,6 +311,22 @@ bool MapDefinition::fromJson(const std::string& text, MapDefinition& out, std::s
         }
         parsed.cities.push_back({value["level"].get<double>(), value["baseIndex"].get<int>(),
                                  value["shapeVariant"].get<int>()});
+    }
+    // 未解析城市标记（v3）：缺键 = 无标记；存在则逐项解析，合法性交给 validate()。
+    if (root.contains("cityMarks")) {
+        if (!root["cityMarks"].is_array()) {
+            setError(err, "map definition cityMarks is not an array");
+            return false;
+        }
+        parsed.cityMarks.reserve(root["cityMarks"].size());
+        for (const auto& value : root["cityMarks"]) {
+            if (!value.is_number_integer()) {
+                setError(err, "map definition has an invalid cityMark");
+                return false;
+            }
+            parsed.cityMarks.push_back(value.get<int>());
+        }
+        std::sort(parsed.cityMarks.begin(), parsed.cityMarks.end());
     }
     // 河（§5.1）：缺键 = 无河；存在则逐项解析，合法性交给 validate()（越界/临海/重复）。
     if (root.contains("rivers")) {

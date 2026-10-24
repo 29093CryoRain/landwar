@@ -108,7 +108,7 @@ bool mapDiceEqual(const lw::Map& a, const lw::Map& b) {
         for (int x = 0; x < a.width(); ++x) {
             const auto& ca = lwtest::atXY(a, x, y);
             const auto& cb = lwtest::atXY(b, x, y);
-            if (ca.land != cb.land || ca.mountain != cb.mountain) return false;
+            if (ca.terrain != cb.terrain) return false;
         }
     }
     return true;
@@ -162,7 +162,7 @@ TEST(Simulation, NativeFileMapDoesNotConsumeMapSeed) {
     // Terrain and city records are fixed by the native file.
     for (int y = 0; y < a.map().height(); ++y) {
         for (int x = 0; x < a.map().width(); ++x) {
-            EXPECT_EQ(lwtest::atXY(a.map(), x, y).land, lwtest::atXY(b.map(), x, y).land) << "(" << x << "," << y << ")";
+            EXPECT_EQ(lwtest::atXY(a.map(), x, y).terrain, lwtest::atXY(b.map(), x, y).terrain) << "(" << x << "," << y << ")";
         }
     }
     EXPECT_FALSE(anyCityDiff(a.map(), b.map()));

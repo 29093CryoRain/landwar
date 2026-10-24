@@ -57,6 +57,13 @@
 // 不变；Config.h 内置默认同步）→ AI 势力开始建炮塔/港口/转向塔/弹药库：建筑段由空变非空，
 // 且炮塔射击、弹药库 onDestroy、港口/转向塔改兵路反过来影响领地与兵 → 基线有意漂移：
 // 方 0x1945fa8350fa8160、六 0x6e6015a34aeeda30、三 0xea8dea82ea1d2597。
+// 2026-10-23：**地形系统落地**（城市地形权重修复 → 随机图城市锚点分布改变；地形/移速统一）
+// → 基线有意漂移：方 0x48c8fb0d482c05c7、六 0xcefba492758efe5b、三 0x41b2023ad0e7f314。
+// 2026-10-24：修复地形重构把登陆 tick 暂存为 bool 的回归，恢复原下海概率；上述值包含错误行为。
+// 修复后实测：方 0x8b8f8a119da41ef5、六 0x7b304fb39c21f951、三 0x7d2fad5d6ac6f23c。
+// 同日：修复子弹浮点寿命残值导致的静止残留；三变为 0x1c18f7c86ae34f3a，方/六不变。
+// 同日：使用实际 cfg.map/cfg.river.gen 和海岸倍率重跑用户当前参数：
+// 方 0xa7ac7d49fcc51c27、六 0x457547b5bfc27447、三 0xc48137d501d0c897。
 // 当前值见 `.docs/工程规范.md` §3（唯一权威）。
 #include <gtest/gtest.h>
 
@@ -114,10 +121,11 @@ std::uint64_t runRandomBaseline(lw::TilingType t, int ticks = 2500) {
     cfg.map.tiling = lw::tilingName(t);
     // 河流系统 §9.9：显式 riverDensity = 0 —— 这三条基线的原意是"纯陆/海/山/城的移动与
     // 势力确定性"，无河路径不消耗任何 RNG → 与历史输出逐字节一致。
-    lw::MapGenParams gp{120, 120, 0.5, 0.1, 0.015, /*riverDensity=*/0.0, 0.3,
-                        /*forceCoast=*/true, t};
+    lw::MapGenParams gp{120, 120, 0.5, 0.1, 0.015, /*riverDensity=*/0.0, 0.0,
+                        /*forceCoast=*/true, t, cfg.map.forceCoastRangeMultiplier,
+                        cfg.map.forceCoastStrengthMultiplier};
     lw::MapDefinition definition;
-    EXPECT_TRUE(lw::MapGenerator::generate(42, gp, definition, cfg.city));
+    EXPECT_TRUE(lw::MapGenerator::generate(42, gp, definition, cfg.city, cfg.river.gen, cfg.map));
     cfg.map.width = definition.cols;
     cfg.map.height = definition.rows;
     cfg.map.tiling = lw::tilingName(definition.tiling);
@@ -156,9 +164,9 @@ TEST(Determinism, SmallTiledAllTilingsSameSeedSameHash) {
         lw::Config cfg = lwtest::loadCfg();
         cfg.map.tiling = lw::tilingName(t);
         // 城密度 0.02：2026-10-04 起首都只能落在已有城市上，密度太低会凑不齐 8 个首都。
-        lw::MapGenParams gp{32, 32, 0.40, 0.05, 0.02, /*riverDensity=*/0.0, 0.3, false, t};
+        lw::MapGenParams gp{32, 32, 0.40, 0.05, 0.02, /*riverDensity=*/0.0, 0.0, false, t};
         lw::MapDefinition definition;
-        ASSERT_TRUE(lw::MapGenerator::generate(777, gp, definition, cfg.city));
+        ASSERT_TRUE(lw::MapGenerator::generate(777, gp, definition, cfg.city, cfg.river.gen, cfg.map));
         ASSERT_GE(definition.cities.size(), 8u) << lw::tilingName(t) << " 城太少，放不下 8 个首都";
         cfg.map.width = definition.cols;
         cfg.map.height = definition.rows;
@@ -182,10 +190,11 @@ TEST(Determinism, SmallTiledAllTilingsSameSeedSameHash) {
 std::uint64_t runRiverBaseline(lw::TilingType t, int ticks = 2500) {
     lw::Config cfg = lwtest::loadCfg();
     cfg.map.tiling = lw::tilingName(t);
-    lw::MapGenParams gp{120, 120, 0.5, 0.1, 0.015, /*riverDensity=*/0.02, 0.3,
-                        /*forceCoast=*/true, t};
+    lw::MapGenParams gp{120, 120, 0.5, 0.1, 0.015, /*riverDensity=*/0.02, 0.0,
+                        /*forceCoast=*/true, t, cfg.map.forceCoastRangeMultiplier,
+                        cfg.map.forceCoastStrengthMultiplier};
     lw::MapDefinition definition;
-    EXPECT_TRUE(lw::MapGenerator::generate(42, gp, definition, cfg.city, cfg.river.gen));
+    EXPECT_TRUE(lw::MapGenerator::generate(42, gp, definition, cfg.city, cfg.river.gen, cfg.map));
     EXPECT_FALSE(definition.rivers.empty()) << "河密度 0.02 应生成河";
     cfg.map.width = definition.cols;
     cfg.map.height = definition.rows;

@@ -15,11 +15,6 @@
 
 namespace lw {
 
-namespace {
-// 概率 ramp：p = clamp((channel - probFloor) / probScale, 0, 1)。
-// channel <= floor → 0；channel == floor+scale → 1（线性）。山用 R、城用 G 通道。
-}  // namespace
-
 double Map::sampleCityLevel(const Config::City& cc, const Config::City::TilingSet& set, Rng& rng) {
     // 等级采样（.docs/临时文本.txt 修正幂律）：
     //   S = 形状表展开的可重等级集合（同一级多个形状变体 = 多个元素，n_x 即重复次数）；
@@ -168,11 +163,7 @@ bool Map::loadFromDefinition(const MapDefinition& definition, std::string* err) 
     clear();
     for (int idx = 0; idx < cellCount(); ++idx) {
         MapCell& cell = atIndex(idx);
-        const MapTerrain value = definition.terrain[static_cast<size_t>(idx)];
-        cell.land = value != MapTerrain::Sea;
-        cell.mountain = value == MapTerrain::Mountain;
-        if (value == MapTerrain::City) cell.mountain = false;
-        cell.cityAllowed = cell.land;
+        cell.terrain = definition.terrain[static_cast<size_t>(idx)];
     }
     // 河（§5.2）：地形已就绪（land 已知）→ 建边要素索引与规范边列表。
     if (!setRiversFromDefinition(definition.rivers, err)) return false;
@@ -190,6 +181,9 @@ bool Map::loadFromDefinition(const MapDefinition& definition, std::string* err) 
         if (shape->anchorBaseMask != 0) {
             const int base = record.baseIndex % std::max(1, geom_.baseCount());
             if (base >= 32 || (shape->anchorBaseMask & (1u << base)) == 0) {
+                spdlog::error("city anchor base invalid: baseIndex={} base={} mask=0x{:x} level={} variant={}",
+                              record.baseIndex, base, shape->anchorBaseMask, record.level,
+                              record.shapeVariant);
                 if (err) *err = "map definition city anchor base is invalid";
                 return false;
             }
@@ -202,7 +196,7 @@ bool Map::loadFromDefinition(const MapDefinition& definition, std::string* err) 
             return false;
         }
         for (int idx : occupied) {
-            if (idx < 0 || !unique.insert(idx).second || !atIndex(idx).land ||
+            if (idx < 0 || !unique.insert(idx).second || !isLandCell(atIndex(idx)) ||
                 atIndex(idx).cityId != -1) {
                 if (err) *err = "map definition city occupied cells are invalid";
                 return false;
@@ -222,6 +216,19 @@ bool Map::loadFromDefinition(const MapDefinition& definition, std::string* err) 
         cities_.push_back(std::move(city));
         updateCityGeometry(cities_.back());
     }
+    // 未解析城市标记：不产生运行时城市；下标/地形已在 MapDefinition::validate 校验，
+    // 这里再拒绝与已解析城市基建格重叠的标记（形状信息只有 Map 有）。载入时告警数量。
+    for (const int mark : definition.cityMarks) {
+        if (mark < 0 || mark >= cellCount() || !isLandCell(atIndex(mark)) ||
+            atIndex(mark).cityId != -1) {
+            if (err) *err = "map definition cityMark overlaps a city or lies on sea";
+            return false;
+        }
+    }
+    if (!definition.cityMarks.empty()) {
+        spdlog::warn("map has {} unresolved city mark(s); they are ignored at runtime",
+                     definition.cityMarks.size());
+    }
     return true;
 }
 
@@ -231,62 +238,86 @@ bool Map::loadFromLandmap(const std::string& path, std::string* err) {
     return loadFromDefinition(definition, err);
 }
 
-// 第二遍（方/六/三/表驱动共用）：按随机顺序处理山地/建城许可；然后按城市密度与
-// 幂律采样出目标等级列表，优先从大到小随机安置城市（见文件头注）。
-void Map::populateRandomCities(Rng& rng, double cityDensity, double mountainWeight) {
+// 城市落点（地形系统 §5.3）：目标座数 = round(cityDensity × 陆地格数)，不按地形折减；
+// 每个锚点按地形权重加权抽样（只读锚点格 terrain，不连乘形状覆盖格）。修复旧实现：
+// 旧代码只判断权重 > 0，0.3 与 1.0 没有不同概率。
+void Map::populateRandomCities(Rng& rng, double cityDensity, const Config::Map& mapConfig) {
     const auto& set = cityConfig_.setFor(geom_.type);
     if (set.levels.empty()) return;
-    std::vector<int> landCells;
-    std::vector<double> weights;
+    struct Candidate {
+        int index = -1;
+        double weight = 0.0;
+    };
+    std::vector<Candidate> cells;
+    cells.reserve(static_cast<size_t>(cellCount()));
+    double totalWeight = 0.0;
+    int landCount = 0;
     for (int idx = 0; idx < cellCount(); ++idx) {
         const MapCell& cell = atIndex(idx);
-        if (!cell.land) continue;
-        landCells.push_back(idx);
-        weights.push_back(cell.mountain ? std::max(0.0, mountainWeight) : 1.0);
+        if (!isLandCell(cell)) continue;
+        ++landCount;
+        double weight = mapConfig.cityTerrainWeight.land;
+        switch (cell.terrain) {
+            case MapTerrain::Mountain: weight = mapConfig.cityTerrainWeight.mountain; break;
+            case MapTerrain::Swamp: weight = mapConfig.cityTerrainWeight.swamp; break;
+            case MapTerrain::Land: break;
+            case MapTerrain::Sea: continue;
+        }
+        weight = std::max(0.0, weight);
+        if (weight <= 0.0) continue;
+        cells.push_back({idx, weight});
+        totalWeight += weight;
     }
-    if (landCells.empty()) return;
+    if (cells.empty() || totalWeight <= 0.0) return;
+    // 目标座数按**全部陆地格**（含权重 0 的地形）计算；权重只偏置落点，不折减目标。
     const int target = std::clamp(static_cast<int>(std::lround(
-                                       std::clamp(cityDensity, 0.0, 1.0) * landCells.size())),
-                                  0, static_cast<int>(landCells.size()));
+                                       std::clamp(cityDensity, 0.0, 1.0) * landCount)),
+                                  0, landCount);
     std::vector<double> levels;
     levels.reserve(static_cast<size_t>(target));
     for (int i = 0; i < target; ++i) levels.push_back(sampleCityLevel(cityConfig_, set, rng));
     std::sort(levels.begin(), levels.end(), std::greater<double>());
 
-    for (double level : levels) {
-        const int candidateCount = static_cast<int>(landCells.size());
+    // 按权重抽一个候选格（O(n) 累积；只在一次放置内用，非热路径）。
+    const auto sampleCandidate = [&]() -> const Candidate& {
+        double r = rng.unit() * totalWeight;
+        for (const Candidate& candidate : cells) {
+            if (r < candidate.weight || &candidate == &cells.back()) return candidate;
+            r -= candidate.weight;
+        }
+        return cells.back();
+    };
+    for (const double level : levels) {
+        const int tries = std::min(256, static_cast<int>(cells.size()));
         bool placed = false;
-        for (int tries = 0; tries < 200 && tries < candidateCount; ++tries) {
-            const int pos = rng.get(candidateCount - 1);
-            const int idx = landCells[static_cast<size_t>(pos)];
-            if (weights[static_cast<size_t>(pos)] <= 0.0 || !canPlaceCity(level, idx)) continue;
-            addCity(level, idx, &rng);
+        for (int attempt = 0; attempt < tries && !placed; ++attempt) {
+            const Candidate& candidate = sampleCandidate();
+            if (!canPlaceCity(level, candidate.index)) continue;
+            addCity(level, candidate.index, &rng);
             placed = true;
-            break;
         }
         if (placed) continue;
-        for (int pos = 0; pos < candidateCount; ++pos) {
-            const int idx = landCells[static_cast<size_t>(pos)];
-            if (weights[static_cast<size_t>(pos)] > 0.0 && canPlaceCity(level, idx)) {
-                addCity(level, idx, &rng);
+        // 有界尝试失败后回查也必须按权重选择可行锚点，不能退化成"扫描第一个能放的"。
+        std::vector<int> feasible;
+        std::vector<double> feasibleWeights;
+        double feasibleTotal = 0.0;
+        for (const Candidate& candidate : cells) {
+            if (!canPlaceCity(level, candidate.index)) continue;
+            feasible.push_back(candidate.index);
+            feasibleWeights.push_back(candidate.weight);
+            feasibleTotal += candidate.weight;
+        }
+        if (feasible.empty() || feasibleTotal <= 0.0) continue;
+        double r = rng.unit() * feasibleTotal;
+        int chosen = feasible.back();
+        for (size_t i = 0; i < feasible.size(); ++i) {
+            if (r < feasibleWeights[i] || i + 1 == feasible.size()) {
+                chosen = feasible[i];
                 break;
             }
+            r -= feasibleWeights[i];
         }
-    }
-}
-
-
-void Map::correctMountainCoast() {
-    // 共享顶点的海格也算邻海，山置普通陆；地图边界外不算海。
-    for (int idx = 0; idx < cellCount(); ++idx) {
-        MapCell& c = atIndex(idx);
-        if (!c.mountain) continue;
-        bool nearSea = false;
-        for (int k = 0; k < geom_.pointNeighborCount(idx) && !nearSea; ++k) {
-            const int nb = geom_.pointNeighbor(idx, k);
-            if (nb >= 0 && !atIndex(nb).land) nearSea = true;
-        }
-        if (nearSea) c.mountain = false;
+        addCity(level, chosen, &rng);
     }
 }
 
@@ -648,8 +679,8 @@ bool Map::canPlaceCityImpl(double level, int index, bool requireAllowed) const {
 std::vector<int> Map::placeableVariants(double level, int index, bool requireAllowed) const {
     std::vector<int> out;
     if (index < 0 || index >= cellCount()) return out;
-    if (requireAllowed && !atIndex(index).cityAllowed)
-        return out;  // 锚点须可成城（基图允许该格成城）
+    if (requireAllowed && !isLandCell(atIndex(index)))
+        return out;  // 锚点须是陆地（城市可落在任意陆地地形上）
     const auto& set = cityConfig_.setFor(geom_.type);
     const int vc = set.variantCount(level);
     if (vc <= 0) return out;  // 未注册等级 → 拒绝（旧 levelIndex<0 语义）
@@ -668,7 +699,7 @@ std::vector<int> Map::placeableVariants(double level, int index, bool requireAll
         for (int idx : cells) {
             if (idx < 0 || !unique.insert(idx).second) { ok = false; break; }
             const MapCell& c = atIndex(idx);
-            if (!c.land || c.cityId != -1) { ok = false; break; }  // 陆地且无重叠
+            if (!isLandCell(c) || c.cityId != -1) { ok = false; break; }  // 陆地且无重叠
         }
         if (ok) out.push_back(v);
     }
@@ -690,7 +721,7 @@ bool Map::setRiversFromDefinition(const std::vector<MapEdgeRef>& rivers, std::st
     if (!normalizeRiverRefs(
             geom_, rivers,
             [this](int index) {
-                return index >= 0 && index < cellCount() && atIndex(index).land;
+                return index >= 0 && index < cellCount() && isLandCell(atIndex(index));
             },
             normalized, err))
         return false;

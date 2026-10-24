@@ -57,9 +57,13 @@ entt::entity addArmy(TestWorld& w, double x, double y, int fid, ArmyType type,
     auto e = w.reg.create();
     w.reg.emplace<comp::Position>(e, x, y);
     w.reg.emplace<comp::Velocity>(e, angle);
+    // 测试辅助：按传入的 onland/inMountain 反推无地形速度（实际速度 = base × 地形因子）。
+    double base = speed;
+    if (!onland) base = speed / w.cfg.sea.seaSpeedMult;
+    else if (inMountain && slowsInMountain(w.cfg, static_cast<int>(type)))
+        base = speed / w.cfg.terrain.mountain.speedMult;
     w.reg.emplace<comp::Speed>(e, speed);
-    w.reg.emplace<comp::OnLand>(e, onland);
-    w.reg.emplace<comp::MountainState>(e, inMountain);
+    w.reg.emplace<comp::BaseSpeed>(e, base);
     w.reg.emplace<comp::FactionId>(e, fid);
     w.reg.emplace<comp::UnitType>(e, type);
     w.reg.emplace<comp::Collider>(e, 1.1);
@@ -81,7 +85,7 @@ void setupEnclosedFortyCellPocket(TestWorld& w) {
     constexpr int kOwnX0 = 4, kOwnY0 = 4, kOwnW = 8, kOwnH = 5;
     for (int y = 0; y < kRows; ++y)
         for (int x = 0; x < kCols; ++x) {
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
             lwtest::atXY(w.map, x, y).belongi = 2;  // 全图盟友领土：把己方地块四面完全包住
         }
     for (int y = kOwnY0; y < kOwnY0 + kOwnH; ++y)
@@ -115,7 +119,7 @@ TEST(Spawn, ArmyFieldsCorrect) {
     definition.rows = cfg.map.height;
     definition.tiling = cfg.map.tilingType();
     definition.terrain.assign(static_cast<std::size_t>(definition.cols * definition.rows),
-                               MapTerrain::Land);
+                               lw::MapTerrain::Land);
     lwtest::seedTestCities(definition);  // 首都只能落在已有城市上
     Simulation sim(cfg, 42);
     sim.setMapDefinition(std::move(definition));
@@ -127,7 +131,7 @@ TEST(Spawn, ArmyFieldsCorrect) {
     EXPECT_DOUBLE_EQ(sim.registry().get<comp::Speed>(e).value, 0.15);
     // 半径 = config.army.baseSize × 兵种 sizeMult（随 config 变化，勿硬编码）。
     EXPECT_DOUBLE_EQ(sim.registry().get<comp::Collider>(e).radius, sim.config().army.baseSize);
-    EXPECT_TRUE(sim.registry().get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyOnLand(sim.map(), sim.registry().get<comp::Position>(e)));
     EXPECT_EQ(sim.registry().get<comp::UnitType>(e).type, ArmyType::normal);
     EXPECT_EQ(sim.registry().get<comp::FactionId>(e).value, 1);
     EXPECT_EQ(sim.registry().get<comp::LandHistory>(e).lastLandTime, 0);
@@ -190,13 +194,13 @@ TEST(Spawn, AngleUsesFactionSequence) {
 
 TEST(Movement, GoToSeaSucceeds) {
     TestWorld w(5, 5);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
     // (2,1) 默认海。
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {true};  // 下海成功
     moveOnce(w, e);
-    EXPECT_FALSE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_FALSE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.15);  // speed /2
     // 2026-08 用户定夺：下海不再 break → 剩余步长(0.2)减半(0.1)后继续入海，x 越过边界到 2.1
     EXPECT_NEAR(w.reg.get<comp::Position>(e).x, 2.1, 1e-9);
@@ -204,12 +208,12 @@ TEST(Movement, GoToSeaSucceeds) {
 
 TEST(Movement, GoToSeaBouncesWhenChanceFails) {
     TestWorld w(5, 5);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {false};  // 下海失败 → 水平反弹
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, kPi, 0.02);  // 反弹角 + 随机小偏置
 }
@@ -218,7 +222,7 @@ TEST(Movement, BounceJitterUsesConfiguredUnitRange) {
     TestWorld w(5, 5);
     for (int y = 0; y < 5; ++y)
         for (int x = 0; x < 5; ++x) {
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
             lwtest::atXY(w.map, x, y).belongi = 1;
         }
     auto e = addArmy(w, 0.2, 2.5, 1, ArmyType::normal, kPi, 0.3, true);
@@ -231,21 +235,99 @@ TEST(Movement, BounceJitterUsesConfiguredUnitRange) {
 
 TEST(Movement, LandingFromSeaRestoresSpeed) {
     TestWorld w(5, 5);
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 0;  // 中立陆
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, false);
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);  // speed ×2 恢复
     EXPECT_EQ(lwtest::atXY(w.map, 2, 1).belongi, 1);                    // 登陆征服
     EXPECT_EQ(w.factions[1].landCount, 1);
 }
 
+TEST(Movement, LandingRecordsExactCurrentTick) {
+    for (const auto terrain : {MapTerrain::Land, MapTerrain::Mountain, MapTerrain::Swamp}) {
+        SCOPED_TRACE(static_cast<int>(terrain));
+        TestWorld w(5, 5);
+        lwtest::atXY(w.map, 2, 1).terrain = terrain;
+        lwtest::atXY(w.map, 2, 1).belongi = 1;
+        w.ttime = 10000;
+        auto e = addArmy(w, 1.9, 1.5, 1, ArmyType::normal, 0.0, 0.15, false);
+        w.reg.get<comp::LandHistory>(e).lastLandTime = 5000;
+        w.rng.results = {true};  // 山地登陆通过山骰；普通陆地/沼泽不掷骰。
+        moveOnce(w, e);
+        EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
+        EXPECT_EQ(w.reg.get<comp::LandHistory>(e).lastLandTime, w.ttime);
+    }
+}
+
+TEST(Movement, NonLandingTransitionsPreserveLastLandTick) {
+    for (const auto [src, dst] : {
+             std::pair{MapTerrain::Land, MapTerrain::Land},
+             std::pair{MapTerrain::Land, MapTerrain::Sea},
+             std::pair{MapTerrain::Sea, MapTerrain::Sea}}) {
+        SCOPED_TRACE(static_cast<int>(src));
+        SCOPED_TRACE(static_cast<int>(dst));
+        TestWorld w(5, 5);
+        lwtest::atXY(w.map, 1, 1).terrain = src;
+        lwtest::atXY(w.map, 1, 1).belongi = src == MapTerrain::Land ? 1 : 0;
+        lwtest::atXY(w.map, 2, 1).terrain = dst;
+        lwtest::atXY(w.map, 2, 1).belongi = dst == MapTerrain::Land ? 1 : 0;
+        w.ttime = 2345;
+        const bool onLand = src == MapTerrain::Land;
+        auto e = addArmy(w, 1.9, 1.5, 1, ArmyType::normal, 0.0,
+                         onLand ? 0.3 : 0.15, onLand);
+        w.reg.get<comp::LandHistory>(e).lastLandTime = 1234;
+        w.rng.results = {true};
+        moveOnce(w, e);
+        EXPECT_GT(w.reg.get<comp::Position>(e).x, 2.0);
+        EXPECT_EQ(w.reg.get<comp::LandHistory>(e).lastLandTime, 1234);
+    }
+}
+
+TEST(Movement, GoToSeaProbabilityUsesTimeSinceActualLanding) {
+    TestWorld w(6, 5);
+    for (const int x : {2, 3}) {
+        lwtest::atXY(w.map, x, 1).terrain = MapTerrain::Land;
+        lwtest::atXY(w.map, x, 1).belongi = 1;
+    }
+    constexpr int landingTick = 10000;
+    w.ttime = landingTick;
+    auto e = addArmy(w, 1.9, 1.5, 1, ArmyType::normal, 0.0, 0.15, false);
+    moveOnce(w, e);  // 海 → 陆。
+    w.reg.get<comp::Position>(e).x = 2.9;
+    ++w.ttime;
+    moveOnce(w, e);  // 陆 → 陆不能丢失上次登陆时间。
+    w.reg.get<comp::Position>(e).x = 3.9;
+    w.ttime = landingTick + 30;
+    w.goSeaProb = 1.2;
+    w.factions[1].mods.seaChanceMult = 1.5;
+
+    struct ProbabilityRng final : Rng {
+        std::vector<double> probabilities;
+        bool chance(double p) override {
+            probabilities.push_back(p);
+            return p > 0.1;
+        }
+        double unit() override { return 0.5; }
+    } rng;
+    auto ctx = MoveContext{w.map, w.factions, rng, w.pending, w.deaths,
+                           w.reg, w.hash, w.goSeaProb, w.ttime, w.cfg};
+    MovementSystem::moveArmy(ctx, e);
+    ASSERT_EQ(rng.probabilities.size(), 1u);
+    const double expected = (30 + w.cfg.sea.goSeaChanceConst) * w.goSeaProb
+                            / w.cfg.sea.goSeaChanceDenominator
+                            * w.factions[1].mods.seaChanceMult;
+    EXPECT_DOUBLE_EQ(rng.probabilities.front(), expected);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
+    EXPECT_EQ(w.reg.get<comp::LandHistory>(e).lastLandTime, landingTick);
+}
+
 TEST(Movement, ConquersEnemyLandAndBounces) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
@@ -260,9 +342,9 @@ TEST(Movement, ConquersEnemyLandAndBounces) {
 TEST(Movement, ConquersEnemyLandVanguardDoesNotBounce) {
     // 细节改进：先锋兵碰敌方领土概率不反弹（bounceMult=0.4）→ 征服后继续前进。
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::vanguard, 0.0, 0.3, true);
@@ -275,9 +357,9 @@ TEST(Movement, ConquersEnemyLandVanguardDoesNotBounce) {
 TEST(Movement, VanguardBouncesOnEnemy) {
     // 先锋也可能反弹（bounceMult=0.4 中签）：先征服再反弹（原版"弹回"语义）。
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::vanguard, 0.0, 0.3, true);
@@ -292,15 +374,15 @@ TEST(Movement, VanguardBouncesOnEnemy) {
 TEST(Movement, PioneerConquersAdjacentCellsOnEnemy) {
     // 细节改进：开拓兵碰敌方领土时，上下左右 4 邻格也一起占领（正方形网格）。
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;   // 目标格：敌方
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;   // 目标格：敌方
     lwtest::atXY(w.map, 2, 1).belongi = 2;
-    lwtest::atXY(w.map, 2, 2).land = true;   // 上
+    lwtest::atXY(w.map, 2, 2).terrain = lw::MapTerrain::Land;   // 上
     lwtest::atXY(w.map, 2, 2).belongi = 2;
-    lwtest::atXY(w.map, 2, 0).land = true;   // 下
+    lwtest::atXY(w.map, 2, 0).terrain = lw::MapTerrain::Land;   // 下
     lwtest::atXY(w.map, 2, 0).belongi = 2;
-    lwtest::atXY(w.map, 3, 1).land = true;   // 右
+    lwtest::atXY(w.map, 3, 1).terrain = lw::MapTerrain::Land;   // 右
     lwtest::atXY(w.map, 3, 1).belongi = 2;
     w.factions[1].landCount = 1;  // 原点 (1,1)
     w.factions[2].landCount = 4;  // 目标+上+下+右
@@ -320,11 +402,11 @@ TEST(Movement, PioneerConquersAdjacentCellsOnEnemy) {
 
 TEST(ConquestRules, CanConquerCellTruthTable) {
     TestWorld w(5, 5);
-    lwtest::atXY(w.map, 1, 1).land = true;  // 己方
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;  // 己方
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;  // 中立
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;  // 中立
     lwtest::atXY(w.map, 2, 1).belongi = 0;
-    lwtest::atXY(w.map, 3, 1).land = true;  // 敌方
+    lwtest::atXY(w.map, 3, 1).terrain = lw::MapTerrain::Land;  // 敌方
     lwtest::atXY(w.map, 3, 1).belongi = 2;
     const int own = lwtest::cellIndex(w.map, 1, 1);
     const int neutral = lwtest::cellIndex(w.map, 2, 1);
@@ -359,9 +441,9 @@ TEST(ConquestRules, CanConquerCellTruthTable) {
 
 TEST(Movement, AllyLandBouncesWithoutConquering) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
@@ -378,9 +460,9 @@ TEST(Movement, AllyLandBouncesWithoutConquering) {
 
 TEST(Movement, PassesThroughAllyLandWithoutBounce) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 2;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
@@ -393,9 +475,9 @@ TEST(Movement, PassesThroughAllyLandWithoutBounce) {
 
 TEST(Movement, FromAllyLandConquersWithoutBounce) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 2;  // 原格：盟友
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 3;  // 目标格：敌方
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
@@ -411,14 +493,14 @@ TEST(Movement, FromAllyLandConquersWithoutBounce) {
 
 TEST(Movement, LandsOnAllyLandWithoutConquering) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;  // 盟友陆，四周为海
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
     w.factions[2].landCount = 1;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.15, false);
     moveOnce(w, e);  // 规则 1：登陆但不征服、不反弹
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.3);  // 复原陆速
     EXPECT_EQ(lwtest::atXY(w.map, 2, 1).belongi, 2);
     EXPECT_EQ(w.factions[2].landCount, 1);
@@ -426,28 +508,28 @@ TEST(Movement, LandsOnAllyLandWithoutConquering) {
 
 TEST(Movement, AllyLandToSeaStillUsesGoSeaGate) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 2;  // 盟友陆；(2,1) 为海
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {false};  // 海洋闸门优先：失败仍反弹（不因两岸不可占领而必然入海）
     moveOnce(w, e);
-    EXPECT_TRUE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_TRUE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_NEAR(w.reg.get<comp::Velocity>(e).angle, kPi, 0.02);
     EXPECT_EQ(w.rng.next, 1u);
 }
 
 TEST(Movement, AllyLandToSeaEntersOnGoSeaSuccess) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 2;
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
     auto e = addArmy(w, 1.9, 1.9, 1, ArmyType::normal, 0.0, 0.3, true);
     w.rng.results = {true};  // 下海成功
     moveOnce(w, e);
-    EXPECT_FALSE(w.reg.get<comp::OnLand>(e).value);
+    EXPECT_FALSE(lwtest::armyOnLand(w.map, w.reg.get<comp::Position>(e)));
     EXPECT_DOUBLE_EQ(w.reg.get<comp::Speed>(e).value, 0.15);
 }
 
@@ -456,11 +538,11 @@ TEST(Movement, AllyLandToSeaEntersOnGoSeaSuccess) {
 // 盟友陆地判定与 canConquerCell 共用同一份盟友关系（唯一入口）。
 TEST(ConquestRules, IsAlliedLandTruthTable) {
     TestWorld w(5, 5);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;  // 己方
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;  // 盟友（下面建盟）
-    lwtest::atXY(w.map, 3, 1).land = true;
+    lwtest::atXY(w.map, 3, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 3, 1).belongi = 3;  // 敌方
     lwtest::atXY(w.map, 4, 1).belongi = 0;  // 中立（默认海 + 归属 0）
     const int own = lwtest::cellIndex(w.map, 1, 1);
@@ -475,7 +557,7 @@ TEST(ConquestRules, IsAlliedLandTruthTable) {
     EXPECT_FALSE(isAlliedLand(w.map, w.factions, 1, -1));
     EXPECT_FALSE(isAlliedLand(w.map, w.factions, 1, w.map.cellCount()));
     // 中立陆也不是盟友。
-    lwtest::atXY(w.map, 4, 1).land = true;
+    lwtest::atXY(w.map, 4, 1).terrain = lw::MapTerrain::Land;
     EXPECT_FALSE(isAlliedLand(w.map, w.factions, 1, neutral));
 
     w.factions[1].allianceId = 0;
@@ -487,9 +569,9 @@ TEST(ConquestRules, IsAlliedLandTruthTable) {
 // 被困单位反复撞盟友边界 → 统计量累积；越过报警阈值后下一次穿越放行一次（不反弹、不征服）并清零。
 TEST(Movement, AllyGateReleasesTrappedArmyThroughAllyLand) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;  // 己方小飞地
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;  // 盟友（围住飞地的一侧）
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
@@ -530,9 +612,9 @@ TEST(Movement, AllyGateReleasesTrappedArmyThroughAllyLand) {
 // → 判据按"每格尝试次数"计，与兵速无关。
 TEST(Movement, AllyGateLeakScalesWithArmySpeed) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
@@ -549,6 +631,7 @@ TEST(Movement, AllyGateLeakScalesWithArmySpeed) {
     w.reg.get<comp::Position>(e) = comp::Position{1.9, 1.9};
     w.reg.get<comp::Velocity>(e).angle = 0.0;
     w.reg.get<comp::AllyGate>(e).cusum = w.cfg.allyGate.alarmThreshold * 0.25;
+    w.reg.get<comp::BaseSpeed>(e).value = 0.3;
     w.reg.get<comp::Speed>(e).value = 0.3;
     moveOnce(w, e);
     const double fast = w.reg.get<comp::AllyGate>(e).cusum;
@@ -560,9 +643,9 @@ TEST(Movement, AllyGateLeakScalesWithArmySpeed) {
 // 直接穿过盟友领土（规则 1/3）不计观测；在盟友领土内部的反弹（河/山骰）也不算边界尝试。
 TEST(Movement, AllyGateIgnoresNonBorderCrossings) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 2;  // 原格：盟友内部
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 2;  // 目标格：盟友内部
     w.factions[1].allianceId = 0;
     w.factions[2].allianceId = 0;
@@ -571,7 +654,7 @@ TEST(Movement, AllyGateIgnoresNonBorderCrossings) {
     EXPECT_DOUBLE_EQ(w.reg.get<comp::AllyGate>(e).cusum, 0.0);
 
     // 原格也是盟友陆：山骰失败反弹发生在盟友领土内部，不算"盟友边界尝试"。
-    lwtest::atXY(w.map, 2, 1).mountain = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Mountain;
     w.reg.get<comp::Position>(e) = comp::Position{1.9, 1.9};
     w.reg.get<comp::Velocity>(e).angle = 0.0;
     w.rng.results = {};  // chance → false：山骰失败 → 反弹
@@ -622,9 +705,9 @@ TEST(Movement, AllyGateReleaseDistanceIndependentOfArmySpeed) {
 // 非盟友边界（敌方领土的反弹）不喂养闸门。
 TEST(Movement, AllyGateIgnoresEnemyBounce) {
     TestWorld w(6, 6);
-    lwtest::atXY(w.map, 1, 1).land = true;
+    lwtest::atXY(w.map, 1, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 1, 1).belongi = 1;
-    lwtest::atXY(w.map, 2, 1).land = true;
+    lwtest::atXY(w.map, 2, 1).terrain = lw::MapTerrain::Land;
     lwtest::atXY(w.map, 2, 1).belongi = 3;  // 敌方（无联盟）
     w.factions[1].landCount = 1;
     w.factions[3].landCount = 1;
@@ -642,7 +725,7 @@ TEST(Movement, BouncesOffLeftWall) {
     TestWorld w(10, 10);
     for (int y = 0; y < 10; ++y)
         for (int x = 0; x < 10; ++x) {
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
             lwtest::atXY(w.map, x, y).belongi = 1;
         }
     // x=0.2 向左冲左墙 → 反弹向右，回弹走了 0.1。
@@ -657,7 +740,7 @@ TEST(Movement, BouncesOffTopWall) {
     TestWorld w(10, 10);
     for (int y = 0; y < 10; ++y)
         for (int x = 0; x < 10; ++x) {
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
             lwtest::atXY(w.map, x, y).belongi = 1;
         }
     // y=0.2 向上冲顶墙 → 反弹向下。
@@ -672,7 +755,7 @@ TEST(Movement, BouncesOffRightAndBottomWall) {
     TestWorld w(10, 10);
     for (int y = 0; y < 10; ++y)
         for (int x = 0; x < 10; ++x) {
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
             lwtest::atXY(w.map, x, y).belongi = 1;
         }
     auto e = addArmy(w, 9.8, 5.5, 1, ArmyType::normal, 0.0, 0.3, true);
@@ -694,7 +777,7 @@ TEST(Combat, TwoEnemiesCollideBothDie) {
     TestWorld w(10, 10);
     for (int y = 0; y < 10; ++y)
         for (int x = 0; x < 10; ++x)
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
     auto a = addArmy(w, 5.0, 5.0, 1, ArmyType::normal, 0.0, 0.3, true);
     auto b = addArmy(w, 5.0, 5.0, 2, ArmyType::normal, 0.0, 0.3, true);
     w.hash.build(w.reg, w.map.geom());
@@ -710,7 +793,7 @@ TEST(Combat, SameFactionDoesNotCollide) {
     TestWorld w(10, 10);
     for (int y = 0; y < 10; ++y)
         for (int x = 0; x < 10; ++x)
-            lwtest::atXY(w.map, x, y).land = true;
+            lwtest::atXY(w.map, x, y).terrain = lw::MapTerrain::Land;
     auto a = addArmy(w, 5.0, 5.0, 1, ArmyType::normal, 0.0, 0.3, true);
     auto b = addArmy(w, 5.0, 5.0, 1, ArmyType::normal, 0.0, 0.3, true);  // 同势力
     w.hash.build(w.reg, w.map.geom());

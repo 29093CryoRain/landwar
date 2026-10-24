@@ -67,13 +67,43 @@ struct Config {
         int blockSize = 15; // 正方形单格边长（逻辑屏幕像素）；其他密铺按平均面积归一化
         int panelWidth = 600;
         int capitalMinDistance = 28;
-        // 随机图生成：山地格城市权重（普通陆地=1.0，山地×此值；2026-08 从硬编码移入）。
-        double cityMountainWeight = 0.3;
+        // 随机图生成：城市锚点格的地形权重（地形系统 §5.3）。只影响落点，不改变目标座数；
+        // 海不可成城。默认沿用旧数据里的山地 0.3，普通陆地/沼泽 1.0。
+        struct CityTerrainWeight {
+            double land = 1.0;
+            double mountain = 0.3;
+            double swamp = 1.0;
+        } cityTerrainWeight;
+        // 地形共用噪声；featureCount 越小，山地/海陆斑块越大。
+        struct NoiseGen {
+            double featureCount = 6.0;
+            int octaves = 2;
+            double lacunarity = 2.0;
+            double gain = 0.5;
+        } noiseGen;
+        struct MountainGen {
+            double ridgeWeight = 0.45;  // H = 归一化海拔 + ridgeWeight × 归一化山脊
+            int ridgeSmoothPasses = 1;  // 山脊场的边邻平均次数；0 = 不平滑
+        } mountainGen;
+        // 随机图沼泽生成评分参数（地形系统 §5.2/§6）。densityScale = 固定校准倍率 K；
+        // 本轮未完成实验校准，默认值只保证系统可运行，校准后按第 6 节回填。
+        struct SwampGen {
+            double riverWeight = 1.0;   // 距河加分权重
+            double seaWeight = 1.0;     // 距海加分权重
+            double lowWeight = 1.0;     // 低海拔加分权重
+            double flatWeight = 1.0;    // 平坦加分权重
+            double riverRangeU = 12.0;  // 距河衰减尺度（世界单位 U）
+            double seaRangeU = 12.0;    // 距海岸衰减尺度（世界单位 U）
+            double slopeScale = 0.8;    // 坡度衰减尺度（世界梯度模长）
+            double bias = 0.15;         // 基础扣分，使最不适宜环境得负分
+            double neighborBonus = 64.0;  // 邻格加分 q（按 q·x/d 生效，d=边邻度数；高 q 增强聚合）
+            double densityScale = 0.5;    // 固定校准倍率 K（全密铺共用；2026-10-23 快速采样暂定，待 §6 全量校准）
+        } swampGen;
         // 随机图强制边缘海：边缘海拔衰减范围/强度倍率，1.0 为生成器当前值。
         double forceCoastRangeMultiplier = 1.0;
         double forceCoastStrengthMultiplier = 1.0;
         // P12：密铺类型（square/hex/tri）。默认 square → 基线不变；非方形地图由随机图
-        // 生成器产出（预装 BMP 恒为方形）。进快照（config 序列化 → 基线变更，已接受）。
+        // 生成器产出（预装 .landmap 恒为方形）。进快照（config 序列化 → 基线变更，已接受）。
         std::string tiling = "square";
         TilingType tilingType() const { return tilingFromName(tiling); }
     } map;
@@ -99,19 +129,22 @@ struct Config {
         double seaSpeedMult = 0.5;
     } sea;
 
-    // 地形基图（P5 改版）：RGB 概率权重编码 + 移动规则。
-    // 基图编码（24bit BMP，每像素 BGR，画图软件可直接编辑）：
-    //   海/陆确定性：任一分量 < seaChannelMin → 海；否则 → 陆（不掷骰）。
-    //   山概率 = ramp(R)、城概率 = ramp(G)、B 闲置（仍参与海陆判定：b<32 → 海）。
-    //   ramp(x) = clamp((x - probFloor) / probScale, 0, 1)。
-    // 每陆地格独立掷骰：先 rng.chance(p_city) 后 rng.chance(p_mtn)（各消耗一次，固定顺序）。
-    // 山是陆地子集：land=true 且 mountain=true；山与城可同格共存。调色板见 .docs/配置说明.md。
+    // 地形规则（地形系统 §3/§4/§9）：统一地形因子的参数来源。地形枚举见 MapTerrain。
     struct Terrain {
-        int seaChannelMin = 32;  // 任一分量 < 32 → 海（确定性）
-        int probFloor = 128;     // 概率分量 < 128 → 概率 0
-        int probScale = 127;     // ramp = (x-128)/127（r=255/g=255 → 1.0）
-        double mountainEnterChance = 0.5;  // 陆→山 成功进入概率（失败反弹）
-        double mountainSpeedMult = 0.5;    // 山地内速度乘数（进入 ×、离开 /，互逆）
+        struct Mountain {
+            double enterChance = 0.5;  // 目标为山时成功进入概率（失败反弹）
+            double speedMult = 0.5;    // 山地地形速度因子（由统一重算入口读取）
+            // 子弹在山地每 tick 的寿命消耗倍率：普通地形 1，山默认 2（旧"正常消耗 1 +
+            // 额外惩罚 1"合并）。取代已删除的 projectile.mountainLifespanPenalty。
+            double projectileLifespanCostMult = 2.0;
+        } mountain;
+        struct Swamp {
+            // 地形速度因子：v = 兵的无地形速度，v0 = army.baseSpeed；v >= v0*thresholdMult
+            // → speedMultFast，否则 speedMultSlow。相邻沼泽不累乘（每次进入按目标格重算）。
+            double speedMultFast = 2.0 / 3.0;
+            double speedMultSlow = 1.0 / 3.0;
+            double speedThresholdMult = 1.0;
+        } swamp;
     } terrain;
 
     // 河流系统（§6.4 玩法层）：河是**边**属性（world/Map.h 的 EdgeFeature），不是格属性；
@@ -225,7 +258,7 @@ struct Config {
         // 校准值（2026-08，用户目测）：普通12/先锋13/开拓15/激光20/爆炸21/地雷17。
         double visualRadius = 12.0; // 点选视觉半径（逻辑屏幕像素，zoom=1）
         // 山地特性（细节改进，2026-08）：开拓兵进入概率更高（0.5×1.6=0.8 → 阻挡 20%）、
-        // 在山地不减速（普通兵进山减速 ×mountainSpeedMult）。
+        // 在山地不减速（普通兵山地地形因子 = terrain.mountain.speedMult）。
         double mountainEnterMult = 1.0;  // 山地进入概率乘数（开拓 1.6）
         bool   mountainNoSlow = false;   // 山地中不减速（开拓 true）
         // P9 行为抽象：死亡特效（spawnArmy 填入 comp::Behavior）。
@@ -374,10 +407,9 @@ struct Config {
         } laser;
     } effect;
 
-    // P9 射弹全局参数（子弹绘制尺寸 + 山地留存惩罚）。
+    // P9 射弹全局参数（子弹绘制尺寸；山地寿命消耗倍率在 terrain.mountain）。
     struct Projectile {
-        int drawSize = 32;                  // 子弹 sprite 边长（逻辑像素，zoom=1；= sprite 原生 32）
-        int mountainLifespanPenalty = 2;    // 子弹在山地每 tick 额外扣减的寿命
+        int drawSize = 32;  // 子弹 sprite 边长（逻辑像素，zoom=1；= sprite 原生 32）
     } projectile;
 
     // P14 经济重构（开发计划 P14，思路 9.3）：朴素逐 tick 收入模型。
@@ -520,6 +552,49 @@ struct Config {
                 {79.0, 90.0, 98.0, 53.0},
                 {98.0, 53.0, 127.0, 127.0}};
         } mountain;
+        // 沼泽静态波纹（地形系统 §8.1/§8.2）：世界坐标正弦线，裁剪到沼泽格。
+        // 振幅/周期/行距/线宽全部以世界单位 U 表示；spacingU 是相邻基线距离，不是线宽。
+        struct Swamp {
+            double amplitudeU = 0.06;
+            double periodU = 0.8;       // 水平波长（用户 2026-10-23：原 1.6，周期减半）
+            double spacingU = 0.32;     // 相邻波纹基线间距
+            double strokeWidthU = 0.025; // 线宽（远细于行距）
+            double colorDarken = 0.08;  // 与山纹相同：势力色 × 此比例
+            double minCellPx = 3.0;     // 单格屏幕像素低于此值不画
+            int samplesPerPeriod = 8;   // 每波长的采样段数（LOD 绘制参数；降低段数换性能）
+            int maxLinesPerCell = 64;   // 单格绘制行数安全上限（非玩法参数）
+        } swamp;
+        // 海洋动态波浪（地形系统 §8.3）：固定暗灰色，不乘势力色；只依赖世界坐标、配置与
+        // 模拟时间（暂停冻结、倍速同步、读档/回放同图案）。
+        struct Sea {
+            double amplitudeU = 0.13;   // A：波形振幅（U）
+            double periodU = 4.0;       // 波长（d = 2π / periodU）
+            double spacingU = 1.0;      // 世界生成行的基线间距（U）
+            double strokeWidthU = 0.045;
+            std::array<int, 3> color = {112, 124, 136};  // RGB 0-255
+            // y = A·sin(d·x + C(t)) + B(t)：
+            //   C(t) = phaseAmplitudeRad·sin(phaseFrequencyPerTick·t + phaseOffsetRad)
+            //   B(t) = bobAmplitudeU·sin(bobFrequencyPerTick·t + bobPhaseRad)
+            // C 与 B 使用不同参数，模拟横向涌动与整体上下浮动。
+            double phaseAmplitudeRad = 1.0;       // C 的振幅（rad）
+            double phaseFrequencyPerTick = 0.006; // C 的角频率（rad/tick）
+            double phaseOffsetRad = 0.0;          // C 的初相
+            double bobAmplitudeU = 0.18;          // B 的振幅（U）
+            double bobFrequencyPerTick = 0.0035;  // B 的角频率（rad/tick）
+            double bobPhaseRad = 1.1;             // B 的初相
+            // 有限波纹由世界坐标散列生成，与地块/密铺无关；两端渐细、渐隐。
+            double lengthMinU = 3.0;             // 波纹长度下限（U）
+            double lengthMaxU = 6.0;             // 波纹长度上限（U）
+            double gapU = 1.5;                   // 同一行相邻波纹的最小留白（U）
+            double rowJitterU = 0.2;             // 基线纵向位置偏移半幅（U）
+            double endFadeU = 0.75;              // 两端渐细/渐隐长度（最多各占半条）
+            double opacityMin = 0.35;            // 每条波纹固定透明度下限（0..1）
+            double opacityMax = 0.85;            // 每条波纹固定透明度上限（0..1）
+            double phaseOffsetJitterRad = 0.60;   // 每条波纹 C 初相偏移半幅（rad）
+            double bobPhaseJitterRad = 0.25;     // 每条波纹 B 初相偏移半幅（rad）
+            double minCellPx = 4.0;               // 单格屏幕像素低于此值不画
+            int samplesPerPeriod = 8;
+        } sea;
         // 双色势力渲染混合比例（视觉工程改进 ⑫；JSON: render.tile）：
         // 地块格填色 = 主色:副色:白 加权平均（主副比例接近，默认 0.35:0.35:0.30）。
         // variation（2026-08 双色密铺分档）：arch/laves 密铺按格类型/朝向分档时，
@@ -721,7 +796,7 @@ void initDefaultFactions(std::vector<Config::Faction>& v);
 
 // 单位实际山地进入概率 = 基础 × 兵种乘数（封顶 1.0）。细节改进：开拓兵更高（阻挡概率降低）。
 inline double mountainEnterChanceFor(const Config& cfg, int unitType) {
-    return std::min(1.0, cfg.terrain.mountainEnterChance
+    return std::min(1.0, cfg.terrain.mountain.enterChance
                              * cfg.units[static_cast<size_t>(unitType)].mountainEnterMult);
 }
 

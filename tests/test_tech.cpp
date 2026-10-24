@@ -323,11 +323,11 @@ TEST(Tech, DenseDefenseDisablesEnemyConquestAndHalvesCost) {
     const int enemy = lwtest::cellIndex(sim.map(), 0, 0);
     const int neutral = lwtest::cellIndex(sim.map(), 1, 0);
     const int sea = lwtest::cellIndex(sim.map(), 2, 0);
-    sim.map().atIndex(enemy).land = true;
+    sim.map().atIndex(enemy).terrain = lw::MapTerrain::Land;
     sim.map().atIndex(enemy).belongi = 2;
-    sim.map().atIndex(neutral).land = true;
+    sim.map().atIndex(neutral).terrain = lw::MapTerrain::Land;
     sim.map().atIndex(neutral).belongi = 0;
-    sim.map().atIndex(sea).land = false;
+    sim.map().atIndex(sea).terrain = lw::MapTerrain::Sea;
     EXPECT_FALSE(
         canConquerCell(sim.map(), sim.factions(), 1, static_cast<int>(ArmyType::normal), enemy));
     EXPECT_TRUE(
@@ -338,7 +338,7 @@ TEST(Tech, DenseDefenseDisablesEnemyConquestAndHalvesCost) {
         canConquerCell(sim.map(), sim.factions(), 1, static_cast<int>(ArmyType::normal), sea));
     // 己方格不受限。
     const int own = lwtest::cellIndex(sim.map(), 3, 0);
-    sim.map().atIndex(own).land = true;
+    sim.map().atIndex(own).terrain = lw::MapTerrain::Land;
     sim.map().atIndex(own).belongi = 1;
     EXPECT_TRUE(
         canConquerCell(sim.map(), sim.factions(), 1, static_cast<int>(ArmyType::normal), own));

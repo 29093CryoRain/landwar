@@ -1,9 +1,10 @@
-// ProjectileSystem.cpp — 射弹求解（开发计划 P9 任务 3）。
+// ProjectileSystem.cpp — 射弹求解（开发计划 P9 任务 3 / 地形系统 §4）。
 // 子弹沿角以 Speed.value 逐格推进（crossEdge 不消耗 RNG → 移动确定性）。
-//   穿海陆不减速（无 OnLand 组件）；不占领途经领地（P9 改版，2026-08-07：任何地形照飞）；
+//   速度不受地形影响；不占领途经领地；
 //   撞击敌兵 → 敌我双亡（子弹由 DeathSystem 统一销毁，死亡特效 none）；
-//   不能从陆进山（下一格为山且当前不在山 → 消失）；在山地留存变短（mountainLifespanPenalty）；
-//   超时（lifespanTicks 归零）消失。
+//   地形阻挡：非山 → 山在边界销毁（山→山通过，离山后再进山再次阻挡），不命中山后敌兵；
+//   寿命：按**分段停留时间 × 地形寿命消耗倍率**扣减（普通/沼/海 1、山默认 2），
+//         允许小数；每 tick 按"剩余时间、下一条边、寿命耗尽"最先发生者推进，到期停在准确位置。
 #include "sim/systems/ProjectileSystem.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include "core/MathUtil.h"
 #include "core/Simulation.h"
 #include "sim/ConquestRules.h"
+#include "sim/ProjectileTraversal.h"
 #include "sim/systems/CombatSystem.h"
 #include "sim/systems/MovementSystem.h"
 #include "sim/systems/Systems.h"
@@ -48,7 +50,8 @@ bool hitEnemyAt(MoveContext& ctx, entt::entity bullet, const comp::Position& pos
     return false;
 }
 
-// 推进一颗子弹。命中/超时/撞山/出界 → 加入 toDestroy。
+// 推进一颗子弹。逐格遍历/地形寿命消耗的唯一实现见 sim/ProjectileTraversal.h。
+// 命中/寿命耗尽/地形阻挡/出界 → 加入 toDestroy。
 void solveProjectile(MoveContext& ctx, entt::entity e, std::vector<entt::entity>& toDestroy) {
     auto& reg = ctx.registry;
     auto& proj = reg.get<comp::Projectile>(e);
@@ -57,70 +60,30 @@ void solveProjectile(MoveContext& ctx, entt::entity e, std::vector<entt::entity>
     auto& speed = reg.get<comp::Speed>(e);
     auto& fid = reg.get<comp::FactionId>(e);
     auto& col = reg.get<comp::Collider>(e);
-    const auto& cfg = ctx.config;
-
-    // 山地留存惩罚：本 tick 在山地 → 额外扣减；随后每 tick 消耗 1，归零消失。
-    if (proj.inMountain) proj.lifespanTicks -= cfg.projectile.mountainLifespanPenalty;
-    if (proj.lifespanTicks <= 0) { toDestroy.push_back(e); return; }
-    --proj.lifespanTicks;
-    if (proj.lifespanTicks <= 0) { toDestroy.push_back(e); return; }
-
-    // 出生位置即撞敌（刚发射就贴脸）。
-    if (hitEnemyAt(ctx, e, pos, col, fid)) return;
-
-    double rem = speed.value;
-    // 全密铺统一：crossEdge 逐格穿越 + 世界范围夹取（无密铺特判）。
-    const TilingGeom& g = ctx.map.geom();
-    const double ww = ctx.map.worldWidth(), wh = ctx.map.worldHeight();
-    int cellIdx = g.worldToCell(pos.x, pos.y);
-    if (cellIdx < 0) {
-        pos.x = std::clamp(pos.x, kEps, ww - kEps);
-        pos.y = std::clamp(pos.y, kEps, wh - kEps);
-        cellIdx = g.worldToCell(pos.x, pos.y);
+    if (!(proj.lifespanTicks > 0.0)) {
+        toDestroy.push_back(e);
+        return;
     }
-    while (rem > 0) {
-        const int crossed =
-            (cellIdx >= 0) ? g.crossEdge(cellIdx, pos.x, pos.y, vel.angle, rem) : -1;
-        if (crossed == -2) {
-            // 走完本段：夹取 + 终点击杀判定。
-            pos.x = std::clamp(pos.x, 0.0, ww);
-            pos.y = std::clamp(pos.y, 0.0, wh);
-            if (hitEnemyAt(ctx, e, pos, col, fid)) return;
-            break;
-        }
-        if (crossed == -1) {
-            // 顶点/贴边：nudge 穿越；出界 → 销毁。
-            pos.x += kEps * std::cos(vel.angle);
-            pos.y += kEps * std::sin(vel.angle);
-            cellIdx = g.worldToCell(pos.x, pos.y);
-            if (cellIdx < 0) {
-                toDestroy.push_back(e);
-                return;
-            }
-            continue;
-        }
-        int nr, nc;
-        g.neighborRaw(cellIdx, crossed, nr, nc);
-        if (nr < 0 || nr >= g.rows || nc < 0 || nc >= g.cols) {
-            toDestroy.push_back(e);  // 出界销毁
-            return;
-        }
-        const int nb = g.neighbor(cellIdx, crossed);
-        if (nb < 0) {
+    const auto onEnter = [&](int /*cell*/) {
+        return !hitEnemyAt(ctx, e, pos, col, fid);
+    };
+    const auto onFinish = [&](double /*x*/, double /*y*/) {
+        return !hitEnemyAt(ctx, e, pos, col, fid);
+    };
+    const ProjectileTraversalResult result =
+        traverseProjectile(ctx.map, ctx.config, pos.x, pos.y, vel.angle, speed.value,
+                           proj.lifespanTicks, onEnter, onFinish);
+    proj.lifespanTicks = result.remainingLifespan;
+    switch (result.stop) {
+        case ProjectileTraversalResult::Stop::Completed:
+        case ProjectileTraversalResult::Stop::Cancelled:
+            return;  // 继续存在 / 已命中（子弹已标死）
+        case ProjectileTraversalResult::Stop::LifeExhausted:
+        case ProjectileTraversalResult::Stop::Blocked:
+        case ProjectileTraversalResult::Stop::OutOfBounds:
             toDestroy.push_back(e);
             return;
-        }
-        cellIdx = nb;
-        const MapCell& goalCell = ctx.map.atIndex(cellIdx);
-        if (goalCell.mountain && !proj.inMountain) {
-            toDestroy.push_back(e);
-            return;
-        }
-        proj.inMountain = goalCell.mountain;
-        if (hitEnemyAt(ctx, e, pos, col, fid)) return;
     }
-    pos.x = std::clamp(pos.x, 0.0, ww);
-    pos.y = std::clamp(pos.y, 0.0, wh);
 }
 
 }  // namespace

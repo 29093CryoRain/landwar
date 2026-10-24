@@ -25,6 +25,42 @@
       ],
        "colorDarken": 0.08 // 山纹颜色乘数，范围 [0,1]。
     },
+    "swamp": {
+      "_comment": "沼泽静态波纹（地形系统 §8.2）：世界坐标正弦线，裁剪到沼泽格；振幅/周期/行距/线宽均为世界单位 U。",
+      "amplitudeU": 0.06, // 波浪振幅（U），必须 >= 0。
+      "periodU": 0.8, // 水平波长（U），必须 > 0（用户 2026-10-23：原 1.6，周期减半）。
+      "spacingU": 0.32, // 相邻波纹基线距离（U），必须 > 0。
+      "strokeWidthU": 0.025, // 波纹线宽（U），必须 > 0 且远细于行距。
+      "colorDarken": 0.08, // 颜色 = 势力色 × 此比例，范围 [0,1]（与山纹规则相同）。
+      "minCellPx": 3.0, // 单格屏幕像素低于此值不画（LOD），必须 >= 0。
+      "samplesPerPeriod": 8, // 每波长采样段数（>= 2；降低段数换性能）。
+      "maxLinesPerCell": 64 // 单格绘制行数安全上限（正整数）。
+    },
+    "sea": {
+      "_comment": "海洋有限波纹（地形系统 §8.3）：世界坐标散列生成，与地块/密铺无关；两端渐细渐隐，每条固定随机透明度。模拟 tick 驱动，暂停冻结、倍速同步。",
+      "amplitudeU": 0.13, // 波浪振幅（U），必须 >= 0。
+      "periodU": 4.0, // 水平波长（U），必须 > 0。
+      "spacingU": 1.0, // 世界生成行的基线间距（U），必须 > 0。
+      "strokeWidthU": 0.045, // 线宽（U），必须 > 0。
+      "color": [112, 124, 136], // 波浪 RGB 颜色，每通道 0..255。
+      "phaseAmplitudeRad": 1.0, // C(t) 的振幅（rad），必须 >= 0；C 使波形横向涌动。
+      "phaseFrequencyPerTick": 0.006, // C(t) 的角频率（rad/tick），必须 >= 0。
+      "phaseOffsetRad": 0.0, // C(t) 的初相（rad），必须有限。
+      "bobAmplitudeU": 0.18, // B(t) 的振幅（U），必须 >= 0；B 使整条波形上下浮动。
+      "bobFrequencyPerTick": 0.0035, // B(t) 的角频率（rad/tick），必须 >= 0。
+      "bobPhaseRad": 1.1, // B(t) 的初相（rad），必须有限。
+      "lengthMinU": 3.0, // 每条波纹长度下限（U），必须 > 0。
+      "lengthMaxU": 6.0, // 每条波纹长度上限（U），必须 >= lengthMinU。
+      "gapU": 1.5, // 同一行相邻波纹的最小留白（U），必须 >= 0。
+      "rowJitterU": 0.2, // 基线纵向位置的随机偏移半幅（U），必须 >= 0。
+      "endFadeU": 0.75, // 两端渐细/渐隐长度（U），必须 > 0；每端最多占半条。
+      "opacityMin": 0.35, // 每条波纹固定随机透明度下限，0..1。
+      "opacityMax": 0.85, // 每条波纹固定随机透明度上限，opacityMin..1。
+      "phaseOffsetJitterRad": 0.60, // 每条波纹 C 初相偏移半幅（rad），必须 >= 0；0 = 各条同相。
+      "bobPhaseJitterRad": 0.25, // 每条波纹 B 初相偏移半幅（rad），必须 >= 0；0 = 各条同相。
+      "minCellPx": 4.0, // 单格屏幕像素低于此值不画（LOD），必须 >= 0。
+      "samplesPerPeriod": 8 // 每波长采样段数（>= 2；保留现有固定采样方式）。
+    },
     "city": {
       "_comment": "P13 城市渲染：所有密铺统一走 data/city_icon_fits.jsonc 的 iconFitScale，缺失按 1 倍缩放并告警。",
       "lineMinCellPx": 20.0, // 超过此单格像素尺寸时绘制城市细线，必须 > 0。

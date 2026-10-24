@@ -133,7 +133,7 @@ void Faction::conquerIndex(ConquerContext& ctx, int index) {
         Faction& oldOwner = ctx.factions[static_cast<size_t>(cell.belongi)];
         if (&oldOwner == this) return;  // 同势力忽略
 
-        if (cell.land) {
+        if (isLandCell(cell)) {
             oldOwner.landCount--;
             this->landCount++;
             cell.belongi = this->id;

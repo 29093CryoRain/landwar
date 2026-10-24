@@ -36,7 +36,7 @@ void clearToLand(Simulation& sim, int owner) {
     for (int y = 0; y < map.height(); ++y)
         for (int x = 0; x < map.width(); ++x) {
             auto& c = lwtest::atXY(map, x, y);
-            c.land = true;
+            c.terrain = lw::MapTerrain::Land;
             c.cityId = -1;
             c.belongi = owner;
         }
@@ -145,7 +145,9 @@ TEST(Stats, BombEffectCreditsCreator) {
 }
 
 TEST(Stats, LaserEffectCreditsCreator) {
-    Simulation sim(baseCfg(), 42);
+    Config cfg = baseCfg();
+    cfg.effect.laser.extendPerTick = 100;  // 首 tick 达到全长（地形系统 §4.3）
+    Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
     clearToLand(sim, 1);  // 全势力1陆地（激光在己方陆地延伸，尖端无占领）
     clearArmies(sim);

@@ -11,18 +11,18 @@ namespace lw::comp {
 // ---- 兵组件（§3.3）----
 struct Position { double x = 0, y = 0; };
 struct Velocity { double angle = 0; };         // 世界方向角
-struct Speed { double value = 0; };            // 本 tick 移动量（下海 /2、登陆 ×2，原版 speed）
-struct OnLand { bool value = true; };          // 陆上(1)/海上(0)
-// 山地状态（P5）：山是陆地子集 → onLand=true 且 inMountain=true 才在山里。
-// speed 语义 = 当前速度（山地内已 ×mountainSpeedMult；进出山互逆缩放，见 MovementSystem）。
-struct MountainState { bool inMountain = false; };
+// 兵的无地形速度（地形系统 §3.2）：含兵种/势力/科技/未来状态，不含地形因子。
+// 地形效果一律重算：Speed.value = BaseSpeed.value × terrainSpeedFactor(当前地形, ...)。
+// 子弹不携带本组件（子弹速度不受地形影响）。
+struct Speed { double value = 0; };
+struct BaseSpeed { double value = 0; };
 struct FactionId { int value = 0; };
 struct UnitType { ArmyType type = ArmyType::normal; };
 struct Collider { double radius = 1.0; };
 struct LandHistory { int lastLandTime = 0; };  // 上次登陆时间（lst_move_to_land_time）
-// 过河停顿结转（二期反馈）：remLength 是每 tick 的局部量，跨 tick 不保留。河骰通过且真正进入
-// 目标格时，本 tick 剩余步长归零、未用完的剩余量结转到下一 tick（下一 tick 起始 = 本值，不补满），
-// 于是两 tick 位移合计恰好一份 speed（净停 1 tick）。0 = 无结转。
+// 过河停顿结转（地形系统 §3.2）：单位是**本 tick 剩余时间份额**（1.0 = 整 tick），不是距离。
+// 河骰通过且真正进入目标格时，本 tick 剩余时间归零并结转到下一 tick（下一 tick 起始预算 =
+// 本值，不补满）；结转期间速度改变时按新速度执行结转时间。0 = 无结转。
 struct MoveCarry { double value = 0.0; };
 struct Dead {};                                // 待销毁标记（tick 末由 DeathSystem 统一处理）
 // 盟友边界闸门（.docs/包围检测.md / 兵运动与盟友系统开发文档.md §12）：每兵一份 CUSUM 统计量，
@@ -52,8 +52,8 @@ struct CombatEffect {};
 // 射弹（P9）：子弹实体。**标志组件**（兵无此组件，视图/空间查询用它区分子弹与兵）。
 // 复用 Position/Velocity/Speed/FactionId/UnitType(发射兵类型)/Collider(子弹半径)。
 struct Projectile {
-    int lifespanTicks = 0;   // 剩余寿命（tick，每 tick 消耗 1；山地额外扣 penalty，归零销毁）
-    bool inMountain = false; // 当前所在格是否为山（山地留存惩罚；陆→山 撞山消失）
+    // 剩余寿命（tick，允许小数）：每段消耗 段内停留时间 × 该地形寿命消耗倍率；归零即销毁。
+    double lifespanTicks = 0.0;
     // 建筑 §9：发射者的 credit 来源（kCreditFromUnit + 兵种 / kCreditFromBuilding + 建筑类型）。
     // 兵种的子弹与炮塔的子弹共用 ProjectileSystem，击杀归属靠这里区分。
     int sourceCategory = 0;

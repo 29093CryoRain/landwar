@@ -60,10 +60,11 @@ std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
 std::uint64_t runBaseline(lw::TilingType t, int ticks = 2500) {
     lw::Config cfg = lwtest::loadCfg();
     cfg.map.tiling = lw::tilingName(t);
-    lw::MapGenParams gp{120, 120, 0.5, 0.1, 0.015, /*riverDensity=*/0.0, 0.3,
-                        /*forceCoast=*/true, t};
+    lw::MapGenParams gp{120, 120, 0.5, 0.1, 0.015, /*riverDensity=*/0.0, 0.0,
+                        /*forceCoast=*/true, t, cfg.map.forceCoastRangeMultiplier,
+                        cfg.map.forceCoastStrengthMultiplier};
     lw::MapDefinition definition;
-    EXPECT_TRUE(lw::MapGenerator::generate(42, gp, definition, cfg.city));
+    EXPECT_TRUE(lw::MapGenerator::generate(42, gp, definition, cfg.city, cfg.river.gen, cfg.map));
     cfg.map.width = definition.cols;
     cfg.map.height = definition.rows;
     cfg.map.tiling = lw::tilingName(definition.tiling);

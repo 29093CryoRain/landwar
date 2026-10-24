@@ -22,6 +22,8 @@
         "armyDrawSize",
         "tile",
         "mountain",
+        "swamp",
+        "sea",
         "city",
         "capital",
         "player",
@@ -119,6 +121,48 @@
               "minimum": 0,
               "maximum": 1
             }
+          }
+        },
+        "swamp": {
+          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
+          "required": ["amplitudeU", "periodU", "spacingU", "strokeWidthU", "colorDarken", "minCellPx", "samplesPerPeriod", "maxLinesPerCell"],
+          "properties": {
+            "amplitudeU": {"type": "number", "minimum": 0},
+            "periodU": {"type": "number", "exclusiveMinimum": 0},
+            "spacingU": {"type": "number", "exclusiveMinimum": 0},
+            "strokeWidthU": {"type": "number", "exclusiveMinimum": 0},
+            "colorDarken": {"type": "number", "minimum": 0, "maximum": 1},
+            "minCellPx": {"type": "number", "minimum": 0},
+            "samplesPerPeriod": {"type": "integer", "minimum": 2},
+            "maxLinesPerCell": {"type": "integer", "minimum": 1}
+          }
+        },
+        "sea": {
+          "type": "object", "additionalProperties": false, "patternProperties": {"^_": {}},
+          "required": ["amplitudeU", "periodU", "spacingU", "strokeWidthU", "color", "phaseAmplitudeRad", "phaseFrequencyPerTick", "phaseOffsetRad", "bobAmplitudeU", "bobFrequencyPerTick", "bobPhaseRad", "lengthMinU", "lengthMaxU", "gapU", "rowJitterU", "endFadeU", "opacityMin", "opacityMax", "phaseOffsetJitterRad", "bobPhaseJitterRad", "minCellPx", "samplesPerPeriod"],
+          "properties": {
+            "amplitudeU": {"type": "number", "minimum": 0},
+            "periodU": {"type": "number", "exclusiveMinimum": 0},
+            "spacingU": {"type": "number", "exclusiveMinimum": 0},
+            "strokeWidthU": {"type": "number", "exclusiveMinimum": 0},
+            "color": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+            "phaseAmplitudeRad": {"type": "number", "minimum": 0},
+            "phaseFrequencyPerTick": {"type": "number", "minimum": 0},
+            "phaseOffsetRad": {"type": "number"},
+            "bobAmplitudeU": {"type": "number", "minimum": 0},
+            "bobFrequencyPerTick": {"type": "number", "minimum": 0},
+            "bobPhaseRad": {"type": "number"},
+            "lengthMinU": {"type": "number", "exclusiveMinimum": 0},
+            "lengthMaxU": {"type": "number", "exclusiveMinimum": 0},
+            "gapU": {"type": "number", "minimum": 0},
+            "rowJitterU": {"type": "number", "minimum": 0},
+            "endFadeU": {"type": "number", "exclusiveMinimum": 0},
+            "opacityMin": {"type": "number", "minimum": 0, "maximum": 1},
+            "opacityMax": {"type": "number", "minimum": 0, "maximum": 1},
+            "phaseOffsetJitterRad": {"type": "number", "minimum": 0},
+            "bobPhaseJitterRad": {"type": "number", "minimum": 0},
+            "minCellPx": {"type": "number", "minimum": 0},
+            "samplesPerPeriod": {"type": "integer", "minimum": 2}
           }
         },
         "city": {

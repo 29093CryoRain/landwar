@@ -29,19 +29,20 @@ constexpr int kWindowWidth = 1440;
 constexpr int kWindowHeight = 900;
 constexpr int kPanelWidth = 300;
 constexpr double kGridLineMinCellPx = 32.0;
-// "填充内容"里"河"的取值（海/陆/山/城 之后；河是边级数据，不走格笔刷）。
-constexpr int kRiverPaintChoice = 4;
+// "填充内容"取值：0 海 / 1 陆 / 2 山 / 3 沼泽 / 4 城市标记 / 5 河（边级数据，不走格笔刷）。
+constexpr int kCityPaintChoice = 4;
+constexpr int kRiverPaintChoice = 5;
 // 单主干笔画"接下来要参与计算"的边的颜色（靛蓝）；已结算的正式河仍是黑色，两者重叠显示靛蓝。
 constexpr SDL_Color kStrokeRiverColor = {23, 23, 97, 255};
 // 长文本弹窗的最小宽度：不设的话 AlwaysAutoResize 会把 TextWrapped 压得又窄又高。
 constexpr float kModalMinTextWidth = 460.0f;
 
-const char* terrainName(lw::MapTerrain terrain) {
+const char* terrainLabel(lw::MapTerrain terrain) {
     switch (terrain) {
         case lw::MapTerrain::Sea: return "海";
         case lw::MapTerrain::Land: return "陆";
         case lw::MapTerrain::Mountain: return "山";
-        case lw::MapTerrain::City: return "城";
+        case lw::MapTerrain::Swamp: return "沼泽";
     }
     return "海";
 }
@@ -186,7 +187,9 @@ int main(int argc, char** argv) {
         editorConfig.render.city.lineThickness = 0.0;
         editorConfig.render.capital.lineThickness = 0.0;
         cityRenderer.bake(editorConfig);
-        lw::render::MapRenderer mapRenderer(renderer, camera, config.render.mountain, config.render.river);
+        lw::render::MapRenderer mapRenderer(renderer, camera, config.render.mountain,
+                                            config.render.river, config.render.swamp,
+                                            config.render.sea);
         const std::vector<std::array<int, 3>> editorColors = {
             {0, 0, 0}, {104, 133, 94}, {133, 116, 92}, {232, 195, 64}};
         mapRenderer.bake(editorColors);
@@ -302,70 +305,29 @@ int main(int argc, char** argv) {
         const auto updatePreview = [&]() {
             const lw::MapDefinition definition = model.toDefinition();
             previewMap.configureCanonical(definition.tiling, definition.cols, definition.rows);
-            previewMap.setTerrain(config.terrain);
             previewMap.setCityConfig(config.city);
             std::string previewError;
             if (!previewMap.loadFromDefinition(definition, &previewError))
                 spdlog::warn("map_editor preview: {}", previewError);
             for (int index = 0; index < previewMap.cellCount(); ++index) {
                 auto& cell = previewMap.atIndex(index);
-                switch (model.terrainAt(index)) {
-                    case lw::MapTerrain::Sea:
-                        cell.land = false;
-                        cell.mountain = false;
-                        cell.belongi = 0;
-                        break;
-                    case lw::MapTerrain::Land:
-                        cell.land = true;
-                        cell.mountain = false;
-                        cell.belongi = 1;
-                        break;
-                    case lw::MapTerrain::Mountain:
-                        cell.land = true;
-                        cell.mountain = true;
-                        cell.belongi = 2;
-                        break;
-                    case lw::MapTerrain::City:
-                        cell.land = true;
-                        cell.mountain = model.mountainMarked(index);
-                        cell.belongi = 3;
-                        break;
-                }
+                cell.terrain = model.terrainAt(index);
+                cell.belongi = static_cast<int>(cell.terrain);
+                if (model.cityMarked(index)) cell.belongi = 4;
             }
             previewDirty = false;
             cityFrameDirty = true;
+            mapRenderer.invalidateWaveCache();
         };
         const auto syncPreviewCell = [&](int index) {
             if (previewMap.cellCount() != model.cellCount() || index < 0
                 || index >= previewMap.cellCount())
                 return false;
             auto& cell = previewMap.atIndex(index);
-            switch (model.terrainAt(index)) {
-                case lw::MapTerrain::Sea:
-                    cell.land = false;
-                    cell.mountain = false;
-                    cell.cityId = -1;
-                    cell.belongi = 0;
-                    break;
-                case lw::MapTerrain::Land:
-                    cell.land = true;
-                    cell.mountain = false;
-                    cell.cityId = -1;
-                    cell.belongi = 1;
-                    break;
-                case lw::MapTerrain::Mountain:
-                    cell.land = true;
-                    cell.mountain = true;
-                    cell.cityId = -1;
-                    cell.belongi = 2;
-                    break;
-                case lw::MapTerrain::City:
-                    cell.land = true;
-                    cell.mountain = model.mountainMarked(index);
-                    cell.cityId = -1;
-                    cell.belongi = 3;
-                    break;
-            }
+            cell.terrain = model.terrainAt(index);
+            cell.belongi = static_cast<int>(cell.terrain);
+            if (model.cityMarked(index)) cell.belongi = 4;
+            mapRenderer.invalidateWaveCache();
             return true;
         };
         const auto editAt = [&](int x, int y) {
@@ -386,7 +348,7 @@ int main(int argc, char** argv) {
                 if (changed > 0) previewDirty = true;
                 return;
             }
-            const bool cityEdit = paintChoice == 3;
+            const bool cityEdit = paintChoice == kCityPaintChoice;
             const std::vector<int> affected = brushMode == 0 && !cityEdit
                                                   ? brushCells(model, index, brushSize)
                                                   : std::vector<int>{};
@@ -546,12 +508,13 @@ int main(int argc, char** argv) {
             ImGui::TextUnformatted("填充内容");
             for (int value = 0; value <= kRiverPaintChoice; ++value) {
                 if (value > 0) ImGui::SameLine();
-                const char* label = value < 3   ? terrainName(static_cast<lw::MapTerrain>(value))
-                                    : value == 3 ? "城"
-                                                 : "河";
+                const char* label = value < 4   ? terrainLabel(static_cast<lw::MapTerrain>(value))
+                                    : value == kCityPaintChoice ? "城"
+                                                                : "河";
                 ImGui::RadioButton(label, &paintChoice, value);
             }
-            if (paintChoice == 3) ImGui::Checkbox("擦除城市标记", &eraseCityMarks);
+            if (paintChoice == kCityPaintChoice)
+                ImGui::Checkbox("擦除城市标记", &eraseCityMarks);
             const bool riverPaint = paintChoice == kRiverPaintChoice;
             if (riverPaint) {
                 ImGui::Checkbox("擦除河流", &eraseRiverMarks);

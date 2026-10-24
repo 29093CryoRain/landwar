@@ -188,7 +188,7 @@ TEST(Buff, ConquerUsesFreeArmyChanceMult) {
     Map map;
     map.configure(mcfg);
     for (int y = 0; y < 8; ++y)
-        for (int x = 0; x < 10; ++x) lwtest::atXY(map, x, y).land = true;
+        for (int x = 0; x < 10; ++x) lwtest::atXY(map, x, y).terrain = lw::MapTerrain::Land;
 
     std::vector<Faction> factions(static_cast<size_t>(kFactionTotal));
     for (int id = 0; id < kFactionTotal; ++id)
@@ -228,7 +228,7 @@ TEST(Buff, FreeArmyChanceKeepsDifferentUnitParams) {
     Map map;
     map.configure(mcfg);
     for (int y = 0; y < 8; ++y)
-        for (int x = 0; x < 10; ++x) lwtest::atXY(map, x, y).land = true;
+        for (int x = 0; x < 10; ++x) lwtest::atXY(map, x, y).terrain = lw::MapTerrain::Land;
 
     std::vector<Faction> factions(static_cast<size_t>(kFactionTotal));
     for (int id = 0; id < kFactionTotal; ++id)

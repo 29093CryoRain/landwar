@@ -1274,21 +1274,34 @@ void validateConfigKeys(const Json& root) {
     // P1.1（2026-08）：map.file/width/height 已移除（地图在菜单选择）；键表不再列出，
     // 出现即视为未知键告警。
     warnUnknownKeys(obj("map"),
-                    {"blockSize", "panelWidth", "capitalMinDistance",
-                     "cityMountainWeight", "forceCoastRangeMultiplier",
+                    {"blockSize", "panelWidth", "capitalMinDistance", "cityTerrainWeight",
+                     "noiseGen", "mountainGen", "swampGen", "forceCoastRangeMultiplier",
                      "forceCoastStrengthMultiplier", "tiling"},
                     "map");
+    warnUnknownKeys(child(obj("map"), "cityTerrainWeight"), {"land", "mountain", "swamp"},
+                    "map.cityTerrainWeight");
+    warnUnknownKeys(child(obj("map"), "noiseGen"),
+                    {"featureCount", "octaves", "lacunarity", "gain"}, "map.noiseGen");
+    warnUnknownKeys(child(obj("map"), "mountainGen"),
+                    {"ridgeWeight", "ridgeSmoothPasses"}, "map.mountainGen");
+    warnUnknownKeys(child(obj("map"), "swampGen"),
+                    {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU",
+                     "seaRangeU", "slopeScale", "bias", "neighborBonus", "densityScale"},
+                    "map.swampGen");
     warnUnknownKeys(obj("army"), {"baseSpeed", "baseSize", "bounceJitterRangeRad", "spawnAngleStep"},
                     "army");
     warnUnknownKeys(obj("sea"),
                     {"initialGoSeaProbability", "goSeaIncrease", "goSeaChanceConst",
                      "goSeaChanceDenominator", "seaSpeedMult"},
                     "sea");
-    warnUnknownKeys(obj("terrain"),
-                    {"seaChannelMin", "probFloor", "probScale", "mountainEnterChance",
-                     "mountainSpeedMult"},
-                    "terrain");
-    warnUnknownKeys(obj("projectile"), {"drawSize", "mountainLifespanPenalty"}, "projectile");
+    warnUnknownKeys(obj("terrain"), {"mountain", "swamp"}, "terrain");
+    warnUnknownKeys(child(obj("terrain"), "mountain"),
+                    {"enterChance", "speedMult", "projectileLifespanCostMult"},
+                    "terrain.mountain");
+    warnUnknownKeys(child(obj("terrain"), "swamp"),
+                    {"speedMultFast", "speedMultSlow", "speedThresholdMult"},
+                    "terrain.swamp");
+    warnUnknownKeys(obj("projectile"), {"drawSize"}, "projectile");
     warnUnknownKeys(obj("economy"),
                     {"initialEconomy", "perLandIncome", "cityBaseMult", "capitalBase"}, "economy");
     warnUnknownKeys(obj("capital"), {"relocationDelayTicks"}, "capital");
@@ -1312,12 +1325,24 @@ void validateConfigKeys(const Json& root) {
     const Json& ren = obj("render");
     warnUnknownKeys(ren,
                      {"windowWidth", "windowHeight", "armyDrawSize", "city", "capital", "tile",
-                      "mountain", "player", "river", "building"},
+                      "mountain", "swamp", "sea", "player", "river", "building"},
                     "render");
     warnUnknownKeys(child(ren, "mountain"),
                     {"sourceWidth", "sourceHeight", "strokeWidthPx", "areaReference", "colorDarken",
                      "segments"},
                     "render.mountain");
+    warnUnknownKeys(child(ren, "swamp"),
+                    {"amplitudeU", "periodU", "spacingU", "strokeWidthU", "colorDarken",
+                     "minCellPx", "samplesPerPeriod", "maxLinesPerCell"},
+                    "render.swamp");
+    warnUnknownKeys(child(ren, "sea"),
+                    {"amplitudeU", "periodU", "spacingU", "strokeWidthU", "color",
+                     "phaseAmplitudeRad", "phaseFrequencyPerTick", "phaseOffsetRad",
+                     "bobAmplitudeU", "bobFrequencyPerTick", "bobPhaseRad",
+                     "lengthMinU", "lengthMaxU", "gapU", "rowJitterU", "endFadeU",
+                     "opacityMin", "opacityMax", "phaseOffsetJitterRad",
+                     "bobPhaseJitterRad", "minCellPx", "samplesPerPeriod"},
+                    "render.sea");
     warnUnknownKeys(child(ren, "city"),
                     {"lineMinCellPx", "lineThickness", "lineDarken", "iconDarken", "mix", "spawnArrow"},
                     "render.city");
@@ -1481,15 +1506,37 @@ void warnMissingConfigKeys(const Json& root) {
         return root.contains(key) && root[key].is_object() ? root[key] : empty;
     };
     warnMissingKeys(object("map"), {"blockSize", "panelWidth", "capitalMinDistance",
-                                     "cityMountainWeight", "forceCoastRangeMultiplier",
+                                     "cityTerrainWeight", "swampGen",
+                                     "forceCoastRangeMultiplier",
                                      "forceCoastStrengthMultiplier", "tiling"}, "map");
     warnMissingKeys(object("army"), {"baseSpeed", "baseSize", "bounceJitterRangeRad",
                                       "spawnAngleStep"}, "army");
     warnMissingKeys(object("sea"), {"initialGoSeaProbability", "goSeaIncrease", "goSeaChanceConst",
                                      "goSeaChanceDenominator", "seaSpeedMult"}, "sea");
-    warnMissingKeys(object("terrain"), {"seaChannelMin", "probFloor", "probScale",
-                                         "mountainEnterChance", "mountainSpeedMult"}, "terrain");
-    warnMissingKeys(object("projectile"), {"drawSize", "mountainLifespanPenalty"}, "projectile");
+    warnMissingKeys(object("terrain"), {"mountain", "swamp"}, "terrain");
+    warnMissingKeys(object("map").value("cityTerrainWeight", Json::object()),
+                    {"land", "mountain", "swamp"}, "map.cityTerrainWeight");
+    warnMissingKeys(object("map").value("swampGen", Json::object()),
+                    {"riverWeight", "seaWeight", "lowWeight", "flatWeight", "riverRangeU",
+                     "seaRangeU", "slopeScale", "bias", "neighborBonus", "densityScale"},
+                    "map.swampGen");
+    warnMissingKeys(object("terrain").value("mountain", Json::object()),
+                    {"enterChance", "speedMult", "projectileLifespanCostMult"},
+                    "terrain.mountain");
+    warnMissingKeys(object("terrain").value("swamp", Json::object()),
+                    {"speedMultFast", "speedMultSlow", "speedThresholdMult"}, "terrain.swamp");
+    warnMissingKeys(object("render").value("swamp", Json::object()),
+                    {"amplitudeU", "periodU", "spacingU", "strokeWidthU", "colorDarken",
+                     "minCellPx", "samplesPerPeriod", "maxLinesPerCell"}, "render.swamp");
+    warnMissingKeys(object("render").value("sea", Json::object()),
+                    {"amplitudeU", "periodU", "spacingU", "strokeWidthU", "color",
+                     "phaseAmplitudeRad", "phaseFrequencyPerTick", "phaseOffsetRad",
+                     "bobAmplitudeU", "bobFrequencyPerTick", "bobPhaseRad",
+                     "lengthMinU", "lengthMaxU", "gapU", "rowJitterU", "endFadeU",
+                     "opacityMin", "opacityMax", "phaseOffsetJitterRad",
+                     "bobPhaseJitterRad", "minCellPx", "samplesPerPeriod"},
+                    "render.sea");
+    warnMissingKeys(object("projectile"), {"drawSize"}, "projectile");
     warnMissingKeys(object("economy"), {"initialEconomy", "perLandIncome", "cityBaseMult",
                                          "capitalBase"}, "economy");
     warnMissingKeys(object("capital"), {"relocationDelayTicks"}, "capital");
@@ -1509,7 +1556,8 @@ void warnMissingConfigKeys(const Json& root) {
                      "beamSpreadPIFrac"},
                     "effect.laser");
     warnMissingKeys(object("render"), {"windowWidth", "windowHeight", "armyDrawSize", "tile",
-                                       "mountain", "city", "capital", "player", "river"}, "render");
+                                       "mountain", "swamp", "sea", "city", "capital", "player",
+                                       "river"}, "render");
     warnMissingKeys(object("render").value("tile", Json::object()),
                     {"primary", "secondary", "white", "variation"}, "render.tile");
     warnMissingKeys(object("render").value("mountain", Json::object()),
@@ -1592,13 +1640,50 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
         cfg.map.panelWidth = getInt(mapJson, "panelWidth", cfg.map.panelWidth);
         cfg.map.capitalMinDistance =
             getInt(mapJson, "capitalMinDistance", cfg.map.capitalMinDistance);
-        cfg.map.cityMountainWeight =
-            getNum(mapJson, "cityMountainWeight", cfg.map.cityMountainWeight);
+        if (mapJson.contains("cityTerrainWeight") && mapJson["cityTerrainWeight"].is_object()) {
+            const auto& cw = mapJson["cityTerrainWeight"];
+            cfg.map.cityTerrainWeight.land =
+                getNum(cw, "land", cfg.map.cityTerrainWeight.land);
+            cfg.map.cityTerrainWeight.mountain =
+                getNum(cw, "mountain", cfg.map.cityTerrainWeight.mountain);
+            cfg.map.cityTerrainWeight.swamp =
+                getNum(cw, "swamp", cfg.map.cityTerrainWeight.swamp);
+        }
+        if (mapJson.contains("noiseGen") && mapJson["noiseGen"].is_object()) {
+            const auto& ng = mapJson["noiseGen"];
+            cfg.map.noiseGen.featureCount = getNum(ng, "featureCount", cfg.map.noiseGen.featureCount);
+            cfg.map.noiseGen.octaves = getInt(ng, "octaves", cfg.map.noiseGen.octaves);
+            cfg.map.noiseGen.lacunarity = getNum(ng, "lacunarity", cfg.map.noiseGen.lacunarity);
+            cfg.map.noiseGen.gain = getNum(ng, "gain", cfg.map.noiseGen.gain);
+        }
+        if (mapJson.contains("mountainGen") && mapJson["mountainGen"].is_object()) {
+            const auto& mg = mapJson["mountainGen"];
+            cfg.map.mountainGen.ridgeWeight = getNum(mg, "ridgeWeight", cfg.map.mountainGen.ridgeWeight);
+            cfg.map.mountainGen.ridgeSmoothPasses =
+                getInt(mg, "ridgeSmoothPasses", cfg.map.mountainGen.ridgeSmoothPasses);
+        }
+        if (mapJson.contains("swampGen") && mapJson["swampGen"].is_object()) {
+            const auto& sg = mapJson["swampGen"];
+            cfg.map.swampGen.riverWeight =
+                getNum(sg, "riverWeight", cfg.map.swampGen.riverWeight);
+            cfg.map.swampGen.seaWeight = getNum(sg, "seaWeight", cfg.map.swampGen.seaWeight);
+            cfg.map.swampGen.lowWeight = getNum(sg, "lowWeight", cfg.map.swampGen.lowWeight);
+            cfg.map.swampGen.flatWeight = getNum(sg, "flatWeight", cfg.map.swampGen.flatWeight);
+            cfg.map.swampGen.riverRangeU =
+                getNum(sg, "riverRangeU", cfg.map.swampGen.riverRangeU);
+            cfg.map.swampGen.seaRangeU = getNum(sg, "seaRangeU", cfg.map.swampGen.seaRangeU);
+            cfg.map.swampGen.slopeScale = getNum(sg, "slopeScale", cfg.map.swampGen.slopeScale);
+            cfg.map.swampGen.bias = getNum(sg, "bias", cfg.map.swampGen.bias);
+            cfg.map.swampGen.neighborBonus =
+                getNum(sg, "neighborBonus", cfg.map.swampGen.neighborBonus);
+            cfg.map.swampGen.densityScale =
+                getNum(sg, "densityScale", cfg.map.swampGen.densityScale);
+        }
         cfg.map.forceCoastRangeMultiplier =
             getNum(mapJson, "forceCoastRangeMultiplier", cfg.map.forceCoastRangeMultiplier);
         cfg.map.forceCoastStrengthMultiplier =
             getNum(mapJson, "forceCoastStrengthMultiplier", cfg.map.forceCoastStrengthMultiplier);
-        // P12：密铺类型（square/hex/tri）。预装 BMP 恒为方形；非方形由随机图生成器产出。
+        // P12：密铺类型（square/hex/tri）。预装 .landmap 恒为方形；非方形由随机图生成器产出。
         cfg.map.tiling = getStr(mapJson, "tiling", cfg.map.tiling);
     }
 
@@ -1624,16 +1709,28 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
         cfg.sea.seaSpeedMult = getNum(seaJson, "seaSpeedMult", cfg.sea.seaSpeedMult);
     }
 
-    // ---- terrain（地形基图 P5 改版）----
+    // ---- terrain（地形系统 §3/§4/§9）----
     if (root.contains("terrain") && root["terrain"].is_object()) {
         const auto& tJson = root["terrain"];
-        cfg.terrain.seaChannelMin = getInt(tJson, "seaChannelMin", cfg.terrain.seaChannelMin);
-        cfg.terrain.probFloor = getInt(tJson, "probFloor", cfg.terrain.probFloor);
-        cfg.terrain.probScale = getInt(tJson, "probScale", cfg.terrain.probScale);
-        cfg.terrain.mountainEnterChance =
-            getNum(tJson, "mountainEnterChance", cfg.terrain.mountainEnterChance);
-        cfg.terrain.mountainSpeedMult =
-            getNum(tJson, "mountainSpeedMult", cfg.terrain.mountainSpeedMult);
+        if (tJson.contains("mountain") && tJson["mountain"].is_object()) {
+            const auto& mtn = tJson["mountain"];
+            cfg.terrain.mountain.enterChance =
+                getNum(mtn, "enterChance", cfg.terrain.mountain.enterChance);
+            cfg.terrain.mountain.speedMult =
+                getNum(mtn, "speedMult", cfg.terrain.mountain.speedMult);
+            cfg.terrain.mountain.projectileLifespanCostMult = getNum(
+                mtn, "projectileLifespanCostMult",
+                cfg.terrain.mountain.projectileLifespanCostMult);
+        }
+        if (tJson.contains("swamp") && tJson["swamp"].is_object()) {
+            const auto& swamp = tJson["swamp"];
+            cfg.terrain.swamp.speedMultFast =
+                getNum(swamp, "speedMultFast", cfg.terrain.swamp.speedMultFast);
+            cfg.terrain.swamp.speedMultSlow =
+                getNum(swamp, "speedMultSlow", cfg.terrain.swamp.speedMultSlow);
+            cfg.terrain.swamp.speedThresholdMult = getNum(
+                swamp, "speedThresholdMult", cfg.terrain.swamp.speedThresholdMult);
+        }
     }
 
     // ---- river（河流系统 §6.4）----
@@ -1905,8 +2002,6 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
     if (root.contains("projectile") && root["projectile"].is_object()) {
         const auto& pj = root["projectile"];
         cfg.projectile.drawSize = getInt(pj, "drawSize", cfg.projectile.drawSize);
-        cfg.projectile.mountainLifespanPenalty =
-            getInt(pj, "mountainLifespanPenalty", cfg.projectile.mountainLifespanPenalty);
     }
 
     // ---- economy（P14 经济重构：朴素逐 tick 收入；删旧魔法公式键）----
@@ -1997,6 +2092,61 @@ Config loadConfigText(const std::string& jsonText, bool* loaded) {
                                             segment[2].get<double>(), segment[3].get<double>()});
                 if (!segments.empty()) cfg.render.mountain.segments = std::move(segments);
             }
+        }
+        if (renderJson.contains("swamp") && renderJson["swamp"].is_object()) {
+            const auto& rs = renderJson["swamp"];
+            cfg.render.swamp.amplitudeU =
+                getNum(rs, "amplitudeU", cfg.render.swamp.amplitudeU);
+            cfg.render.swamp.periodU = getNum(rs, "periodU", cfg.render.swamp.periodU);
+            cfg.render.swamp.spacingU = getNum(rs, "spacingU", cfg.render.swamp.spacingU);
+            cfg.render.swamp.strokeWidthU =
+                getNum(rs, "strokeWidthU", cfg.render.swamp.strokeWidthU);
+            cfg.render.swamp.colorDarken =
+                getNum(rs, "colorDarken", cfg.render.swamp.colorDarken);
+            cfg.render.swamp.minCellPx = getNum(rs, "minCellPx", cfg.render.swamp.minCellPx);
+            cfg.render.swamp.samplesPerPeriod =
+                getInt(rs, "samplesPerPeriod", cfg.render.swamp.samplesPerPeriod);
+            cfg.render.swamp.maxLinesPerCell =
+                getInt(rs, "maxLinesPerCell", cfg.render.swamp.maxLinesPerCell);
+        }
+        if (renderJson.contains("sea") && renderJson["sea"].is_object()) {
+            const auto& rs = renderJson["sea"];
+            cfg.render.sea.amplitudeU = getNum(rs, "amplitudeU", cfg.render.sea.amplitudeU);
+            cfg.render.sea.periodU = getNum(rs, "periodU", cfg.render.sea.periodU);
+            cfg.render.sea.spacingU = getNum(rs, "spacingU", cfg.render.sea.spacingU);
+            cfg.render.sea.strokeWidthU =
+                getNum(rs, "strokeWidthU", cfg.render.sea.strokeWidthU);
+            if (rs.contains("color") && rs["color"].is_array() && rs["color"].size() == 3 &&
+                std::all_of(rs["color"].begin(), rs["color"].end(),
+                            [](const Json& value) { return value.is_number_integer(); })) {
+                cfg.render.sea.color = {rs["color"][0].get<int>(), rs["color"][1].get<int>(),
+                                        rs["color"][2].get<int>()};
+            }
+            cfg.render.sea.phaseAmplitudeRad = getNum(
+                rs, "phaseAmplitudeRad", cfg.render.sea.phaseAmplitudeRad);
+            cfg.render.sea.phaseFrequencyPerTick = getNum(
+                rs, "phaseFrequencyPerTick", cfg.render.sea.phaseFrequencyPerTick);
+            cfg.render.sea.phaseOffsetRad =
+                getNum(rs, "phaseOffsetRad", cfg.render.sea.phaseOffsetRad);
+            cfg.render.sea.bobAmplitudeU =
+                getNum(rs, "bobAmplitudeU", cfg.render.sea.bobAmplitudeU);
+            cfg.render.sea.bobFrequencyPerTick = getNum(
+                rs, "bobFrequencyPerTick", cfg.render.sea.bobFrequencyPerTick);
+            cfg.render.sea.bobPhaseRad = getNum(rs, "bobPhaseRad", cfg.render.sea.bobPhaseRad);
+            cfg.render.sea.lengthMinU = getNum(rs, "lengthMinU", cfg.render.sea.lengthMinU);
+            cfg.render.sea.lengthMaxU = getNum(rs, "lengthMaxU", cfg.render.sea.lengthMaxU);
+            cfg.render.sea.gapU = getNum(rs, "gapU", cfg.render.sea.gapU);
+            cfg.render.sea.rowJitterU = getNum(rs, "rowJitterU", cfg.render.sea.rowJitterU);
+            cfg.render.sea.endFadeU = getNum(rs, "endFadeU", cfg.render.sea.endFadeU);
+            cfg.render.sea.opacityMin = getNum(rs, "opacityMin", cfg.render.sea.opacityMin);
+            cfg.render.sea.opacityMax = getNum(rs, "opacityMax", cfg.render.sea.opacityMax);
+            cfg.render.sea.phaseOffsetJitterRad = getNum(
+                rs, "phaseOffsetJitterRad", cfg.render.sea.phaseOffsetJitterRad);
+            cfg.render.sea.bobPhaseJitterRad = getNum(
+                rs, "bobPhaseJitterRad", cfg.render.sea.bobPhaseJitterRad);
+            cfg.render.sea.minCellPx = getNum(rs, "minCellPx", cfg.render.sea.minCellPx);
+            cfg.render.sea.samplesPerPeriod =
+                getInt(rs, "samplesPerPeriod", cfg.render.sea.samplesPerPeriod);
         }
         // P13 城市渲染常数（lineMinCellPx/lineThickness/lineDarken/iconDarken/mix；P1.2 删 iconScale）。
         if (renderJson.contains("city") && renderJson["city"].is_object()) {
@@ -2356,10 +2506,27 @@ bool Config::validate(std::string* err) const {
     };
 
     if (map.width <= 0 || map.height <= 0 || map.blockSize <= 0 || map.panelWidth < 0
-        || map.capitalMinDistance < 0 || !nonNegative(map.cityMountainWeight)
+        || map.capitalMinDistance < 0
+        || !nonNegative(map.cityTerrainWeight.land)
+        || !nonNegative(map.cityTerrainWeight.mountain)
+        || !nonNegative(map.cityTerrainWeight.swamp)
         || !nonNegative(map.forceCoastRangeMultiplier)
         || !nonNegative(map.forceCoastStrengthMultiplier))
         return fail("map dimensions or numeric range invalid");
+    if (!positive(map.noiseGen.featureCount) || map.noiseGen.octaves < 1
+        || map.noiseGen.octaves > 8 || !finite(map.noiseGen.lacunarity)
+        || map.noiseGen.lacunarity < 1.0 || map.noiseGen.lacunarity > 8.0
+        || !positive(map.noiseGen.gain) || map.noiseGen.gain > 1.0)
+        return fail("map.noiseGen numeric range invalid");
+    if (!nonNegative(map.mountainGen.ridgeWeight) || map.mountainGen.ridgeSmoothPasses < 0
+        || map.mountainGen.ridgeSmoothPasses > 8)
+        return fail("map.mountainGen numeric range invalid");
+    if (!nonNegative(map.swampGen.riverWeight) || !nonNegative(map.swampGen.seaWeight)
+        || !nonNegative(map.swampGen.lowWeight) || !nonNegative(map.swampGen.flatWeight)
+        || !positive(map.swampGen.riverRangeU) || !positive(map.swampGen.seaRangeU)
+        || !positive(map.swampGen.slopeScale) || !unitInterval(map.swampGen.bias)
+        || !nonNegative(map.swampGen.neighborBonus) || !positive(map.swampGen.densityScale))
+        return fail("map.swampGen numeric range invalid");
     bool validTiling = false;
     for (int i = 0; i < kTilingTypeCount; ++i)
         if (map.tiling == tilingName(static_cast<TilingType>(i))) validTiling = true;
@@ -2372,9 +2539,10 @@ bool Config::validate(std::string* err) const {
         || !nonNegative(sea.goSeaChanceConst) || !positive(sea.goSeaChanceDenominator)
         || !positive(sea.seaSpeedMult))
         return fail("sea numeric range invalid");
-    if (terrain.seaChannelMin < 0 || terrain.seaChannelMin > 255 || terrain.probFloor < 0
-        || terrain.probFloor > 255 || terrain.probScale <= 0
-        || !unitInterval(terrain.mountainEnterChance) || !positive(terrain.mountainSpeedMult))
+    if (!unitInterval(terrain.mountain.enterChance) || !positive(terrain.mountain.speedMult)
+        || !positive(terrain.mountain.projectileLifespanCostMult)
+        || !positive(terrain.swamp.speedMultFast) || !positive(terrain.swamp.speedMultSlow)
+        || !positive(terrain.swamp.speedThresholdMult))
         return fail("terrain numeric range invalid");
     if (!unitInterval(river.crossChance)) return fail("river.crossChance must be in [0,1]");
     if (!nonNegative(river.crossAngleJitterRad))
@@ -2491,8 +2659,7 @@ bool Config::validate(std::string* err) const {
         || !positive(effect.laser.length) || effect.laser.extendPerTick < 0
         || !nonNegative(effect.laser.killExtraRadius) || !nonNegative(effect.laser.beamSpreadPIFrac))
         return fail("effect numeric range invalid");
-    if (projectile.drawSize <= 0 || projectile.mountainLifespanPenalty < 0)
-        return fail("projectile numeric range invalid");
+    if (projectile.drawSize <= 0) return fail("projectile numeric range invalid");
     if (!nonNegative(economy.initialEconomy) || !nonNegative(economy.perLandIncome)
         || !nonNegative(economy.cityBaseMult) || !finite(economy.capitalBase))
         return fail("economy numeric range invalid");
@@ -2528,6 +2695,29 @@ bool Config::validate(std::string* err) const {
             segment[3] < 0.0 || segment[3] > render.mountain.sourceHeight)
             return fail("render mountain segment is outside source image");
     }
+    if (!nonNegative(render.swamp.amplitudeU) || !positive(render.swamp.periodU)
+        || !positive(render.swamp.spacingU) || !positive(render.swamp.strokeWidthU)
+        || !unitInterval(render.swamp.colorDarken) || !nonNegative(render.swamp.minCellPx)
+        || render.swamp.samplesPerPeriod < 2 || render.swamp.maxLinesPerCell <= 0)
+        return fail("render.swamp numeric range invalid");
+    if (!nonNegative(render.sea.amplitudeU) || !positive(render.sea.periodU)
+        || !positive(render.sea.spacingU) || !positive(render.sea.strokeWidthU)
+        || !nonNegative(render.sea.phaseAmplitudeRad)
+        || !nonNegative(render.sea.phaseFrequencyPerTick) || !finite(render.sea.phaseOffsetRad)
+        || !nonNegative(render.sea.bobAmplitudeU)
+        || !nonNegative(render.sea.bobFrequencyPerTick) || !finite(render.sea.bobPhaseRad)
+        || !positive(render.sea.lengthMinU) || !positive(render.sea.lengthMaxU)
+        || render.sea.lengthMaxU < render.sea.lengthMinU
+        || !nonNegative(render.sea.gapU) || !nonNegative(render.sea.rowJitterU)
+        || !positive(render.sea.endFadeU)
+        || !unitInterval(render.sea.opacityMin) || !unitInterval(render.sea.opacityMax)
+        || render.sea.opacityMin > render.sea.opacityMax
+        || !nonNegative(render.sea.phaseOffsetJitterRad)
+        || !nonNegative(render.sea.bobPhaseJitterRad)
+        || !nonNegative(render.sea.minCellPx) || render.sea.samplesPerPeriod < 2
+        || render.sea.color[0] < 0 || render.sea.color[0] > 255 || render.sea.color[1] < 0
+        || render.sea.color[1] > 255 || render.sea.color[2] < 0 || render.sea.color[2] > 255)
+        return fail("render.sea numeric range invalid");
     if (!positive(render.player.hoverCityRadius) || !unitInterval(render.player.markerAlpha)
         || !finite(render.player.markerRotateSpeed) || !nonNegative(render.player.markerRingMargin)
         || !nonNegative(render.player.markerArrowGap) || ui.messageMaxShown <= 0)
@@ -2719,7 +2909,27 @@ std::string Config::toJson() const {
     j["map"] = {{"blockSize", map.blockSize},
                 {"panelWidth", map.panelWidth},
                 {"capitalMinDistance", map.capitalMinDistance},
-                {"cityMountainWeight", map.cityMountainWeight},
+                {"cityTerrainWeight",
+                 {{"land", map.cityTerrainWeight.land},
+                  {"mountain", map.cityTerrainWeight.mountain},
+                  {"swamp", map.cityTerrainWeight.swamp}}},
+                {"noiseGen",
+                 {{"featureCount", map.noiseGen.featureCount}, {"octaves", map.noiseGen.octaves},
+                  {"lacunarity", map.noiseGen.lacunarity}, {"gain", map.noiseGen.gain}}},
+                {"mountainGen",
+                 {{"ridgeWeight", map.mountainGen.ridgeWeight},
+                  {"ridgeSmoothPasses", map.mountainGen.ridgeSmoothPasses}}},
+                {"swampGen",
+                 {{"riverWeight", map.swampGen.riverWeight},
+                  {"seaWeight", map.swampGen.seaWeight},
+                  {"lowWeight", map.swampGen.lowWeight},
+                  {"flatWeight", map.swampGen.flatWeight},
+                  {"riverRangeU", map.swampGen.riverRangeU},
+                  {"seaRangeU", map.swampGen.seaRangeU},
+                  {"slopeScale", map.swampGen.slopeScale},
+                  {"bias", map.swampGen.bias},
+                  {"neighborBonus", map.swampGen.neighborBonus},
+                  {"densityScale", map.swampGen.densityScale}}},
                 {"forceCoastRangeMultiplier", map.forceCoastRangeMultiplier},
                 {"forceCoastStrengthMultiplier", map.forceCoastStrengthMultiplier},
                 {"tiling", map.tiling}};
@@ -2735,11 +2945,15 @@ std::string Config::toJson() const {
                 {"goSeaChanceDenominator", sea.goSeaChanceDenominator},
                 {"seaSpeedMult", sea.seaSpeedMult}};
 
-    j["terrain"] = {{"seaChannelMin", terrain.seaChannelMin},
-                    {"probFloor", terrain.probFloor},
-                    {"probScale", terrain.probScale},
-                    {"mountainEnterChance", terrain.mountainEnterChance},
-                    {"mountainSpeedMult", terrain.mountainSpeedMult}};
+    j["terrain"] = {
+        {"mountain",
+         {{"enterChance", terrain.mountain.enterChance},
+          {"speedMult", terrain.mountain.speedMult},
+          {"projectileLifespanCostMult", terrain.mountain.projectileLifespanCostMult}}},
+        {"swamp",
+         {{"speedMultFast", terrain.swamp.speedMultFast},
+          {"speedMultSlow", terrain.swamp.speedMultSlow},
+          {"speedThresholdMult", terrain.swamp.speedThresholdMult}}}};
 
     j["river"] = {{"crossChance", river.crossChance},
                   {"crossAngleJitterRad", river.crossAngleJitterRad},
@@ -2858,8 +3072,7 @@ std::string Config::toJson() const {
                             {"killExtraRadius", effect.laser.killExtraRadius},
                             {"beamSpreadPIFrac", effect.laser.beamSpreadPIFrac}};
 
-    j["projectile"] = {{"drawSize", projectile.drawSize},
-                       {"mountainLifespanPenalty", projectile.mountainLifespanPenalty}};
+    j["projectile"] = {{"drawSize", projectile.drawSize}};
 
     j["economy"] = {{"initialEconomy", economy.initialEconomy},
                     {"perLandIncome", economy.perLandIncome},
@@ -2929,6 +3142,37 @@ std::string Config::toJson() const {
         for (const auto& segment : render.mountain.segments)
             mountainJ["segments"].push_back({segment[0], segment[1], segment[2], segment[3]});
         renderJ["mountain"] = std::move(mountainJ);
+        renderJ["swamp"] = {{"amplitudeU", render.swamp.amplitudeU},
+                             {"periodU", render.swamp.periodU},
+                             {"spacingU", render.swamp.spacingU},
+                             {"strokeWidthU", render.swamp.strokeWidthU},
+                             {"colorDarken", render.swamp.colorDarken},
+                             {"minCellPx", render.swamp.minCellPx},
+                             {"samplesPerPeriod", render.swamp.samplesPerPeriod},
+                             {"maxLinesPerCell", render.swamp.maxLinesPerCell}};
+        renderJ["sea"] = {{"amplitudeU", render.sea.amplitudeU},
+                          {"periodU", render.sea.periodU},
+                          {"spacingU", render.sea.spacingU},
+                          {"strokeWidthU", render.sea.strokeWidthU},
+                          {"color", {render.sea.color[0], render.sea.color[1],
+                                     render.sea.color[2]}},
+                          {"phaseAmplitudeRad", render.sea.phaseAmplitudeRad},
+                          {"phaseFrequencyPerTick", render.sea.phaseFrequencyPerTick},
+                          {"phaseOffsetRad", render.sea.phaseOffsetRad},
+                          {"bobAmplitudeU", render.sea.bobAmplitudeU},
+                          {"bobFrequencyPerTick", render.sea.bobFrequencyPerTick},
+                          {"bobPhaseRad", render.sea.bobPhaseRad},
+                          {"lengthMinU", render.sea.lengthMinU},
+                          {"lengthMaxU", render.sea.lengthMaxU},
+                          {"gapU", render.sea.gapU},
+                          {"rowJitterU", render.sea.rowJitterU},
+                          {"endFadeU", render.sea.endFadeU},
+                          {"opacityMin", render.sea.opacityMin},
+                          {"opacityMax", render.sea.opacityMax},
+                          {"phaseOffsetJitterRad", render.sea.phaseOffsetJitterRad},
+                          {"bobPhaseJitterRad", render.sea.bobPhaseJitterRad},
+                          {"minCellPx", render.sea.minCellPx},
+                          {"samplesPerPeriod", render.sea.samplesPerPeriod}};
         // 双色系统（⑫）：地块格 主:副:白 混合比例。
         renderJ["tile"] = {{"primary", render.tileMix.primary},
                             {"secondary", render.tileMix.secondary},

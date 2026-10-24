@@ -14,6 +14,7 @@
 #include "core/Config.h"
 #include "core/GameDefs.h"
 #include "core/Random.h"
+#include "sim/components.h"
 #include "world/Map.h"
 #include "world/MapDefinition.h"
 #include "world/tiling/Tiling.h"
@@ -25,6 +26,20 @@ inline int cellIndex(const lw::Map& map, int x, int y) { return y * map.width() 
 inline lw::MapCell& atXY(lw::Map& map, int x, int y) { return map.atIndex(cellIndex(map, x, y)); }
 inline const lw::MapCell& atXY(const lw::Map& map, int x, int y) {
     return map.atIndex(cellIndex(map, x, y));
+}
+inline bool cellIsLand(const lw::MapCell& cell) { return lw::isLandCell(cell); }
+inline bool cellIsMountain(const lw::MapCell& cell) { return lw::isMountainCell(cell); }
+
+// 兵所在格的地形查询（测试用；OnLand/MountainState 已由地形派生，不再存在）。
+inline lw::MapTerrain terrainAtWorld(const lw::Map& map, double x, double y) {
+    const int index = map.geom().worldToCell(x, y);
+    return index >= 0 ? map.atIndex(index).terrain : lw::MapTerrain::Sea;
+}
+inline bool armyOnLand(const lw::Map& map, const lw::comp::Position& pos) {
+    return lw::isLandTerrain(terrainAtWorld(map, pos.x, pos.y));
+}
+inline bool armyInMountain(const lw::Map& map, const lw::comp::Position& pos) {
+    return terrainAtWorld(map, pos.x, pos.y) == lw::MapTerrain::Mountain;
 }
 
 // 可控 Rng：chance() 返回预设结果，便于确定性分支测试（Phase 3 下海/反弹、Phase 2 势力8 免费兵）。
@@ -80,8 +95,7 @@ inline void writeTestMapLandmap(const std::string& path,
         definition.terrain[static_cast<std::size_t>(y * W + x)] = lw::MapTerrain::Mountain;
     for (const auto& [x, y] : seas)
         definition.terrain[static_cast<std::size_t>(y * W + x)] = lw::MapTerrain::Sea;
-    for (const auto& [x, y] : cityZones)
-        definition.terrain[static_cast<std::size_t>(y * W + x)] = lw::MapTerrain::City;
+    // 城市是覆盖层：城市区域地形保持普通陆地，城市由记录表达（v3 不再有 City 地形码）。
     for (const auto& [x, y] : cityZones)
         definition.cities.push_back({1.0, y * W + x, 0});
     seedTestCities(definition);  // 首都只能落在已有城市上（见 seedTestCities 注释）

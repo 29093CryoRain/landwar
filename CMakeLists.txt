@@ -154,6 +154,18 @@ target_link_libraries(city_icon_fit_tool PRIVATE
     imgui)
 landwar_warnings(city_icon_fit_tool)
 
+# 沼泽生成参数实验（地形系统 §6）：复用生产生成器输出 CSV。
+add_executable(swamp_calibration tools/swamp_calibration.cpp)
+target_include_directories(swamp_calibration PRIVATE src)
+target_link_libraries(swamp_calibration PRIVATE landwar_core)
+landwar_warnings(swamp_calibration)
+
+# 一次性地图格式迁移工具（v1/v2 → v3）；旧格式读取只存在于本工具。
+add_executable(convert_landmap_v3 tools/convert_landmap_v3.cpp)
+target_include_directories(convert_landmap_v3 PRIVATE src)
+target_link_libraries(convert_landmap_v3 PRIVATE landwar_core)
+landwar_warnings(convert_landmap_v3)
+
 add_executable(map_editor tools/map_editor.cpp src/ui/ImGuiSetup.cpp)
 target_include_directories(map_editor PRIVATE src)
 target_link_libraries(map_editor PRIVATE
@@ -323,6 +335,8 @@ add_executable(landwar_tests
     tests/test_snapshot.cpp
     tests/test_stats.cpp
     tests/test_tech.cpp
+    tests/test_terrain.cpp
+    tests/test_terrain_render.cpp
     tests/test_text.cpp
     tests/test_tiling.cpp
     tests/test_tiling_table.cpp

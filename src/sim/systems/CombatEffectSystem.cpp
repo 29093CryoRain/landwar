@@ -16,6 +16,7 @@
 #include "core/MathUtil.h"
 #include "core/Simulation.h"
 #include "sim/ConquestRules.h"
+#include "world/TerrainRules.h"
 #include "sim/systems/MovementSystem.h"
 #include "sim/systems/CombatSystem.h"
 #include "sim/systems/SpawnSystem.h"
@@ -161,7 +162,10 @@ void solveLaser(CombatEffectContext& ctx, entt::entity e, std::vector<entt::enti
     double originX = pos.x;
     double originY = pos.y;
     int goalCellIdx = -1;
-    // 全密铺统一：crossEdge 逐格延伸（顶点 nudge；RNG 0 次），进入非己方陆地/出界停止。
+    bool blockedByMountain = false;
+    // 全密铺统一：crossEdge 逐格延伸（顶点 nudge；RNG 0 次）。
+    // 地形系统 §4.3：非山→山在边界截断（不征服被挡格）；山→山通过；盟友领土穿过；
+    // 进入可征服敌方陆地时停止（仅在尖端实际到达该边界时征服）。
     const TilingGeom& g = ctx.move.map.geom();
     goalCellIdx = g.worldToCell(originX, originY);
     if (goalCellIdx < 0) {
@@ -188,13 +192,22 @@ void solveLaser(CombatEffectContext& ctx, entt::entity e, std::vector<entt::enti
         if (nr < 0 || nr >= g.rows || nc < 0 || nc >= g.cols) break;  // 出界停止
         const int nb = g.neighbor(goalCellIdx, crossed);
         if (nb < 0) break;
+        const MapTerrain fromTerrain = ctx.move.map.atIndex(goalCellIdx).terrain;
+        const MapCell& gc = ctx.move.map.atIndex(nb);
+        // 山地阻挡优先于敌方领土征服：被挡山格不征服，尖端截断在边界。
+        if (terrainBlocksProjectilePath(fromTerrain, gc.terrain)) {
+            blockedByMountain = true;
+            break;
+        }
         goalCellIdx = nb;
-        const MapCell& gc = ctx.move.map.atIndex(goalCellIdx);
         // 进入非己方陆地停止：盟友领土视同己方 → 激光穿过（见开发文档 §5.2）。
-        if (gc.land && areEnemies(ctx.move.factions, fid.value, gc.belongi)) break;
+        if (isLandCell(gc) && areEnemies(ctx.move.factions, fid.value, gc.belongi)) break;
     }
-    const double length = totalLength - remLength;  // 本 tick 光束实际走过的长度
+    // 本次实际可达长度，再应用本 tick 延伸上限；伤害/占领/渲染都只用这一个长度。
+    const double actualReach = totalLength - remLength;
 
+    const double extendLimit = lstLength + laserCfg.extendPerTick;
+    const double length = std::min(actualReach, extendLimit);
     // 击杀：到线段（起点 -> angle,length）垂距 <= 兵size+0.1 的敌方活兵。
     // 用包围盒候选（线段 AABB 按 maxArmySize+0.1 扩展）再精确过滤，等价原版全量扫描。
     const double killWidth = laserCfg.killExtraRadius * fmods.laserWidthMult;  // 激光变宽（P7）
@@ -217,12 +230,11 @@ void solveLaser(CombatEffectContext& ctx, entt::entity e, std::vector<entt::enti
         }
     }
 
-    // 长度渐进：length < lst+2（光束提前停下，如遇敌领土/边界）→ 尖端格征服；
-    // 否则本 tick 至多增长 2（原版「增长时不征服」语义，见 §2.6 回填）。
-    const double extendLimit = lstLength + laserCfg.extendPerTick;
-    if (length < extendLimit) {
-        if (goalCellIdx >= 0)
-            // P11：credit=创建者；建筑 §3：攻占者位置 = 创建者位置（待拆记录/弹药库效果方向）。
+    // 长度渐进：实际可达长度未到本 tick 上限（遇敌领土/边界/山）→ 尖端格征服（被山挡时
+    // 不征服）；否则本 tick 至多增长 extendPerTick（增长时不征服）。
+    if (actualReach < extendLimit) {
+        if (!blockedByMountain && goalCellIdx >= 0)
+            // P11：credit=创建者；建筑 §3：攻占者位置 = 创建者位置。
             conquerAtIndex(ctx.move, goalCellIdx, fid.value, creator.unitType,
                            /*originIndex=*/-1,
                            /*sourceCategory=*/creator.sourceCategory,

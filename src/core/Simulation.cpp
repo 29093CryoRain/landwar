@@ -62,13 +62,13 @@ bool Simulation::init() {
                                   options_.map.mountainDensity,
                                   options_.map.cityDensity,
                                   options_.map.riverDensity,
-                                  config_.map.cityMountainWeight,
+                                  options_.map.swampDensity,
                                   options_.map.forceCoast,
                                   tilingFromName(options_.map.tiling),
                                   config_.map.forceCoastRangeMultiplier,
                                   config_.map.forceCoastStrengthMultiplier};
         if (!MapGenerator::generate(mapSeed_, params, definition, config_.city,
-                                    config_.river.gen)) {
+                                    config_.river.gen, config_.map)) {
             spdlog::error("random map generation failed");
             return false;
         }
@@ -85,7 +85,6 @@ bool Simulation::init() {
     config_.map.height = definition.rows;
     config_.map.tiling = tilingName(definition.tiling);
     map_.configureCanonical(definition.tiling, definition.cols, definition.rows);
-    map_.setTerrain(config_.terrain);  // 山地参数（P5）：亮度带 + 邻海修正
     map_.setCityConfig(config_.city);  // 城市等级形状表（P13，思路 9.1）
     std::string mapError;
     if (!map_.loadFromDefinition(definition, &mapError)) {
@@ -111,7 +110,7 @@ bool Simulation::init() {
     factions_[0].landCount = 0;
     for (int idx = 0; idx < map_.cellCount(); ++idx) {
         const MapCell& c = map_.atIndex(idx);
-        if (c.land && c.belongi == kNeutralFaction) ++factions_[0].landCount;
+        if (isLandCell(c) && c.belongi == kNeutralFaction) ++factions_[0].landCount;
     }
     processPendingSpawns();  // init 阶段无势力8 免费兵 → 本阶段恒为空
     return true;

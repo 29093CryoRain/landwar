@@ -111,7 +111,7 @@ TEST(Config, Defaults) {
     EXPECT_NEAR(cfg.unitWeapon(7).bulletSpreadPIFrac, 2.0 / 9.0, 1e-12);
     EXPECT_NEAR(cfg.unitWeapon(7).bulletSpreadJitterFrac, 0.3, 1e-12);
     EXPECT_EQ(cfg.projectile.drawSize, 32);  // 子弹 sprite 边长（逻辑屏幕像素）
-    EXPECT_EQ(cfg.projectile.mountainLifespanPenalty, 2);
+    EXPECT_EQ(cfg.terrain.mountain.projectileLifespanCostMult, 2.0);
     // P14 经济重构：朴素逐 tick 收入键（占位默认）；旧魔法公式键已删除。
     EXPECT_NEAR(cfg.economy.initialEconomy, 1.1, 1e-12);
     EXPECT_NEAR(cfg.economy.perLandIncome, 0.003, 1e-12);  // 内置默认保持原值
@@ -209,6 +209,40 @@ TEST(Config, ReleaseConfigPassesStrictValidation) {
 }
 
 // 盟友边界闸门参数（c/η/h）全部走 config：可覆盖、往返无损、越界被拒（开发文档 §12）。
+TEST(Config, TerrainGenerationKeysRoundTripAndValidate) {
+    const auto cfg = lw::Config::loadFromJson(R"({"map": {
+        "noiseGen": {"featureCount": 4, "octaves": 3, "lacunarity": 1.5, "gain": 0.4},
+        "mountainGen": {"ridgeWeight": 0.7, "ridgeSmoothPasses": 2}
+    }})");
+    const auto roundTrip = lw::Config::loadFromJson(cfg.toJson());
+    EXPECT_DOUBLE_EQ(roundTrip.map.noiseGen.featureCount, 4.0);
+    EXPECT_EQ(roundTrip.map.noiseGen.octaves, 3);
+    EXPECT_DOUBLE_EQ(roundTrip.map.noiseGen.lacunarity, 1.5);
+    EXPECT_DOUBLE_EQ(roundTrip.map.noiseGen.gain, 0.4);
+    EXPECT_DOUBLE_EQ(roundTrip.map.mountainGen.ridgeWeight, 0.7);
+    EXPECT_EQ(roundTrip.map.mountainGen.ridgeSmoothPasses, 2);
+    std::string error;
+    ASSERT_TRUE(roundTrip.validate(&error)) << error;
+    auto bad = cfg;
+    bad.map.noiseGen.featureCount = 0.0;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.noiseGen.octaves = 9;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.noiseGen.lacunarity = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.noiseGen.gain = 1.1;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.mountainGen.ridgeWeight = -0.1;
+    EXPECT_FALSE(bad.validate(&error));
+    bad = cfg;
+    bad.map.mountainGen.ridgeSmoothPasses = -1;
+    EXPECT_FALSE(bad.validate(&error));
+}
+
 TEST(Config, AllyGateKeysLoadRoundTripAndValidate) {
     const lw::Config cfg = lw::Config::loadFromJson(R"({
         "allyGate": {"leakPerCell": 0.1, "tolerancePerCell": 0.02, "alarmThreshold": 8.0}
@@ -391,7 +425,7 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GT(cfg.effect.mine.triggerRadius, 0.0);
     EXPECT_GT(cfg.effect.laser.durationTicks, 0);
     EXPECT_GE(cfg.effect.laser.extendPerTick, 0);
-    EXPECT_GE(cfg.projectile.mountainLifespanPenalty, 0);
+    EXPECT_GT(cfg.terrain.mountain.projectileLifespanCostMult, 0.0);
     EXPECT_GT(cfg.economy.perLandIncome, 0.0);
     EXPECT_GT(cfg.economy.cityBaseMult, 0.0);
     EXPECT_GE(cfg.capital.relocationDelayTicks, 0.0);
@@ -906,5 +940,41 @@ TEST(Config, FactionCsvParsesBomCommentsAndQuotedFields) {
     EXPECT_EQ(cfg.factions[0].color, (std::array<int, 3>{96, 96, 96}));
 }
 
+
+TEST(Config, SeaWavePacketKeysRoundTripAndValidate) {
+    const auto cfg = lw::Config::loadFromJson(R"({"render":{"sea":{
+        "lengthMinU":2.5,"lengthMaxU":7.0,"gapU":2.0,"rowJitterU":0.3,
+        "endFadeU":0.6,"opacityMin":0.2,"opacityMax":0.7
+    }}})");
+    const auto roundTrip = lw::Config::loadFromJson(cfg.toJson());
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.lengthMinU, 2.5);
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.lengthMaxU, 7.0);
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.gapU, 2.0);
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.rowJitterU, 0.3);
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.endFadeU, 0.6);
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.opacityMin, 0.2);
+    EXPECT_DOUBLE_EQ(roundTrip.render.sea.opacityMax, 0.7);
+
+    const auto defaults = lwtest::loadCfg();
+    std::string error;
+    ASSERT_TRUE(defaults.validate(&error)) << error;
+    const auto invalid = [&](double lw::Config::Render::Sea::* member, double value) {
+        auto bad = defaults;
+        bad.render.sea.*member = value;
+        EXPECT_FALSE(bad.validate(&error));
+        EXPECT_NE(error.find("render.sea"), std::string::npos) << error;
+    };
+    using Sea = lw::Config::Render::Sea;
+    invalid(&Sea::lengthMinU, 0.0);
+    invalid(&Sea::lengthMaxU, defaults.render.sea.lengthMinU - 0.1);
+    invalid(&Sea::gapU, -0.1);
+    invalid(&Sea::rowJitterU, -0.1);
+    invalid(&Sea::endFadeU, 0.0);
+    invalid(&Sea::opacityMin, -0.1);
+    invalid(&Sea::opacityMax, 1.1);
+    invalid(&Sea::opacityMin, defaults.render.sea.opacityMax + 0.01);
+    invalid(&Sea::lengthMinU, std::numeric_limits<double>::infinity());
+    invalid(&Sea::opacityMax, std::numeric_limits<double>::quiet_NaN());
+}
 
 }  // namespace

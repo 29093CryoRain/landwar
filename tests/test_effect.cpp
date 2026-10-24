@@ -25,7 +25,7 @@ void clearToLand(Simulation& sim, int owner) {
     for (int y = 0; y < map.height(); ++y)
         for (int x = 0; x < map.width(); ++x) {
             auto& c = lwtest::atXY(map, x, y);
-            c.land = true;
+            c.terrain = lw::MapTerrain::Land;
             c.cityId = -1;
             c.belongi = owner;
         }
@@ -211,7 +211,11 @@ TEST(Effect, PurpleMineTimeoutUsesTriggerRadius) {
 // ---- 激光 ----
 
 TEST(Effect, LaserKillsAlongBeam) {
-    Simulation sim(baseCfg(), 42);
+    // 地形系统 §4.3：伤害/占领/渲染都只用"本次实际可达长度（应用延伸上限后）"。
+    // 本用例验证长度内命中，故把延伸上限调大，让首 tick 光束达到全长。
+    Config cfg = baseCfg();
+    cfg.effect.laser.extendPerTick = 100;
+    Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
     clearToLand(sim, 1);  // 全己方陆地 → 光束畅行
     clearArmies(sim);
@@ -258,7 +262,11 @@ TEST(Effect, NormalLaserRangeLimit) {
 }
 
 TEST(Effect, GreenLaserLongerThanNormal) {
-    Simulation sim(baseCfg(), 42);
+    // 地形系统 §4.3：伤害/占领/渲染都只用"本次实际可达长度（应用延伸上限后）"。
+    // 本用例验证长度内命中，故把延伸上限调大，让首 tick 光束达到全长。
+    Config cfg = baseCfg();
+    cfg.effect.laser.extendPerTick = 100;
+    Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
     clearToLand(sim, 5);  // 激光只穿过自己势力（5）的陆地
     clearArmies(sim);
@@ -273,7 +281,11 @@ TEST(Effect, GreenLaserLongerThanNormal) {
 
 TEST(Effect, LaserHugsMapBoundary) {
     // Phase 9 补「激光贴界」：光束沿边界而行 / 射向边界时在边界停下，不越界、不崩溃。
-    Simulation sim(baseCfg(), 42);
+    // 地形系统 §4.3：伤害/占领/渲染都只用"本次实际可达长度（应用延伸上限后）"。
+    // 本用例验证长度内命中，故把延伸上限调大，让首 tick 光束达到全长。
+    Config cfg = baseCfg();
+    cfg.effect.laser.extendPerTick = 100;
+    Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
     clearToLand(sim, 1);  // 全己方陆地 → 光束畅行直到边界
     clearArmies(sim);

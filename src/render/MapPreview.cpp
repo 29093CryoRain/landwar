@@ -12,10 +12,11 @@
 namespace lw::render {
 
 namespace {
-// 预览配色（中立地形）：海 / 陆 / 山 / 城。城盖山（同格有城有山 → 显城色）。
+// 预览配色（中立地形）：海 / 陆 / 山 / 沼泽 / 城。城是覆盖层，优先于地形色。
 constexpr Uint8 kSeaR = 16, kSeaG = 32, kSeaB = 48;        // 深蓝黑海
 constexpr Uint8 kLandR = 100, kLandG = 100, kLandB = 96;   // 中性灰陆
 constexpr Uint8 kMtnR = 150, kMtnG = 128, kMtnB = 92;      // 褐山
+constexpr Uint8 kSwampR = 58, kSwampG = 92, kSwampB = 66;  // 暗绿沼泽
 constexpr Uint8 kCityR = 232, kCityG = 216, kCityB = 120;  // 亮黄城
 
 // 点到线段的距离（"胶囊"判据：距离 <= r 即覆盖 → 天然的圆角端帽/连接，无折角缺口）。
@@ -146,20 +147,28 @@ SDL_Surface* renderMapPreviewSurface(const Map& map, int previewW,
     for (int idx = 0; idx < map.cellCount(); ++idx) {
         const MapCell& c = map.atIndex(idx);
         Uint8 r = kSeaR, gg = kSeaG, b = kSeaB;
-        if (c.land) {
-            r = kLandR;
-            gg = kLandG;
-            b = kLandB;
-            if (c.mountain) {
+        switch (c.terrain) {
+            case MapTerrain::Sea: break;
+            case MapTerrain::Land:
+                r = kLandR;
+                gg = kLandG;
+                b = kLandB;
+                break;
+            case MapTerrain::Mountain:
                 r = kMtnR;
                 gg = kMtnG;
                 b = kMtnB;
-            }
-            if (c.cityId >= 0) {
-                r = kCityR;
-                gg = kCityG;
-                b = kCityB;
-            }
+                break;
+            case MapTerrain::Swamp:
+                r = kSwampR;
+                gg = kSwampG;
+                b = kSwampB;
+                break;
+        }
+        if (c.cityId >= 0) {
+            r = kCityR;
+            gg = kCityG;
+            b = kCityB;
         }
         const Uint32 col = SDL_MapRGBA(surf->format, r, gg, b, 255);
         const int n = vn[static_cast<size_t>(idx)];

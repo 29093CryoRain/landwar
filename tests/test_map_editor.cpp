@@ -33,8 +33,12 @@ TEST(MapEditorModel, PaintFillResolveAndUndoAreOperationLevel) {
     EXPECT_TRUE(model.undo());
     EXPECT_EQ(model.terrainAt(0), lw::MapTerrain::Sea);
 
+    // 海格不能直接画城市标记（地形层与城市层分离；不隐式把海改成陆地）。
+    EXPECT_FALSE(model.setCityMark(0));
+    ASSERT_TRUE(model.paintCell(0, lw::MapTerrain::Land));
     ASSERT_TRUE(model.setCityMark(0));
-    EXPECT_EQ(model.terrainAt(0), lw::MapTerrain::City);
+    EXPECT_EQ(model.terrainAt(0), lw::MapTerrain::Land);
+    EXPECT_TRUE(model.cityMarked(0));
     EXPECT_FALSE(model.hasUnresolvedMarks());
 }
 
@@ -65,13 +69,16 @@ TEST(MapEditorModel, NativeExportContainsTerrainAndResolvedCities) {
 
 TEST(MapEditorModel, LargeCityOperationIsMeasuredAndCityTerrainIsExported) {
     lw::editor::MapEditorModel model(lw::TilingType::Square, 8, 4, lwtest::loadCfg().city);
+    ASSERT_EQ(model.floodFillTerrain(0, lw::MapTerrain::Land), 32);
     ASSERT_EQ(model.floodFillCityMarks(0, true), 32);
     EXPECT_EQ(model.lastCityMarkIncrease(), 32);
     EXPECT_FALSE(model.hasUnresolvedMarks());
 
     const lw::MapDefinition definition = model.toDefinition();
     ASSERT_EQ(definition.terrain.size(), 32u);
-    for (const auto terrain : definition.terrain) EXPECT_EQ(terrain, lw::MapTerrain::City);
+    for (const auto terrain : definition.terrain) EXPECT_EQ(terrain, lw::MapTerrain::Land);
+    EXPECT_FALSE(definition.cities.empty());
+    EXPECT_TRUE(definition.cityMarks.empty());
 }
 
 TEST(MapEditorModel, CoastalMountainsAreReportedAndRemainMountainOnExport) {
@@ -91,9 +98,12 @@ TEST(MapEditorModel, UnresolvedCityMarksRemainCityOnExport) {
     squareSet.shapeLevelIndex = {0};
 
     lw::editor::MapEditorModel model(lw::TilingType::Square, 2, 2, cityConfig);
+    ASSERT_TRUE(model.paintCell(0, lw::MapTerrain::Land));
     ASSERT_TRUE(model.setCityMark(0));
     ASSERT_TRUE(model.hasUnresolvedMarks());
-    EXPECT_EQ(model.toDefinition().terrain[0], lw::MapTerrain::City);
+    EXPECT_EQ(model.toDefinition().terrain[0], lw::MapTerrain::Land);
+    ASSERT_EQ(model.toDefinition().cityMarks.size(), 1u);
+    EXPECT_EQ(model.toDefinition().cityMarks[0], 0);
 }
 
 TEST(MapEditorModel, CityAndMountainShareCellAndSurviveExport) {
@@ -101,8 +111,9 @@ TEST(MapEditorModel, CityAndMountainShareCellAndSurviveExport) {
     lw::editor::MapEditorModel model(lw::TilingType::Square, 2, 2, cfg.city);
     ASSERT_TRUE(model.paintCell(0, lw::MapTerrain::Mountain));
     ASSERT_TRUE(model.setCityMark(0));
-    EXPECT_EQ(model.terrainAt(0), lw::MapTerrain::City);
+    EXPECT_EQ(model.terrainAt(0), lw::MapTerrain::Mountain);
     EXPECT_TRUE(model.mountainMarked(0));
+    EXPECT_TRUE(model.cityMarked(0));
     ASSERT_GE(model.resolvedCityIdAt(0), 0);
 
     const lw::MapDefinition definition = model.toDefinition();
@@ -114,7 +125,7 @@ TEST(MapEditorModel, CityAndMountainShareCellAndSurviveExport) {
     map.setCityConfig(cfg.city);
     std::string error;
     ASSERT_TRUE(map.loadFromDefinition(definition, &error)) << error;
-    EXPECT_TRUE(map.atIndex(0).mountain);
+    EXPECT_TRUE(lwtest::cellIsMountain(map.atIndex(0)));
     EXPECT_GE(map.atIndex(0).cityId, 0);
 }
 
@@ -524,8 +535,7 @@ TEST(MapEditorModel, TriShapeOrientationsUseExplicitVariants) {
     map.configureCanonical(lw::TilingType::Tri, 24, 14);
     map.setCityConfig(cfg.city);
     for (int index = 0; index < map.cellCount(); ++index) {
-        map.atIndex(index).land = true;
-        map.atIndex(index).cityAllowed = true;
+        map.atIndex(index).terrain = lw::MapTerrain::Land;
     }
     const int up = map.geom().cellIndexAt(6, 10, 0);
     const int down = map.geom().cellIndexAt(6, 10, 1);

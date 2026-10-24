@@ -1,18 +1,6 @@
-// MapGenerator.cpp — 随机地图生成实现（开发计划 P6）。
-// 算法（确定性）：① Rng(seed) 洗牌生成 256 值噪声查表 → ② fBm 海拔场 h∈[0,1]（2 octave，
-//   2026-09-24 由 3 降为 2 —— 见 ValueNoise2D::fbm 的说明）→ ③ 梯度由**噪声场**中心差分解析
-//   给出（与格型/格面积无关，见 ValueNoise2D::gradient）→ ④ 可选强制海岸：按**格心**到边界
-//   距离衰减海拔 → ⑤ 排序取 seaRatio 分位切海陆（**格数**分位，滑条语义）→ ⑥ 山 = 高原分量
-//   （陆地内陆格按海拔取前 40%）+ 山脉分量（同集合内按 |∇h| 取余下 60%）→ ⑦ 河（R6）→
-//   ⑧ 城概率按地形权重 → ⑨ 输出 fully-resolved terrain and city records。
-// 二期反馈：河流单独使用"更大采样步长"的梯度（`riverGradVec`，见 kGradientBaseStep /
-// riverSampleStep），幅度裁剪在 RiverGenerator::vertexGradient 里做 —— 两者都**只在河流生成**
-// 生效，山脉用的 gradVec 逐位不变（无河随机图逐字节不变）。
-// 注意：① 海拔场、分位阈值、梯度、选山**均无后处理**（历史上的"消 1 格碎格"已删除，
-// 详见 .docs/old/2026_08_开发计划.md §0）；② **每个 RNG 阶段用独立子流**（见 MapGenStage）：
-// `Rng::deriveSeed(seed, salt)` 派生，阶段之间不再共用一条流。
+// MapGenerator.cpp — 连续海拔/山脊场 → 海陆 → 山 → 河 → 沼泽 → 城市。
+// 各随机阶段使用独立子流；噪声与山地参数来自 map.noiseGen / map.mountainGen。
 #include "world/MapGenerator.h"
-
 #include "world/RiverGenerator.h"
 
 #include <spdlog/spdlog.h>
@@ -21,8 +9,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iomanip>
+#include <limits>
 #include <sstream>
+#include <unordered_set>
 #include <vector>
 
 #include "core/Random.h"
@@ -31,30 +22,14 @@
 #include "world/tiling/Tiling.h"
 
 namespace lw {
-
 namespace {
 
-// 分阶段 RNG 盐（用户 2026-09-24 决策）：同 seed 下"噪声表 / 河 / 城"各用一条独立子流
-// （`Rng::deriveSeed(seed, salt)`），于是插入或调换阶段不会挪动其它阶段的随机数；
-// 同一阶段内仍严格由 (seed, salt) 唯一决定。
 constexpr std::uint32_t kStageNoise = 0x0001u;
 constexpr std::uint32_t kStageRiver = 0x0002u;
 constexpr std::uint32_t kStageCity = 0x0003u;
+constexpr std::uint32_t kStageSwamp = 0x0004u;
 
-// 海拔场梯度的中心差分基准步长（噪声坐标单位）。最细 octave 的格距为 0.5，故基准步长远小于它、
-// 无混叠。山脉仍用此步长（行为不变）；河流单独用 `× gradientSmoothScale` 的更大步长（见二期反馈）。
-// 山脊场在"合成地形"里的权重（山 = 基准高地 + w×脊线场）：**w 越小越"山在高处"**。
-// 2026-10-07 实测扫描（17 密铺 × 种子 × 山密度，forceCoast=1；指标 = 山格平均"离海格数"
-// 与内陆格平均值之比，>1 表示山确实落在内陆高处；孤山 = 无山邻的山格占比）：
-//   w=0.00  距离比 1.29~1.37  孤山 0.1~0.6%  最大连通块 53~62%
-//   w=0.25  距离比 1.28~1.36  孤山 0.3~1.0%  最大连通块 50~54%
-//   w=0.50  距离比 0.80~0.87  孤山 4.1~15.6% 最大连通块 23~24%
-//   w=0.75  距离比 0.69~0.78  孤山 3.8~21.0% 最大连通块 26~28%
-// 即：w 越大山脉越蜿蜒，但高到 0.5 就会"下到中海拔"并被切碎（arch_31212 这类格面积差 26 倍的
-// 密铺最明显，孤山 15.6%）；w 越小越"山在高处"、越连片，但脊线形状也随之消失。
-// **当前取 0.45**（2026-10-07 用户两轮调参：0.35 → "脊线影响过分地弱" → 0.45）：
-// 略低于上表 0.5 那一档，取"明显蜿蜒"与"仍在高处"的折中；0.45 未单独扫，改动后未重跑测试。
-constexpr double kMountainRidgeWeight = 0.45;
+// 连续噪声场中心差分的基准步长（噪声坐标单位）。
 constexpr double kGradientBaseStep = 1.0 / 64.0;
 
 // 河流生成用的中心差分步长：步长越大 → 采样面积越大 → 梯度越平滑（只在河流生成里生效）。
@@ -63,10 +38,17 @@ double riverSampleStep(const Config::River::Gen& params) {
     return kGradientBaseStep * params.gradientSmoothScale;
 }
 
+double noiseBaseCell(const TilingGeom& geometry, const Config::Map::NoiseGen& params) {
+    const double span = geometry.hasSkewedPeriod()
+                            ? static_cast<double>(std::max(geometry.cols, geometry.rows))
+                            : std::max(geometry.worldWidth(), geometry.worldHeight());
+    return span / params.featureCount;
+}
+
 // 值噪声（lattice 随机值 + 双线性 + smoothstep）。确定性：perm 由 Rng(seed) 洗牌生成。
 class ValueNoise2D {
 public:
-    explicit ValueNoise2D(Rng& rng) {
+    ValueNoise2D(Rng& rng, const Config::Map::NoiseGen& params) : params_(params) {
         std::array<unsigned char, 256> p{};
         for (int i = 0; i < 256; ++i) p[static_cast<size_t>(i)] = static_cast<unsigned char>(i);
         for (int i = 255; i > 0; --i) {  // Fisher-Yates（用注入 rng，确定性）
@@ -83,7 +65,7 @@ public:
         return static_cast<double>(b) / 255.0;
     }
 
-    // fBm：2 octave（lacunarity 2、gain 0.5），归一化到 [0,1]。
+    // fBm：默认 2 octave（lacunarity 2、gain 0.5），归一化到 [0,1]。
     // 2026-09-24 修"异种密铺碎格"：3 octave 时最细波长 = baseCell/4 ≈ 5 U，与异种密铺
     // 最大格（1.9~3.5 U）同量级 —— 阈值等值线曲率半径 λ/2π ≈ 0.83 U ≈ 最小格尺寸，
     // 海岸线能在单格内绕出小圈（实测 arch_31212 孤岛 19 个）；改为 2 octave 后最细波长
@@ -91,12 +73,12 @@ public:
     // 实测孤岛 19→1、孤山 138→28（全 17 密铺 × 多种子）。
     double fbm(double x, double y) const {
         double sum = 0.0, amp = 1.0, norm = 0.0;
-        for (int o = 0; o < 2; ++o) {
+        for (int o = 0; o < params_.octaves; ++o) {
             sum += amp * at(x, y);
             norm += amp;
-            x *= 2.0;
-            y *= 2.0;
-            amp *= 0.5;
+            x *= params_.lacunarity;
+            y *= params_.lacunarity;
+            amp *= params_.gain;
         }
         return sum / norm;
     }
@@ -107,15 +89,15 @@ public:
     // 退化成碎点（这正是 2026-09-24 那次"碎格"问题的成因）。
     double ridgeFbm(double x, double y) const {
         double sum = 0.0, amp = 1.0, norm = 0.0;
-        for (int o = 0; o < 2; ++o) {
+        for (int o = 0; o < params_.octaves; ++o) {
             const double n = at(x, y);
             double r = 1.0 - std::abs(2.0 * n - 1.0);
             r *= r;
             sum += amp * r;
             norm += amp;
-            x *= 2.0;
-            y *= 2.0;
-            amp *= 0.5;
+            x *= params_.lacunarity;
+            y *= params_.lacunarity;
+            amp *= params_.gain;
         }
         return sum / norm;
     }
@@ -143,6 +125,7 @@ public:
 private:
     static double fade(double t) { return t * t * (3.0 - 2.0 * t); }
 
+    Config::Map::NoiseGen params_;
     std::array<unsigned char, 256> perm_{};
 };
 
@@ -176,12 +159,14 @@ void applyCoastElevationFalloff(std::vector<double>& height, bool forceCoast,
 
 // 前向声明（generate 分派用；实现见文件后部）。
 static bool generateTiled(MapDefinition& out, std::uint32_t seed, const MapGenParams& p,
-                          const Config::City& cityConfig, const Config::River::Gen& riverGen);
+                          const Config::City& cityConfig, const Config::River::Gen& riverGen,
+                          const Config::Map& mapConfig);
 
 static bool finishDefinition(MapDefinition& out, const MapGenParams& p,
-                             const Config::City& cityConfig, const std::vector<bool>& land,
-                             const std::vector<bool>& mountain,
-                             const std::vector<MapEdgeRef>& rivers, Rng& cityRng) {
+                             const Config::City& cityConfig, const Config::Map& mapConfig,
+                             const std::vector<bool>& land, const std::vector<bool>& mountain,
+                             const std::vector<bool>& swamp, const std::vector<MapEdgeRef>& rivers,
+                             Rng& cityRng) {
     out.cols = p.width;
     out.rows = p.height;
     out.tiling = p.tiling;
@@ -189,42 +174,167 @@ static bool finishDefinition(MapDefinition& out, const MapGenParams& p,
     for (size_t i = 0; i < land.size(); ++i)
         out.terrain[i] = !land[i] ? MapTerrain::Sea
                          : mountain[i] ? MapTerrain::Mountain
+                         : swamp[i]    ? MapTerrain::Swamp
                                        : MapTerrain::Land;
 
     Map map;
     map.configureCanonical(p.tiling, p.width, p.height);
     map.setCityConfig(cityConfig);
-    for (int idx = 0; idx < map.cellCount(); ++idx) {
-        map.atIndex(idx).land = land[static_cast<size_t>(idx)];
-        map.atIndex(idx).mountain = mountain[static_cast<size_t>(idx)];
-        map.atIndex(idx).cityAllowed = map.atIndex(idx).land;
-    }
+    for (int idx = 0; idx < map.cellCount(); ++idx)
+        map.atIndex(idx).terrain = out.terrain[static_cast<size_t>(idx)];
     out.rivers = rivers;  // 河（§9.2）：只序列化边，顶点由边导出
-    map.populateRandomCities(cityRng, p.cityDensity, p.cityMountainWeight);
+    // 城市落点按锚点地形权重（map.cityTerrainWeight）；目标座数只由 cityDensity × 陆地格数决定。
+    map.populateRandomCities(cityRng, p.cityDensity, mapConfig);
     out.cities.reserve(map.cityCount());
-    for (const City& city : map.cities()) {
+    for (const City& city : map.cities())
         out.cities.push_back({city.level, city.baseIndex, city.shapeVariant});
-        for (const int index : map.cityCells(city)) {
-            if (index < 0) continue;
-            // "山 + 城"的单格组合由**Mountain 地形 + 城市记录**表达（与编辑器 toDefinition 一致）：
-            // MapTerrain 是单值枚举，写 City 会把山标记抹掉（运行时 mountain=false → 不画山图标、
-            // 进格不掷山骰），于是河源等"生成时的山"看起来凭空出现。这里保住山标记。
-            out.terrain[static_cast<std::size_t>(index)] =
-                mountain[static_cast<std::size_t>(index)] ? MapTerrain::Mountain
-                                                          : MapTerrain::City;
+    return out.validate();
+}
+
+// ---- 沼泽生成（地形系统 §5.2/§5.3）----
+// 距离一律用格心到线段的世界单位欧氏距离（不用 BFS 格数）。
+struct ElevationSegment {
+    double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+};
+
+double pointSegmentDistance(double px, double py, double x0, double y0, double x1, double y1) {
+    const double dx = x1 - x0, dy = y1 - y0;
+    const double len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-18) return std::hypot(px - x0, py - y0);
+    const double t = std::clamp(((px - x0) * dx + (py - y0) * dy) / len2, 0.0, 1.0);
+    return std::hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
+
+double nearestSegmentDistance(const std::vector<ElevationSegment>& segments, double x, double y) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const ElevationSegment& segment : segments)
+        best = std::min(best, pointSegmentDistance(x, y, segment.x0, segment.y0, segment.x1,
+                                                   segment.y1));
+    return best;
+}
+
+std::vector<ElevationSegment> riverSegments(const TilingGeom& geometry,
+                                            const std::vector<MapEdgeRef>& rivers) {
+    std::vector<ElevationSegment> out;
+    out.reserve(rivers.size());
+    for (const MapEdgeRef& ref : rivers) {
+        ElevationSegment segment;
+        if (geometry.cellEdge(ref.cell, ref.edge, segment.x0, segment.y0, segment.x1, segment.y1))
+            out.push_back(segment);
+    }
+    return out;
+}
+
+// 海陆交界线段（只由真实生成的海格形成，界外不虚构为海）。每条几何边只取一次。
+std::vector<ElevationSegment> coastSegments(const TilingGeom& geometry,
+                                            const std::vector<bool>& land) {
+    std::vector<ElevationSegment> out;
+    std::unordered_set<std::uint64_t> seen;
+    for (int idx = 0; idx < geometry.cellCount(); ++idx) {
+        const int n = geometry.neighborCount(idx);
+        for (int k = 0; k < n; ++k) {
+            int a = -1, b = -1;
+            geometry.edgeCells(idx, k, a, b);
+            if (a < 0 || b < 0) continue;
+            if (land[static_cast<size_t>(a)] == land[static_cast<size_t>(b)]) continue;
+            const std::uint64_t key = geometry.edgeKey(idx, k);
+            if (key == 0 || !seen.insert(key).second) continue;
+            ElevationSegment segment;
+            if (geometry.cellEdge(idx, k, segment.x0, segment.y0, segment.x1, segment.y1))
+                out.push_back(segment);
         }
     }
-    return out.validate();
+    return out;
+}
+
+std::vector<bool> generateSwampMask(const TilingGeom& geometry, const Config::Map& mapConfig,
+                                    double swampDensity, double threshold,
+                                    const std::vector<double>& height,
+                                    const std::vector<bool>& land, const std::vector<bool>& mountain,
+                                    const std::vector<MapEdgeRef>& rivers,
+                                    const std::function<double(double, double)>& elevationAt,
+                                    Rng& rng) {
+    std::vector<bool> swamp(land.size(), false);
+    if (!(swampDensity > 0.0)) return swamp;  // 密度 0：不洗牌、不取任何随机数
+    const Config::Map::SwampGen& gen = mapConfig.swampGen;
+    std::vector<int> candidates;
+    candidates.reserve(land.size());
+    for (int idx = 0; idx < geometry.cellCount(); ++idx)
+        if (land[static_cast<size_t>(idx)] && !mountain[static_cast<size_t>(idx)])
+            candidates.push_back(idx);
+    if (candidates.empty()) return swamp;
+    // 确定性洗牌：只依赖注入的 RNG（独立子流），与其它阶段互不挪动随机序列。
+    for (std::size_t i = candidates.size(); i > 1; --i) {
+        const std::size_t j = static_cast<std::size_t>(rng.get(static_cast<int>(i) - 1));
+        std::swap(candidates[i - 1], candidates[j]);
+    }
+    const std::vector<ElevationSegment> riverSegs = riverSegments(geometry, rivers);
+    const std::vector<ElevationSegment> coastSegs = coastSegments(geometry, land);
+    const double weightSum =
+        gen.riverWeight + gen.seaWeight + gen.lowWeight + gen.flatWeight;
+    const double denom = 1.0 - threshold;
+    // 连续最终高度场的世界空间坡度：中心差分（步长远小于格尺寸，包含海岸衰减）。
+    constexpr double kSlopeStepU = 0.05;
+    for (const int idx : candidates) {
+        double cx = 0.0, cy = 0.0;
+        geometry.cellCenter(idx, cx, cy);
+        const double dRiver = riverSegs.empty()
+                                  ? std::numeric_limits<double>::infinity()
+                                  : nearestSegmentDistance(riverSegs, cx, cy);
+        const double dSea = coastSegs.empty()
+                                ? std::numeric_limits<double>::infinity()
+                                : nearestSegmentDistance(coastSegs, cx, cy);
+        const double riverScore =
+            std::isfinite(dRiver) ? std::exp(-dRiver / gen.riverRangeU) : 0.0;
+        const double seaScore = std::isfinite(dSea) ? std::exp(-dSea / gen.seaRangeU) : 0.0;
+        const double relativeHeight =
+            denom > 1e-9
+                ? std::clamp((height[static_cast<size_t>(idx)] - threshold) / denom, 0.0, 1.0)
+                : 0.0;
+        const double lowScore = 1.0 - relativeHeight;
+        const double dhdx = (elevationAt(cx + kSlopeStepU, cy)
+                             - elevationAt(cx - kSlopeStepU, cy))
+                            / (2.0 * kSlopeStepU);
+        const double dhdy = (elevationAt(cx, cy + kSlopeStepU)
+                             - elevationAt(cx, cy - kSlopeStepU))
+                            / (2.0 * kSlopeStepU);
+        const double slope = std::hypot(dhdx, dhdy);
+        const double flatScore = std::exp(-slope / gen.slopeScale);
+        const double environment =
+            weightSum > 0.0
+                ? (gen.riverWeight * riverScore + gen.seaWeight * seaScore
+                   + gen.lowWeight * lowScore + gen.flatWeight * flatScore)
+                      / weightSum
+                : 0.0;
+        const double s = environment - gen.bias;
+        const int degree = std::max(1, geometry.neighborCount(idx));
+        int swampNeighbors = 0;
+        for (int k = 0; k < degree; ++k) {
+            const int nb = geometry.neighbor(idx, k);
+            if (nb >= 0 && swamp[static_cast<size_t>(nb)]) ++swampNeighbors;
+        }
+        // 用户 2026-10-23：邻格加分改为 q·x/d（d = 该格边邻度数），并大幅提高 q 以增强聚合。
+        // 按比例归一后 x/d∈[0,1]，不同密铺（4/6/3 边及半正/Laves）的邻格影响量纲一致。
+        const double neighborTerm =
+            gen.neighborBonus * static_cast<double>(swampNeighbors) / static_cast<double>(degree);
+        const double probability =
+            std::clamp(gen.densityScale * swampDensity * (s + neighborTerm), 0.0, 1.0);
+        // 每个候选固定取一次 unit()，即使概率为 0 或 1（保证随机序列位置稳定）。
+        if (rng.unit() < probability) swamp[static_cast<size_t>(idx)] = true;
+    }
+    return swamp;
 }
 
 static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
                                    const Config::City& cityConfig,
-                                   const Config::River::Gen& riverGen, const TilingGeom& geometry,
+                                   const Config::River::Gen& riverGen,
+                                   const Config::Map& mapConfig, const TilingGeom& geometry,
                                    std::vector<double>& height,
                                    const std::vector<double>& ridge,
                                    const std::vector<GradVec>& gradVec,
                                    const std::vector<GradVec>& riverGradVec, bool gridCoordinates,
-                                   Rng& riverRng, Rng& cityRng) {
+                                   const std::function<double(double, double)>& elevationAt,
+                                   Rng& riverRng, Rng& cityRng, Rng& swampRng) {
     applyCoastElevationFalloff(height, p.forceCoast, geometry, p.forceCoastRangeMultiplier,
                                p.forceCoastStrengthMultiplier);
 
@@ -283,15 +393,15 @@ static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
     // 骑在 1 格宽的尖脊上，取前 K 会切出一串彼此不相邻的单格山（实测孤山占比 10%~37%）。
     // 平滑后山脊仍是"线"，但沿线有连续的格一起进选（孤山降下来，形状仍是山脉）。
     std::vector<double> ridgeSmooth = ridge;
-    {
-        std::vector<double> buf = ridge;
+    for (int pass = 0; pass < mapConfig.mountainGen.ridgeSmoothPasses; ++pass) {
+        std::vector<double> buf = ridgeSmooth;
         for (int index = 0; index < geometry.cellCount(); ++index) {
-            double sum = ridge[static_cast<size_t>(index)];
+            double sum = ridgeSmooth[static_cast<size_t>(index)];
             int count = 1;
             for (int k = 0; k < geometry.neighborCount(index); ++k) {
                 const int nb = geometry.neighbor(index, k);
                 if (nb < 0) continue;
-                sum += ridge[static_cast<size_t>(nb)];
+                sum += ridgeSmooth[static_cast<size_t>(nb)];
                 ++count;
             }
             buf[static_cast<size_t>(index)] = sum / static_cast<double>(count);
@@ -302,7 +412,7 @@ static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
     const std::vector<double> ridgeN = normalize01(ridgeSmooth);
     std::vector<double> terrainH(height.size(), 0.0);
     for (size_t i = 0; i < terrainH.size(); ++i)
-        terrainH[i] = heightN[i] + kMountainRidgeWeight * ridgeN[i];
+        terrainH[i] = heightN[i] + mapConfig.mountainGen.ridgeWeight * ridgeN[i];
 
     std::vector<size_t> orderM = inland;
     std::sort(orderM.begin(), orderM.end(), [&](size_t a, size_t b) {
@@ -322,7 +432,12 @@ static bool finishGeneratedTerrain(MapDefinition& out, const MapGenParams& p,
     const std::vector<MapEdgeRef> rivers =
         generateRivers(geometry, land, isMountain, riverGrad, p.riverDensity, riverGen,
                        gridCoordinates, riverRng);
-    return finishDefinition(out, p, cityConfig, land, isMountain, rivers, cityRng);
+    // 沼泽必须最后（城市之前），因为它用"靠河距离"与最终海陆/山地结果。
+    const std::vector<bool> swamp =
+        generateSwampMask(geometry, mapConfig, p.swampDensity, threshold, height, land,
+                          isMountain, rivers, elevationAt, swampRng);
+    return finishDefinition(out, p, cityConfig, mapConfig, land, isMountain, swamp, rivers,
+                            cityRng);
 }
 
 MapGenParams normalizedParams(const MapGenParams& raw) {
@@ -333,6 +448,7 @@ MapGenParams normalizedParams(const MapGenParams& raw) {
     p.mountainDensity = std::clamp(p.mountainDensity, 0.0, 0.9);
     p.cityDensity = std::clamp(p.cityDensity, 0.0, 0.9);
     p.riverDensity = std::clamp(p.riverDensity, 0.0, 0.9);
+    p.swampDensity = std::clamp(p.swampDensity, 0.0, 0.9);
     const auto normalizeMultiplier = [](double value) {
         return std::isfinite(value) && value >= 0.0 ? value : 1.0;
     };
@@ -346,13 +462,20 @@ MapGenParams normalizedParams(const MapGenParams& raw) {
 }
 
 std::string MapGenerator::defaultPath(std::uint32_t seed, const MapGenParams& p,
-                                      const Config::River::Gen& /*riverGen*/) {
+                                      const Config::River::Gen& /*riverGen*/,
+                                      const Config::Map& mapConfig) {
     const MapGenParams n = normalizedParams(p);
     std::ostringstream key;
     key << kMapDataDir << "/gen_" << seed << "_" << tilingName(n.tiling) << "_"
         << n.width << "x" << n.height << "_sea" << std::fixed << std::setprecision(9)
          << n.seaRatio << "_mtn" << n.mountainDensity << "_city" << n.cityDensity
-         << "_river" << n.riverDensity
+         << "_river" << n.riverDensity << "_swamp" << n.swampDensity
+         << "_swampK" << mapConfig.swampGen.densityScale
+         << "_noise" << std::defaultfloat << mapConfig.noiseGen.featureCount
+         << '_' << mapConfig.noiseGen.octaves << '_' << mapConfig.noiseGen.lacunarity
+         << '_' << mapConfig.noiseGen.gain
+         << "_ridge" << mapConfig.mountainGen.ridgeWeight
+         << '_' << mapConfig.mountainGen.ridgeSmoothPasses
          << "_coast" << (n.forceCoast ? 1 : 0)
          << "_coastRange" << n.forceCoastRangeMultiplier
          << "_coastStrength" << n.forceCoastStrengthMultiplier
@@ -361,16 +484,18 @@ std::string MapGenerator::defaultPath(std::uint32_t seed, const MapGenParams& p,
 }
 
 bool MapGenerator::generate(std::uint32_t seed, const MapGenParams& raw, MapDefinition& out,
-                            const Config::City& cityConfig, const Config::River::Gen& riverGen) {
+                            const Config::City& cityConfig, const Config::River::Gen& riverGen,
+                            const Config::Map& mapConfig) {
     const MapGenParams p = normalizedParams(raw);
     out = MapDefinition{};
     // 全密铺统一走同一生成器（方/六/三/半正/Laves）；square 的 chooseTableDomain 是恒等映射。
-    return generateTiled(out, seed, p, cityConfig, riverGen);
+    return generateTiled(out, seed, p, cityConfig, riverGen, mapConfig);
 }
 
 bool MapGenerator::generate(const std::string& path, std::uint32_t seed, const MapGenParams& raw,
                             const Config::City& cityConfig,
-                            const Config::River::Gen& riverGen) {
+                            const Config::River::Gen& riverGen,
+                            const Config::Map& mapConfig) {
     const std::size_t slash = path.find_last_of("/\\");
     const std::string dir =
         (slash == std::string::npos) ? std::string(".") : path.substr(0, slash);
@@ -379,7 +504,7 @@ bool MapGenerator::generate(const std::string& path, std::uint32_t seed, const M
         return false;
     }
     MapDefinition definition;
-    if (!generate(seed, raw, definition, cityConfig, riverGen)) return false;
+    if (!generate(seed, raw, definition, cityConfig, riverGen, mapConfig)) return false;
     std::string error;
     if (!definition.saveToFile(path, &error)) {
         spdlog::error("MapGenerator: '{}' write failed: {}", path, error);
@@ -392,18 +517,18 @@ bool MapGenerator::generate(const std::string& path, std::uint32_t seed, const M
 //（无任何平滑/平均/插值后处理；2026-08-15 用户拍板回退，先以纯净基线定位"横纹/同向三角"现象），
 // 后续统一为分位数切海陆 + 内陆山 + 城权重 + 河，输出 native terrain records。
 static bool generateTiled(MapDefinition& out, std::uint32_t seed, const MapGenParams& p,
-                          const Config::City& cityConfig, const Config::River::Gen& riverGen) {
+                          const Config::City& cityConfig, const Config::River::Gen& riverGen,
+                          const Config::Map& mapConfig) {
     const TilingGeom g{p.tiling, p.width, p.height};
     const int cellCount = g.cellCount();
     Rng noiseRng(Rng::deriveSeed(seed, kStageNoise));
-    ValueNoise2D noise(noiseRng);
+    ValueNoise2D noise(noiseRng, mapConfig.noiseGen);
     Rng riverRng(Rng::deriveSeed(seed, kStageRiver));
     Rng cityRng(Rng::deriveSeed(seed, kStageCity));
+    Rng swampRng(Rng::deriveSeed(seed, kStageSwamp));
     // 斜周期在周期基坐标中采样，避免世界坐标剪切噪声；gridCenter 保留块内基础格位置。
     const bool skew = g.hasSkewedPeriod();
-    const double baseCell = skew
-                                ? static_cast<double>(std::max(g.cols, g.rows)) / 6.0
-                                : std::max(g.worldWidth(), g.worldHeight()) / 6.0;
+    const double baseCell = noiseBaseCell(g, mapConfig.noiseGen);
 
     // ① 海拔场（skew：周期坐标中的格中心；否则：世界坐标中的格中心）。
     std::vector<double> height(static_cast<size_t>(cellCount), 0.0);
@@ -437,8 +562,29 @@ static bool generateTiled(MapDefinition& out, std::uint32_t seed, const MapGenPa
             riverGradVec[static_cast<size_t>(idx)] = {dx, dy};
         }
     }
-    return finishGeneratedTerrain(out, p, cityConfig, riverGen, g, height, ridge, gradVec,
-                                  riverGradVec, skew, riverRng, cityRng);
+    // 连续最终高度场（含强制海岸衰减）：供沼泽评分的相对高度与**世界空间**坡度使用。
+    // 与 applyCoastElevationFalloff 使用同一 band/strength；格心处的值与 height 数组一致。
+    constexpr double kBaseEdgeBand = 3.0;
+    constexpr double kBaseEdgeStrength = 0.5;
+    const double edgeBand = kBaseEdgeBand * p.forceCoastRangeMultiplier;
+    const double edgeStrength = kBaseEdgeStrength * p.forceCoastStrengthMultiplier;
+    const auto elevationAt = [&](double wx, double wy) {
+        double gx = 0.0, gy = 0.0;
+        g.gridPointAt(wx, wy, gx, gy);
+        double value = noise.fbm(gx / baseCell, gy / baseCell);
+        if (p.forceCoast && edgeBand > 0.0 && edgeStrength > 0.0) {
+            const double distance = g.boundaryDistanceAt(wx, wy);
+            if (distance < edgeBand) {
+                const double u = 1.0 - distance / edgeBand;
+                const double smooth = u * u * (3.0 - 2.0 * u);
+                value = std::max(0.0, value - edgeStrength * smooth);
+            }
+        }
+        return value;
+    };
+    return finishGeneratedTerrain(out, p, cityConfig, riverGen, mapConfig, g, height, ridge,
+                                  gradVec, riverGradVec, skew, elevationAt, riverRng, cityRng,
+                                  swampRng);
 }
 
 }  // namespace lw

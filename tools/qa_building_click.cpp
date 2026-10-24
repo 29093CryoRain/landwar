@@ -76,15 +76,14 @@ int main(int argc, char** argv) {
     for (int y = 25; y < 33; ++y)
         for (int x = 25; x < 33; ++x) {
             MapCell& c = sim.map().atIndex(y * sim.map().width() + x);
-            c.land = true;
+            c.terrain = MapTerrain::Land;
             c.cityId = -1;
-            c.mountain = false;
             c.belongi = fid;
         }
     int target = -1;
     for (int idx = 0; idx < sim.map().cellCount() && target < 0; ++idx) {
         const MapCell& c = sim.map().atIndex(idx);
-        if (c.land && c.belongi == fid && c.cityId < 0 && c.buildingId < 0) target = idx;
+        if (isLandCell(c) && c.belongi == fid && c.cityId < 0 && c.buildingId < 0) target = idx;
     }
     if (target < 0) {
         std::printf("FAIL no own land cell\n");
@@ -148,9 +147,8 @@ int main(int argc, char** argv) {
     // 港口要求临海：在合成陆块西侧铺一格海（同时把该格也划给玩家 → 港口格西邻为海）。
     for (int y = 25; y < 33; ++y) {
         MapCell& sea = sim.map().atIndex(y * sim.map().width() + 24);
-        sea.land = false;
+        sea.terrain = MapTerrain::Sea;
         sea.cityId = -1;
-        sea.mountain = false;
         sea.belongi = 0;
     }
     // (26,25)：西邻 (25,25) 为陆、与海隔一格 → 不行；改用 (25,26)？直接取"西邻为海"的
@@ -360,9 +358,8 @@ int main(int argc, char** argv) {
     const int planCell = 30 * sim.map().width() + 29;  // (29,30)：合成陆块内、空格
     for (int y = 25; y < 33; ++y) {
         MapCell& c = sim.map().atIndex(y * sim.map().width() + 29);
-        c.land = true;
+        c.terrain = MapTerrain::Land;
         c.cityId = -1;
-        c.mountain = false;
         c.belongi = fid;
     }
     const double planFacing = 1.25;

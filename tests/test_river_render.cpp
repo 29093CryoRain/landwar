@@ -35,7 +35,6 @@ lw::Map makeMap(bool withRivers, const lw::Config& cfg) {
     if (withRivers) definition.rivers = {{0, 3}, {0, 0}};
     lw::Map map;
     map.configureCanonical(lw::TilingType::Square, kW, kH);
-    map.setTerrain(cfg.terrain);
     map.setCityConfig(cfg.city);
     EXPECT_TRUE(map.loadFromDefinition(definition));
     return map;

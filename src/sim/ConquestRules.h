@@ -35,7 +35,7 @@ inline bool isAlliedLand(const Map& map, const std::vector<Faction>& factions, i
     if (factionId < 0 || factionId >= static_cast<int>(factions.size())) return false;
     if (index < 0 || index >= map.cellCount()) return false;
     const MapCell& cell = map.atIndex(index);
-    return cell.land && cell.belongi != factionId && areAllied(factions, factionId, cell.belongi);
+    return isLandCell(cell) && cell.belongi != factionId && areAllied(factions, factionId, cell.belongi);
 }
 
 // 势力 factionId 的 unitType 兵能否占领 index 格（"不可占领格"的唯一判定）。
@@ -46,7 +46,7 @@ inline bool canConquerCell(const Map& map, const std::vector<Faction>& factions,
     if (factionId < 0 || factionId >= static_cast<int>(factions.size())) return false;
     if (index < 0 || index >= map.cellCount()) return false;
     const MapCell& cell = map.atIndex(index);
-    if (!cell.land) return false;                                    // 海（海洋闸门单独处理）
+    if (!isLandCell(cell)) return false;                              // 海（海洋闸门单独处理）
     if (cell.belongi == factionId) return true;                      // 己方：占领是 no-op
     if (isAlliedLand(map, factions, factionId, index)) return false; // 盟友：不可占领
     // 敌方陆且兵种带「禁征服」→ 不可占领；中立（0）不在此列（仍可扩张）。

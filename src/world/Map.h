@@ -1,4 +1,4 @@
-// Map.h — 地图网格 + BMP 解析 + 首都放置 + 城市注册表（翻新计划 §2.1 / §3.1 world/）。
+// Map.h — 地图网格 + native .landmap 载入 + 首都放置 + 城市/建筑/河流注册表。
 // 语义必须与原版 mmap 完全一致（含屏幕朝向：世界 y=0 在屏幕底，见翻新计划 §2.1）。
 // P13（思路 9.1）：城市从单格 bool 改为多格基建地块 + 全局注册表（cityId），等级幂律采样。
 #pragma once
@@ -52,20 +52,21 @@ struct Building {
     int actionCounter = 0;
 };
 
-// 单个网格单元（原版 Map 类）。
+// 单个网格单元（地形系统 §2.1）：地形是唯一事实源；城市/建筑是覆盖层（id 反查注册表）。
 struct MapCell {
-    int belongi = 0;    // 归属势力 id，0 = 中立
-    bool land = false;  // false = 海, true = 陆
-    bool mountain = false;  // 山（P5；陆地子集：land=true 且 mountain=true）
-    // 可产城格（P5 改版）：陆地且源 g>probFloor（基图允许该格成为城市，即 ramp(g)>0）。
-    // Set while a definition is loaded; used by capital placement only.
-    bool cityAllowed = false;
-    // P13：所属城市 id（Map 注册表下标）；-1 = 非城市基建地块。取代旧 bool city。
+    int belongi = 0;  // 归属势力 id，0 = 中立
+    MapTerrain terrain = MapTerrain::Sea;  // 互斥地形：海/陆地/山/沼泽
+    // P13：所属城市 id（Map 注册表下标）；-1 = 非城市基建地块。城市不再是一种地形。
     int cityId = -1;
     // 建筑系统：该格建筑 id（Map 注册表下标）；-1 = 无建筑。与 buildings_ 双簿记，
     // 不变量 buildingAt(b.cellIndex) == b.id（addBuilding 加 assert）。
     int buildingId = -1;
 };
+
+// 地形派生查询的唯一入口（禁止在各模块重写 terrain != Sea 等判断）。
+inline bool isLandCell(const MapCell& cell) { return isLandTerrain(cell.terrain); }
+inline bool isMountainCell(const MapCell& cell) { return cell.terrain == MapTerrain::Mountain; }
+inline bool isSwampCell(const MapCell& cell) { return cell.terrain == MapTerrain::Swamp; }
 
 // 通用边要素位掩码（河流系统 §5.2/R9）：河是第一个使用者；铁路/城墙/桥/防线可加位。
 // 河是**边**属性，不是格属性（MapCell 不加字段）。
@@ -84,34 +85,18 @@ public:
     // Configure from already canonical native dimensions (no user-dimension
     // normalization).
     void configureCanonical(TilingType tiling, int cols, int rows);
-    // 地形基图参数（P5 改版）：海陆阈值 + 概率 ramp + 移动规则（默认值即 Config::Terrain 默认）。
-    void setTerrain(const Config::Terrain& t) { terrain_ = t; }
-    const Config::Terrain& terrain() const { return terrain_; }
     // P13：城市等级形状表（默认值即 Config::City 内置表）。
     void setCityConfig(const Config::City& c) { cityConfig_ = c; }
     const Config::City& cityConfig() const { return cityConfig_; }
 
-    // 方案 A：按原版逐字节解析 24bit BMP（54 字节头 + 每行 width*3+1 填充 + BGR + 自底向上）。
-    // 地形基图编码（P5 改版）：任一分量 < terrain.seaChannelMin → 海（不掷骰）；
-    // 否则 → 陆。**两遍读取**（P13）：第一遍读全图通道确定海/陆并**置全图 cell.land**
-    //（确定性，不掷骰）——必须先行，否则第二遍放置多格形状时要检查的"未来格"（同行右侧/
-    // 下方行）land 仍是 clear 默认 false，放置恒失败（2026-08-07 修，多格城全部塌缩为 1 级）；
-    // 第二遍按原迭代序（y 先行后列）逐格掷山/城骰并放置城市形状。
-    // 每陆格掷山骰一次（恒）；城概率仅在未被既有城市形状占用的格上掷（占用格跳过，
-    // 不掷城概率，RNG 位置确定性）；城概率通过 → 先采样等级、再尝试放置，失败回退 1 级。
-    // ramp(x) = clamp((x - probFloor) / probScale, 0, 1)。海/陆确定性、山/城概率性（种子相关）。
-    // 失败返回 false。
+    // 从 native .landmap v3 载入：地形（海/陆/山/沼泽）+ 已解析城市 + 河；未解析
+    // `cityMarks` 只告警数量、不产生运行时城市。失败返回 false。
     bool loadFromDefinition(const MapDefinition& definition, std::string* err = nullptr);
     bool loadFromLandmap(const std::string& path, std::string* err = nullptr);
-    // P12：lwmap 加载（六/三角地形基图；自描述格式，见 MapGenerator）。通道语义与 BMP
-    // 周期块坐标 (c, r) → 基础格 0 的下标。
+    // P12：周期块坐标 (c, r) → 基础格 0 的下标。
     int cellIndexAt(int c, int r) const;
     // 带周期块基础格序号的版本。
     int cellIndexAt(int c, int r, int b) const;
-
-    // 邻海修正（P5/P4）：方形山格 8 邻域、其它密铺共享顶点的点邻有海格 → 置普通陆。
-    // 纯循环、无 RNG、确定性。
-    void correctMountainCoast();
 
     // 放置 factionCount 个首都：全 17 密铺统一算法（方/六/三与半正/Laves 无分支）。
     // 候选 = **已有城市**（不再"空位新塞 1 级城"），按城市 id 升序，与势力列表无关。
@@ -172,8 +157,9 @@ public:
     // 陆地（含山）∧ 无重叠（cityId==-1）。P12：形状不可跨环绕接缝（界内即含此约束）。
     bool canPlaceCity(double level, int index) const;
 
-    // Populate exact city records for an in-memory random map.
-    void populateRandomCities(Rng& rng, double cityDensity, double mountainWeight = 0.3);
+    // Populate exact city records for an in-memory random map. 城市落点按锚点格地形权重
+    // （Config::Map::cityTerrainWeight）加权抽样；目标座数只由 cityDensity × 陆地格数决定。
+    void populateRandomCities(Rng& rng, double cityDensity, const Config::Map& mapConfig);
 
     // ---- 建筑注册表（建筑系统规格 §2）----
     // 建筑一格一个；不改变格归属；不产生经济、不占 landCount。
@@ -231,7 +217,6 @@ private:
     int width_ = 105;
     int height_ = 95;
     int capitalMinDistance_ = 28;
-    Config::Terrain terrain_;   // 地形基图参数（P5 改版）
     Config::City cityConfig_;   // 城市等级形状表（P13/P12；setCityConfig 设置）
     TilingGeom geom_;           // 密铺几何（P12；configure 设置）
 

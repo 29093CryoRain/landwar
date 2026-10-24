@@ -37,10 +37,9 @@ struct CityMap {
         mcfg.width = w;
         mcfg.height = h;
         map.configure(mcfg);
-        map.setTerrain(cfg.terrain);
         map.setCityConfig(cfg.city);
         for (int y = 0; y < h; ++y)
-            for (int x = 0; x < w; ++x) lwtest::atXY(map, x, y).land = true;
+            for (int x = 0; x < w; ++x) lwtest::atXY(map, x, y).terrain = lw::MapTerrain::Land;
     }
 };
 
@@ -103,8 +102,6 @@ TEST(City, ShapeCoverageMatchesLevel) {
 // 放置检查：合法 / 越界 / 重叠 / 锚点不可成城。
 TEST(City, CanPlaceCityRules) {
     CityMap w(12, 12);
-    for (int y = 0; y < 12; ++y)
-        for (int x = 0; x < 12; ++x) lwtest::atXY(w.map, x, y).cityAllowed = true;
     EXPECT_FALSE(w.map.canPlaceCity(9, lwtest::cellIndex(w.map, 0, 0)));  // 中心锚点形状越界
     EXPECT_TRUE(w.map.canPlaceCity(9, lwtest::cellIndex(w.map, 1, 1)));   // 合法 3×3
     EXPECT_TRUE(w.map.canPlaceCity(1, lwtest::cellIndex(w.map, 11, 11)));  // 单格贴右下角
@@ -113,7 +110,7 @@ TEST(City, CanPlaceCityRules) {
     w.map.addCity(1, lwtest::cellIndex(w.map, 0, 0));                       // 锚点 (0,0) 被占
     EXPECT_FALSE(w.map.canPlaceCity(4, lwtest::cellIndex(w.map, 0, 0)));    // 重叠
     EXPECT_FALSE(w.map.canPlaceCity(9, lwtest::cellIndex(w.map, 1, 1)));    // 重叠（形状含 (0,0)）
-    lwtest::atXY(w.map, 5, 0).cityAllowed = false;           // 锚点不可成城
+    lwtest::atXY(w.map, 5, 0).terrain = lw::MapTerrain::Sea;  // 锚点不可成城（海）
     EXPECT_FALSE(w.map.canPlaceCity(1, lwtest::cellIndex(w.map, 5, 0)));
     EXPECT_FALSE(w.map.canPlaceCity(2, lwtest::cellIndex(w.map, 5, 0)));    // 形状 1×2 锚点不可成城
     // 未注册等级 → 拒绝。
@@ -127,7 +124,7 @@ TEST(City, FallbackToLevel1WhenShapeDoesNotFit) {
     MapDefinition definition;
     definition.cols = 2;
     definition.rows = 2;
-    definition.terrain.assign(4, MapTerrain::Land);
+    definition.terrain.assign(4, lw::MapTerrain::Land);
     definition.cities = {{1.0, 0, 0}};
     ASSERT_TRUE(definition.saveToFile(path));
     CityMap w(2, 2);
@@ -147,7 +144,7 @@ TEST(City, NoCityWhenPlacementFailsBothLevels) {
     MapDefinition definition;
     definition.cols = 1;
     definition.rows = 1;
-    definition.terrain = {MapTerrain::Land};
+    definition.terrain = {lw::MapTerrain::Land};
     ASSERT_TRUE(definition.saveToFile(path));
     CityMap w(1, 1);
     ASSERT_TRUE(w.map.loadFromLandmap(path));

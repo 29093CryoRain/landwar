@@ -21,8 +21,10 @@
       "shapeVariant": 0
     }
   ],
+  "cityMarks": [],
   "cols": 105,
   "format": "landwar.map",
+  "rivers": [],
   "rows": 95,
   "terrain": [
     "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL",
@@ -122,5 +124,5 @@
     "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
   ],
   "tiling": "square",
-  "version": 1
+  "version": 3
 }

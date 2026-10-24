@@ -77,6 +77,11 @@ struct TilingGeom {
 
     // 格中心在格坐标空间（= gridPolygon 的离散中心；非斜周期 = 世界坐标）。
     void gridCenter(int index, double& gx, double& gy) const;
+    // 任意世界点的格坐标（与 gridCenter 同一坐标帧；供地图生成器采样连续场）。
+    void gridPointAt(double wx, double wy, double& gx, double& gy) const;
+    // 任意世界点到有限周期域四条边的最短垂直距离（世界单位；与 centerBoundaryDistance
+    // 同一口径，供地图生成器的连续海拔场/坡度采样使用）。
+    double boundaryDistanceAt(double wx, double wy) const;
 
     // 格多边形到有限周期域四条边的最短垂直距离（世界单位）。周期域可旋转或剪切；
     // 返回 0 表示格接触/越过边界，非法格也返回 0。供地图生成的边缘海拔衰减使用。
