@@ -19,15 +19,15 @@ void expectBaseline(lw::TilingType tiling, std::uint64_t expectedMap, std::uint6
 
 // 2026-10-24：统一替换旧无沼泽基线。固定 hash 同时保护生成地图与 2500 tick 模拟状态。
 TEST(Determinism, BaselineSquare_2500Ticks_WithSwampsAndRivers) {
-    expectBaseline(lw::TilingType::Square, 0xf85cdfdc04cc4228ull, 0x872e77aaf316f316ull);
+    expectBaseline(lw::TilingType::Square, 0xf85cdfdc04cc4228ull, 0xcc60ab0841abd080ull);
 }
 
 TEST(Determinism, BaselineHex_2500Ticks_WithSwampsAndRivers) {
-    expectBaseline(lw::TilingType::Hex, 0x002e3f4e0243b6deull, 0x6d581dd816f415dfull);
+    expectBaseline(lw::TilingType::Hex, 0x002e3f4e0243b6deull, 0xa716e1a4a28bb072ull);
 }
 
 TEST(Determinism, BaselineTri_2500Ticks_WithSwampsAndRivers) {
-    expectBaseline(lw::TilingType::Tri, 0x60717538649a5cc3ull, 0x16ca67c321c8cd29ull);
+    expectBaseline(lw::TilingType::Tri, 0x60717538649a5cc3ull, 0x96a1797aab9853c8ull);
 }
 
 // 全密铺确定性小参数快测：地图小、城密度低、tick 少。只为锁“同 seed 必同 hash”。

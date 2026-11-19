@@ -14,45 +14,30 @@
 #include "core/MathUtil.h"
 #include "core/Simulation.h"
 #include "sim/ConquestRules.h"
-#include "sim/ProjectileTraversal.h"
+#include "sim/ProjectileSampling.h"
 #include "sim/systems/CombatSystem.h"
 #include "sim/systems/MovementSystem.h"
 #include "sim/systems/Systems.h"
 
 namespace lw {
 
-namespace {
-
-// 最大兵碰撞半径（子弹击杀搜索半径 = 子弹半径 + 最大兵半径）。
-// 击杀判定：子弹当前位置处，首个距 < 子弹半径 + 敌半径 的敌方活兵 → 双方标死，返回 true。
-// 只击杀兵（跳过其他子弹）；命中后子弹由 DeathSystem 销毁（死亡特效 none）。
-bool hitEnemyAt(MoveContext& ctx, entt::entity bullet, const comp::Position& pos,
-                const comp::Collider& col, const comp::FactionId& fid) {
-    const double search = col.radius + CombatSystem::maxArmyRadius(ctx.config);
-    for (auto a : ctx.spatialHash.queryCircle(ctx.registry, pos.x, pos.y, search)) {
-        if (a == bullet) continue;
-        if (ctx.registry.all_of<comp::Dead>(a)) continue;
-        if (ctx.registry.all_of<comp::Projectile>(a)) continue;  // 子弹不互撞
-        if (!areEnemies(ctx.factions, fid.value, ctx.registry.get<comp::FactionId>(a).value))
-            continue;  // 同势力 / 盟友不击杀
-        const auto& aPos = ctx.registry.get<comp::Position>(a);
-        const auto& aCol = ctx.registry.get<comp::Collider>(a);
-        if (math::distance(aPos.x, aPos.y, pos.x, pos.y) < col.radius + aCol.radius) {
-            // P11：敌兵被子弹击杀 → credit 发射者 (faction, type)；子弹自身消亡无击杀 credit。
-            // 建筑 §9：sourceCategory 区分发射者是兵还是建筑（炮塔子弹 credit 回建筑类别）。
-            const int bulletType = static_cast<int>(ctx.registry.get<comp::UnitType>(bullet).type);
-            const int category = ctx.registry.get<comp::Projectile>(bullet).sourceCategory;
-            markDead(ctx, a, aPos.x, aPos.y, pos.x, pos.y, fid.value, bulletType, category);
-            markDead(ctx, bullet, pos.x, pos.y, aPos.x, aPos.y);
-            return true;
-        }
+entt::entity ProjectileTargets::findHit(double x, double y, int factionId, double radius) const {
+    for (auto target : spatialHash.queryCircle(registry, x, y, radius + maxArmyRadius)) {
+        if (registry.any_of<comp::Dead, comp::Projectile>(target)) continue;
+        if (!areEnemies(factions, factionId, registry.get<comp::FactionId>(target).value)) continue;
+        const auto& pos = registry.get<comp::Position>(target);
+        const auto& collider = registry.get<comp::Collider>(target);
+        if (math::distance(pos.x, pos.y, x, y) < radius + collider.radius) return target;
     }
-    return false;
+    return entt::null;
 }
+
+namespace {
 
 // 推进一颗子弹。逐格遍历/地形寿命消耗的唯一实现见 sim/ProjectileTraversal.h。
 // 命中/寿命耗尽/地形阻挡/出界 → 加入 toDestroy。
-void solveProjectile(MoveContext& ctx, entt::entity e, std::vector<entt::entity>& toDestroy) {
+void solveProjectile(MoveContext& ctx, const ProjectileTargets& targets, entt::entity e,
+                     std::vector<entt::entity>& toDestroy) {
     auto& reg = ctx.registry;
     auto& proj = reg.get<comp::Projectile>(e);
     auto& pos = reg.get<comp::Position>(e);
@@ -64,12 +49,17 @@ void solveProjectile(MoveContext& ctx, entt::entity e, std::vector<entt::entity>
         toDestroy.push_back(e);
         return;
     }
-    const auto onEnter = [&](int /*cell*/) {
-        return !hitEnemyAt(ctx, e, pos, col, fid);
+    const auto onFinish = [&](double x, double y) {
+        const auto target = targets.findHit(x, y, fid.value, col.radius);
+        if (target == entt::null) return true;
+        const auto& targetPos = reg.get<comp::Position>(target);
+        const int bulletType = static_cast<int>(reg.get<comp::UnitType>(e).type);
+        markDead(ctx, target, targetPos.x, targetPos.y, x, y, fid.value, bulletType,
+                 proj.sourceCategory);
+        markDead(ctx, e, x, y, targetPos.x, targetPos.y);
+        return false;
     };
-    const auto onFinish = [&](double /*x*/, double /*y*/) {
-        return !hitEnemyAt(ctx, e, pos, col, fid);
-    };
+    const auto onEnter = [&](int) { return onFinish(pos.x, pos.y); };
     const ProjectileTraversalResult result =
         traverseProjectile(ctx.map, ctx.config, pos.x, pos.y, vel.angle, speed.value,
                            proj.lifespanTicks, onEnter, onFinish);
@@ -92,6 +82,8 @@ void ProjectileSystem::update(Simulation& sim) {
     MoveContext ctx = MovementSystem::makeContext(sim);
     // 重建空间哈希：UnitActionSystem 刚发射的子弹与已移动的兵都要参与本 tick 查询。
     ctx.spatialHash.build(ctx.registry, ctx.map.geom());  // P12：按密铺格分桶
+    const ProjectileTargets targets{ctx.registry, ctx.spatialHash, ctx.factions,
+                                    CombatSystem::maxArmyRadius(ctx.config)};
     auto view = ctx.registry.view<comp::Projectile, comp::Position, comp::Velocity, comp::Speed,
                                   comp::FactionId, comp::Collider>();
     // P9 确定性：按实体 id 降序迭代（与存储序无关 → 读档后 RNG/命中顺序与直跑一致）。
@@ -102,7 +94,7 @@ void ProjectileSystem::update(Simulation& sim) {
     std::vector<entt::entity> toDestroy;
     for (auto e : projectiles) {
         if (!ctx.registry.valid(e)) continue;
-        solveProjectile(ctx, e, toDestroy);
+        solveProjectile(ctx, targets, e, toDestroy);
     }
     for (auto e : toDestroy) {
         if (ctx.registry.valid(e)) ctx.registry.destroy(e);

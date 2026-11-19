@@ -49,6 +49,19 @@ public:
 // 射速增益按"兵种→profile"的显式映射寻址（炮塔用手枪的 profile → 读 mods 的手枪列）。
 class TurretSystem {
 public:
+    // 炮塔按武器配置均匀展开扇形，供实际发射和 AI 评分共用。
+    template <typename Fire>
+    static void forEachShot(const Config::Weapon& weapon, double facing, Fire&& fire) {
+        const int count = weapon.bulletCount;
+        if (count == 1) {
+            fire(facing);
+            return;
+        }
+        const double half = kPi * weapon.bulletSpreadPIFrac / 2.0;
+        for (int i = 0; i < count; ++i)
+            fire(facing - half + (2.0 * half) * i / (count - 1));
+    }
+
     static void update(Simulation& sim);
 };
 

@@ -208,18 +208,12 @@ void TurretSystem::update(Simulation& sim) {
         map.cellCenter(b.cellIndex, wx, wy);
         // 炮塔只有一个方向（facingRad）：单发（bulletCount==1 的 profile）。多发 profile 在此
         // 按"正前方扇形均布"展开，与兵种的 firePistol 语义不同（炮塔不散射）。
-        const int count = std::max(1, weapon.bulletCount);
-        for (int i = 0; i < count; ++i) {
-            double angle = b.facingRad;
-            if (count > 1) {
-                const double half = kPi * weapon.bulletSpreadPIFrac / 2.0;
-                angle = b.facingRad - half + (2.0 * half) * i / (count - 1);
-            }
+        forEachShot(weapon, b.facingRad, [&](double angle) {
             SpawnSystem::spawnWeaponProjectile(
                 sim, wx, wy, b.ownerId, weapon, angle, weapon.bulletSpeed,
                 static_cast<ArmyType>(rateIndex >= 0 && rateIndex < kArmyTypeCount ? rateIndex : 0),
                 kCreditFromBuilding);
-        }
+        });
     }
 }
 

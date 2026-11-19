@@ -539,6 +539,60 @@ TEST(Building, AllTypesAiEnabledByDefault) {
             << "建筑 " << i << " 默认应参与 AI 决策";
 }
 
+TEST(Building, TurretAiKeepsTheFacingThatWonTheSite) {
+    Simulation sim = makeCleanSim();
+    auto& cfg = sim.configForTest();
+    for (auto& building : cfg.buildings) building.aiEnabled = building.type == BuildingType::turret;
+    auto& weapon = cfg.weapons[static_cast<std::size_t>(
+        cfg.weaponIndex(cfg.buildingDef(BuildingType::turret).weapon))];
+    weapon.bulletSpeed = 0.25;
+    weapon.bulletLifespanTicks = 40;
+    weapon.bulletCount = 1;
+    cfg.buildingsCfg.placementSampleCount = sim.map().cellCount();
+
+    for (int cell = 0; cell < sim.map().cellCount(); ++cell)
+        sim.map().atIndex(cell).terrain = MapTerrain::Sea;
+    for (int x : {20, 70}) lwtest::atXY(sim.map(), x, 20).terrain = MapTerrain::Land;
+    ownArea(sim, 20, 20, 1, 1, 1);
+    ownArea(sim, 70, 20, 1, 1, 1);
+    for (int y = 16; y <= 24; ++y) {
+        for (int x = 23; x <= 27; ++x) {
+            auto& cell = lwtest::atXY(sim.map(), x, y);
+            cell.terrain = MapTerrain::Land;
+            cell.belongi = 2;
+        }
+    }
+
+    auto& faction = sim.faction(1);
+    faction.aiId = 0;
+    faction.economy = BuildingRules::price(sim, 1, BuildingType::turret);
+    const int goodSite = cellAt(sim, 20, 20);
+    const int badSite = cellAt(sim, 70, 20);
+    SpawnSystem::spawnArmy(sim, 20.5, 20.5, 2, ArmyType::normal);
+    std::vector<int> candidates;
+    Rng expected;
+    for (std::uint32_t seed = 0; seed < 32; ++seed) {
+        sim.rng().seed(seed);
+        expected.seed(seed);
+        candidates = BuildingPlacement::samplePlaceableCells(
+            sim.map(), cfg, faction, BuildingType::turret, cfg.buildingsCfg.placementSampleCount,
+            expected);
+        if (candidates == std::vector<int>{badSite, goodSite}) break;
+    }
+    ASSERT_EQ(candidates, (std::vector<int>{badSite, goodSite}));
+    for (int cell : candidates) {
+        SCOPED_TRACE(cell);
+        for (int i = 0; i < cfg.buildingsCfg.facingSampleCount; ++i) expected.unit();
+    }
+
+    BuildingPlacement::decideAndEnqueue(sim, 1);
+    ASSERT_EQ(faction.buildQueue.size(), 1u);
+    const auto& order = faction.buildQueue.front();
+    EXPECT_EQ(order.cellIndex, goodSite);
+    EXPECT_GT(std::cos(order.facingRad), 0.0);
+    EXPECT_TRUE(sim.rng().state() == expected.state());
+}
+
 TEST(Building, AiDisabledTypesAreSkipped) {
     Simulation sim = makeCleanSim();
     ownArea(sim, 10, 10, 12, 12, 1);

@@ -17,7 +17,7 @@ int SpatialHash::bucketIndex(double x, double y) const {
     return std::max(0, idx);
 }
 
-void SpatialHash::build(entt::registry& reg, const TilingGeom& g) {
+void SpatialHash::build(const entt::registry& reg, const TilingGeom& g) {
     geom_ = g;
     const size_t cellCount = static_cast<size_t>(g.cellCount());
     if (buckets_.size() != cellCount) {

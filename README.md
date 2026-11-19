@@ -40,6 +40,7 @@ build-release/landwar.exe --headless --seed 42 --ticks 1000 --summary
 | 全部 config 键 | [`.docs/配置说明.md`](.docs/配置说明.md) |
 | 游戏内文案怎么改 | [`.docs/文本系统.md`](.docs/文本系统.md) |
 | 模块与接口约定 | [`.docs/工程规范.md`](.docs/工程规范.md) |
+| 即时模拟采样与碰撞开关 | [即时模拟采样](.docs/工程规范.md#91-即时模拟采样) |
 | 地形系统（海/陆/山/沼泽、移速/弹道规则、生成与渲染） | [`.docs/地形系统开发规格.md`](.docs/地形系统开发规格.md) |
 | 写码习惯与质量门禁 | [`.docs/代码卫生.md`](.docs/代码卫生.md) |
 | 文档规则 | [`.docs/文档卫生.md`](.docs/文档卫生.md) |

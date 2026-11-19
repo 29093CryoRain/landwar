@@ -12,7 +12,9 @@
 
 #include "core/Simulation.h"
 #include "replay/Snapshot.h"
+#include "sim/ProjectileSampling.h"
 #include "sim/components.h"
+#include "sim/systems/CombatSystem.h"
 #include "sim/systems/ProjectileSystem.h"
 #include "sim/systems/SpawnSystem.h"
 #include "TestUtil.h"
@@ -65,6 +67,81 @@ entt::entity placeFrozen(Simulation& sim, double x, double y, int fid, ArmyType 
     sim.registry().get<comp::BaseSpeed>(e).value = 0.0;
     sim.registry().get<comp::Speed>(e).value = 0.0;
     return e;
+}
+
+TEST(ProjectileSample, FullRangeAndMountainRules) {
+    Simulation sim = makeCleanSim();
+    const ProjectileSampleInput input{20.5, 20.5, 0.0, 0.25, 180.0, 1, 0.3};
+    using Stop = ProjectileTraversalResult::Stop;
+    std::vector<int> visited;
+    const auto visit = [&](int cell) { visited.push_back(cell); };
+
+    const auto full = sampleProjectile(sim.map(), sim.config(), input, 180, visit);
+    EXPECT_EQ(full.state.stop, Stop::LifeExhausted);
+    EXPECT_DOUBLE_EQ(full.state.x, 65.5);
+    ASSERT_EQ(visited.size(), 46u);
+    EXPECT_EQ(visited.back(), lwtest::cellIndex(sim.map(), 65, 20));
+
+    visited.clear();
+    lwtest::atXY(sim.map(), 25, 20).terrain = MapTerrain::Mountain;
+    const auto blocked = sampleProjectile(sim.map(), sim.config(), input, 180, visit);
+    EXPECT_EQ(blocked.state.stop, Stop::Blocked);
+    EXPECT_DOUBLE_EQ(blocked.state.x, 25.0);
+    ASSERT_EQ(visited.size(), 5u);
+    EXPECT_EQ(visited.back(), lwtest::cellIndex(sim.map(), 24, 20));
+
+    for (int x = 20; x <= 65; ++x) lwtest::atXY(sim.map(), x, 20).terrain = MapTerrain::Mountain;
+    auto& cfg = sim.configForTest();
+    cfg.terrain.mountain.projectileLifespanCostMult = 2.0;
+    const auto inMountain = sampleProjectile(sim.map(), cfg, input, 180, [](int) {});
+    EXPECT_EQ(inMountain.state.stop, Stop::LifeExhausted);
+    EXPECT_EQ(inMountain.ticks, 90u);
+    EXPECT_DOUBLE_EQ(inMountain.state.x, 43.0);
+}
+
+TEST(ProjectileSample, CollisionIsOptionalAndMatchesLiveProjectile) {
+    Simulation sim = makeCleanSim();
+    sim.faction(1).allianceId = sim.faction(2).allianceId = 0;
+    const auto ally = placeFrozen(sim, 22.5, 20.5, 2, ArmyType::normal, 0.0);
+    const auto enemy = placeFrozen(sim, 24.5, 20.5, 3, ArmyType::normal, 0.0);
+    const auto& weapon = sim.config().unitWeapon(static_cast<int>(ArmyType::pistol));
+    const ProjectileSampleInput input{20.5, 20.5, 0.0, 0.25, 24.0, 1, weapon.bulletSize};
+    SpatialHash index;
+    index.build(sim.registry(), sim.map().geom());
+    const ProjectileTargets targets{sim.registry(), index, sim.factions(),
+                                    CombatSystem::maxArmyRadius(sim.config())};
+    const auto rng = sim.rng().state();
+    const auto ignoreCells = [](int) {};
+
+    const auto withoutTargets = sampleProjectile(sim.map(), sim.config(), input, 24, ignoreCells);
+    EXPECT_EQ(withoutTargets.state.stop, ProjectileTraversalResult::Stop::LifeExhausted);
+    EXPECT_TRUE(withoutTargets.state.hit == entt::null);
+    EXPECT_DOUBLE_EQ(withoutTargets.state.x, 26.5);
+
+    const auto withTargets = sampleProjectile(sim.map(), sim.config(), input, 24, ignoreCells,
+                                              &targets);
+    EXPECT_EQ(withTargets.state.stop, ProjectileTraversalResult::Stop::Cancelled);
+    EXPECT_EQ(withTargets.state.hit, enemy);
+    EXPECT_FALSE(sim.registry().all_of<comp::Dead>(enemy));
+    EXPECT_FALSE(sim.registry().all_of<comp::Dead>(ally));
+    EXPECT_EQ(countBullets(sim), 0);
+    EXPECT_TRUE(sim.rng().state() == rng);
+    EXPECT_EQ(sim.tickCount(), 0u);
+
+    const auto projectile = SpawnSystem::spawnProjectile(sim, input.x, input.y, input.factionId,
+                                                         ArmyType::pistol, input.angle, input.speed);
+    sim.registry().get<comp::Projectile>(projectile).lifespanTicks = input.lifespanTicks;
+    for (std::uint64_t i = 1; i < withTargets.ticks; ++i) {
+        ProjectileSystem::update(sim);
+        ASSERT_FALSE(sim.registry().all_of<comp::Dead>(enemy));
+    }
+    ProjectileSystem::update(sim);
+    EXPECT_TRUE(sim.registry().all_of<comp::Dead>(enemy));
+    EXPECT_FALSE(sim.registry().all_of<comp::Dead>(ally));
+    ASSERT_TRUE(sim.registry().valid(projectile));
+    EXPECT_DOUBLE_EQ(sim.registry().get<comp::Position>(projectile).x, withTargets.state.x);
+    EXPECT_DOUBLE_EQ(sim.registry().get<comp::Projectile>(projectile).lifespanTicks,
+                     withTargets.state.remainingLifespan);
 }
 
 // ---- 手枪 ----

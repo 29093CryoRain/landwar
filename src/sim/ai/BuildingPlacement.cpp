@@ -1,18 +1,19 @@
 // BuildingPlacement.cpp — 建筑 AI 放置策略（建筑系统规格 §8.3）。
 // 全部走注入的 Rng：采样顺序固定 → 同种子可复现（规格 §8.2）。
-// 策略体（samplePlaceableCells / countEnemyCells* / choose*Facing）只读 Map/Config/Faction，
+// 评分只读 Map/Config/Faction，
 // 可无头直接单测；decideAndEnqueue 负责把结果接进 Simulation::enqueueBuildOrder。
 #include "sim/ai/BuildingPlacement.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <unordered_set>
 
 #include "core/Config.h"
 #include "core/GameDefs.h"
 #include "core/Simulation.h"
 #include "sim/ConquestRules.h"
-#include "sim/ProjectileTraversal.h"
+#include "sim/ProjectileSampling.h"
 #include "sim/systems/BuildingRules.h"
 
 namespace lw {
@@ -25,10 +26,50 @@ bool isEnemyCell(const Map& map, const std::vector<Faction>& factions, const Fac
                  int cellIndex) {
     if (cellIndex < 0 || cellIndex >= map.cellCount()) return false;
     const MapCell& cell = map.atIndex(cellIndex);
-    if (!isLandCell(cell)) return false;
-    if (cell.belongi == self.id) return false;
-    if (areAllied(factions, self.id, cell.belongi)) return false;
-    return true;
+    return isLandCell(cell) && areEnemies(factions, self.id, cell.belongi);
+}
+
+BuildOrder chooseTurretOrder(const Map& map, const std::vector<Faction>& factions,
+                             const Config& cfg, const Faction& faction,
+                             const std::vector<int>& candidates, Rng& rng) {
+    const auto& weapon = cfg.weapon(cfg.buildingDef(BuildingType::turret).weapon);
+    const int sampleCount = std::max(1, cfg.buildingsCfg.facingSampleCount);
+    // 以最低地形寿命消耗率估算能存活多久，包含倍率小于 1 的自定义配置。
+    const double minCost = std::min(1.0, projectileLifespanCostMult(cfg, MapTerrain::Mountain));
+    const double lifetime = std::ceil(weapon.bulletLifespanTicks / minCost) + 1.0;
+    constexpr auto maxTicks = std::numeric_limits<std::uint64_t>::max();
+    const auto flightTicks = lifetime < static_cast<double>(maxTicks)
+                                 ? static_cast<std::uint64_t>(lifetime)
+                                 : maxTicks;
+    const bool canFly = weapon.periodic != PeriodicAction::none && weapon.periodTicks > 0
+                        && weapon.bulletSpeed > 0.0 && weapon.bulletLifespanTicks > 0;
+    BuildOrder best{BuildingType::turret, candidates.front(), 0.0};
+    int bestScore = -1;
+    std::unordered_set<int> enemyCells;
+    for (int cell : candidates) {
+        double x = 0.0, y = 0.0;
+        map.cellCenter(cell, x, y);
+        for (int i = 0; i < sampleCount; ++i) {
+            const double facing = rng.range(0.0, 2.0 * kPi);
+            enemyCells.clear();
+            if (canFly) {
+                TurretSystem::forEachShot(weapon, facing, [&](double angle) {
+                    const ProjectileSampleInput input{x, y, angle, weapon.bulletSpeed,
+                                                       static_cast<double>(weapon.bulletLifespanTicks),
+                                                       faction.id, weapon.bulletSize};
+                    sampleProjectile(map, cfg, input, flightTicks, [&](int visited) {
+                        if (isEnemyCell(map, factions, faction, visited)) enemyCells.insert(visited);
+                    }, nullptr);  // 炮塔选址只考虑地图，场上单位不截断弹道。
+                });
+            }
+            const int score = static_cast<int>(enemyCells.size());
+            if (score > bestScore) {
+                bestScore = score;
+                best = {BuildingType::turret, cell, facing};
+            }
+        }
+    }
+    return best;
 }
 
 // 沿 direction 选下一个格：在边邻里取"边中点 - 当前格中心"方向与 direction 点积最大者，
@@ -86,28 +127,6 @@ std::vector<int> BuildingPlacement::samplePlaceableCells(const Map& map, const C
     return out;
 }
 
-int BuildingPlacement::countEnemyCellsOnPath(const Map& map, const std::vector<Faction>& factions,
-                                             const Config& cfg, const Faction& faction,
-                                             int cellIndex, double directionRad,
-                                             double bulletSpeed, double lifespanTicks) {
-    // 与真实子弹共用 ProjectileTraversal：直线飞行、按实际弹速与地形寿命消耗推进；
-    // 非山→山在边界消失。AI 忽略抖动与命中（规格 §8.3 允许）。
-    if (cellIndex < 0 || cellIndex >= map.cellCount() || !(bulletSpeed > 0.0)
-        || !(lifespanTicks > 0.0))
-        return 0;
-    double x = 0.0, y = 0.0;
-    map.cellCenter(cellIndex, x, y);
-    int enemyCells = 0;
-    const auto onEnter = [&](int cell) {
-        if (isEnemyCell(map, factions, faction, cell)) ++enemyCells;
-        return true;
-    };
-    const auto onFinish = [](double, double) { return true; };
-    traverseProjectile(map, cfg, x, y, directionRad, bulletSpeed, lifespanTicks, onEnter,
-                       onFinish);
-    return enemyCells;
-}
-
 int BuildingPlacement::countEnemyCellsAlong(const Map& map, const std::vector<Faction>& factions,
                                             const Faction& faction, int cellIndex,
                                             double directionRad, int maxSteps) {
@@ -125,27 +144,6 @@ int BuildingPlacement::countEnemyCellsAlong(const Map& map, const std::vector<Fa
         if (isEnemyCell(map, factions, faction, current)) ++enemyCells;
     }
     return enemyCells;
-}
-
-double BuildingPlacement::chooseTurretFacing(const Map& map, const std::vector<Faction>& factions,
-                                             const Config& cfg, const Faction& faction,
-                                             int cellIndex, Rng& rng) {
-    const int sampleCount = std::max(1, cfg.buildingsCfg.facingSampleCount);
-    const Config::Weapon& weapon = cfg.weapon(cfg.buildingDef(BuildingType::turret).weapon);
-    const double speed = std::max(1e-9, weapon.bulletSpeed);
-    const double lifespan = static_cast<double>(std::max(0, weapon.bulletLifespanTicks));
-    double best = 0.0;
-    int bestScore = -1;
-    for (int i = 0; i < sampleCount; ++i) {
-        const double angle = rng.range(0.0, 2.0 * kPi);
-        const int score = countEnemyCellsOnPath(map, factions, cfg, faction, cellIndex, angle,
-                                                speed, lifespan);
-        if (score > bestScore) {
-            bestScore = score;
-            best = angle;
-        }
-    }
-    return best;
 }
 
 double BuildingPlacement::chooseTurnTowerFacing(const Map& map, const std::vector<Faction>& factions,
@@ -212,50 +210,43 @@ void BuildingPlacement::decideAndEnqueue(Simulation& sim, int factionId) {
             samplePlaceableCells(sim.map(), cfg, faction, type,
                                  std::max(1, cfg.buildingsCfg.placementSampleCount), sim.rng());
         if (candidates.empty()) continue;
-        const int cell = choosePlacement(sim, faction, type, candidates);
-        if (cell < 0) continue;  // 该类型此 tick 无合适落点（如弹药库找不到毗邻敌方的格）
-        sim.enqueueBuildOrder(factionId,
-                              BuildOrder{type, cell, chooseFacing(sim, faction, type, cell)});
+        const auto build = chooseOrder(sim, faction, type, candidates);
+        if (!build) continue;  // 该类型此 tick 无合适落点（如弹药库找不到毗邻敌方的格）
+        sim.enqueueBuildOrder(factionId, *build);
         return;
     }
 }
 
-// 位置选择（规格 §8.3；candidates 已由调用方抽样）。
-int BuildingPlacement::choosePlacement(Simulation& sim, const Faction& faction, BuildingType type,
-                                       const std::vector<int>& candidates) {
+// 在已抽样的合法候选格中按建筑类型挑选订单（规格 §8.3）。
+std::optional<BuildOrder> BuildingPlacement::chooseOrder(Simulation& sim, const Faction& faction,
+                                                        BuildingType type,
+                                                        const std::vector<int>& candidates) {
     const Config& cfg = sim.config();
-    if (candidates.empty()) return -1;
     switch (type) {
-        case BuildingType::harbor:
+        case BuildingType::harbor: {
             // 随机取一个可行的临海格（候选已由 canPlace 过滤 requiresCoastal）。
-            return candidates[static_cast<size_t>(sim.rng().get(static_cast<int>(candidates.size()))
-                                                  - 1)];
+            const int index = sim.rng().get(static_cast<int>(candidates.size()) - 1);
+            return BuildOrder{type, candidates[static_cast<size_t>(index)], 0.0};
+        }
         case BuildingType::turret:
+            return chooseTurretOrder(sim.map(), sim.factions(), cfg, faction, candidates, sim.rng());
         case BuildingType::turn_tower: {
-            int bestCell = -1;
+            int bestCell = candidates.front();
             int bestScore = -1;
-            const Config::Weapon& weapon = cfg.weapon(cfg.buildingDef(type).weapon);
-            const double bulletSpeed = std::max(1e-9, weapon.bulletSpeed);
-            const double lifespan = static_cast<double>(std::max(0, weapon.bulletLifespanTicks));
             const int distance = std::max(1, cfg.buildingsCfg.directionSimDistance);
             for (int cell : candidates) {
-                const double angle = (type == BuildingType::turret)
-                                         ? chooseTurretFacing(sim.map(), sim.factions(), cfg, faction,
-                                                              cell, sim.rng())
-                                         : chooseTurnTowerFacing(sim.map(), sim.factions(), cfg,
-                                                                 faction, cell, sim.rng());
+                const double angle = chooseTurnTowerFacing(sim.map(), sim.factions(), cfg,
+                                                           faction, cell, sim.rng());
                 const int score =
-                    (type == BuildingType::turret)
-                        ? countEnemyCellsOnPath(sim.map(), sim.factions(), cfg, faction, cell, angle,
-                                                bulletSpeed, lifespan)
-                        : countEnemyCellsAlong(sim.map(), sim.factions(), faction, cell, angle,
-                                               distance);
+                    countEnemyCellsAlong(sim.map(), sim.factions(), faction, cell, angle, distance);
                 if (score > bestScore) {
                     bestScore = score;
                     bestCell = cell;
                 }
             }
-            return bestCell;
+            return BuildOrder{type, bestCell,
+                              chooseTurnTowerFacing(sim.map(), sim.factions(), cfg, faction,
+                                                    bestCell, sim.rng())};
         }
         case BuildingType::ammo_depot: {
             // 随机取一个毗邻敌方领土的可行格。
@@ -271,27 +262,13 @@ int BuildingPlacement::choosePlacement(Simulation& sim, const Faction& faction, 
                 }
                 if (adjacent) frontier.push_back(cell);
             }
-            if (frontier.empty()) return -1;
-            return frontier[static_cast<size_t>(sim.rng().get(static_cast<int>(frontier.size()))
-                                                - 1)];
+            if (frontier.empty()) return std::nullopt;
+            const int index = sim.rng().get(static_cast<int>(frontier.size()) - 1);
+            return BuildOrder{type, frontier[static_cast<size_t>(index)], 0.0};
         }
-        case BuildingType::count: return -1;
+        case BuildingType::count: return std::nullopt;
     }
-    return -1;
-}
-
-// 朝向选择：需方向的建筑用规格 §8.3 的逐类型策略（每格单独评一次分）。
-double BuildingPlacement::chooseFacing(Simulation& sim, const Faction& faction, BuildingType type,
-                                       int cell) {
-    const Config& cfg = sim.config();
-    switch (type) {
-        case BuildingType::turret:
-            return chooseTurretFacing(sim.map(), sim.factions(), cfg, faction, cell, sim.rng());
-        case BuildingType::turn_tower:
-            return chooseTurnTowerFacing(sim.map(), sim.factions(), cfg, faction, cell, sim.rng());
-        default:
-            return 0.0;  // 无方向建筑恒 0（规格 §2）
-    }
+    return std::nullopt;
 }
 
 }  // namespace lw
