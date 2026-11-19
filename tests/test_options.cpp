@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <fstream>
 #include <vector>
 
 #include <entt/entt.hpp>
@@ -31,6 +32,9 @@ void clearArmies(lw::Simulation& sim) {
 TEST(Options, DefaultsAllEnabledDefaultAI) {
     lw::Options o;
     for (int i = 0; i < lw::kPlayerFactionCount; ++i) {
+        EXPECT_EQ(o.factions[static_cast<size_t>(i)].factionId,
+                  lw::kCampaignPlayerFaction + 1 + i)
+            << "faction slot " << i;
         EXPECT_TRUE(o.factions[static_cast<size_t>(i)].enabled) << "faction slot " << i;
         EXPECT_EQ(o.factions[static_cast<size_t>(i)].aiId, 0) << "faction slot " << i;
     }
@@ -96,6 +100,8 @@ TEST(Options, MapSectionWithoutKindKeepsRandomDefault) {
 TEST(Options, MissingFileFallsBackToDefaults) {
     const lw::Options o = lw::Options::loadFromFile("tests/data/nonexistent_options.json");
     for (int i = 0; i < lw::kPlayerFactionCount; ++i) {
+        EXPECT_EQ(o.factions[static_cast<size_t>(i)].factionId,
+                  lw::kCampaignPlayerFaction + 1 + i);
         EXPECT_TRUE(o.factions[static_cast<size_t>(i)].enabled);
         EXPECT_EQ(o.factions[static_cast<size_t>(i)].aiId, 0);
     }
@@ -130,21 +136,88 @@ TEST(Options, ValidatePlayerLimit) {
 
 TEST(Options, DynamicFactionSlotsRoundTrip) {
     lw::Options a;
-    a.factions.resize(9);
-    a.factions[8].factionId = 9;
-    a.factions[8].enabled = true;
-    a.factions[8].aiId = 1;
+    a.factions.push_back(lw::FactionSlot{10, true, 1});
     const lw::Options b = lw::Options::loadFromJson(a.toJson());
     ASSERT_EQ(b.factions.size(), 9u);
+    EXPECT_EQ(b.factions[8].factionId, 10);
     EXPECT_TRUE(b.factions[8].enabled);
     EXPECT_EQ(b.factions[8].aiId, 1);
+}
+
+TEST(Options, LegacyFileMigratesFactionAndAllianceIdsOnce) {
+    const std::string path = "tests/data/options_legacy_migration_test.json";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << R"({
+            "factions": [
+                {"id": 4, "enabled": true, "aiId": 0},
+                {"id": 5, "enabled": true, "aiId": 0},
+                {"id": 7, "enabled": true, "aiId": 1},
+                {"id": 8, "enabled": true, "aiId": 0},
+                {"id": 2, "enabled": true, "aiId": 0},
+                {"id": 1, "enabled": true, "aiId": 0},
+                {"id": 6, "enabled": true, "aiId": 0},
+                {"id": 3, "enabled": true, "aiId": 0},
+                {"id": 9, "enabled": true, "aiId": 0},
+                {"id": 10, "enabled": true, "aiId": 0}
+            ],
+            "alliances": [[4, 6], [5, 3], [8, 2, 1, 9, 10]]
+        })";
+    }
+
+    const lw::Options migrated = lw::Options::loadFromFile(path);
+    ASSERT_EQ(migrated.factions.size(), 9u);
+    const std::vector<int> expectedIds = {5, 6, 8, 9, 3, 2, 7, 4, 10};
+    for (size_t i = 0; i < expectedIds.size(); ++i)
+        EXPECT_EQ(migrated.factions[i].factionId, expectedIds[i]) << "slot " << i;
+    EXPECT_EQ(migrated.factions[2].aiId, 1);
+    EXPECT_EQ(migrated.alliances,
+              (std::vector<std::vector<int>>{{5, 7}, {6, 4}, {9, 3, 2, 10}}));
+    EXPECT_NE(migrated.toJson().find("\"optionsVersion\": 2"), std::string::npos);
+
+    migrated.saveToFile(path);
+    const lw::Options reloaded = lw::Options::loadFromFile(path);
+    for (size_t i = 0; i < expectedIds.size(); ++i)
+        EXPECT_EQ(reloaded.factions[i].factionId, expectedIds[i]) << "slot " << i;
+    EXPECT_EQ(reloaded.alliances, migrated.alliances);
+    std::remove(path.c_str());
+}
+
+TEST(Options, LegacyFileWithoutIdsStillUsesPositionalFallback) {
+    const std::string path = "tests/data/options_legacy_no_ids_test.json";
+    {
+        std::ofstream out(path);
+        ASSERT_TRUE(out.is_open());
+        out << R"({
+            "factions": [{"enabled": true}, {"enabled": false}],
+            "alliances": [[1, 2]]
+        })";
+    }
+
+    const lw::Options migrated = lw::Options::loadFromFile(path);
+    ASSERT_EQ(migrated.factions.size(), 2u);
+    EXPECT_EQ(migrated.factions[0].factionId, 2);
+    EXPECT_TRUE(migrated.factions[0].enabled);
+    EXPECT_EQ(migrated.factions[1].factionId, 3);
+    EXPECT_FALSE(migrated.factions[1].enabled);
+    EXPECT_EQ(migrated.alliances, (std::vector<std::vector<int>>{{2, 3}}));
+    std::remove(path.c_str());
+}
+
+TEST(Options, GenericJsonAndValidateKeepExplicitFactionOne) {
+    const lw::Options o = lw::Options::loadFromJson(
+        R"({"factions":[{"id":1,"enabled":true,"aiId":0}],"alliances":[]})");
+    ASSERT_EQ(o.factions.size(), 1u);
+    EXPECT_EQ(o.factions[0].factionId, 1);
+    EXPECT_TRUE(o.validate());
 }
 
 // ---- Simulation::init(options)：势力出场开关 ----
 
 TEST(OptionsSim, DisabledFactionHasNoCapitalAndStaysNeutral) {
     lw::Options opts;
-    opts.factions[1].enabled = false;  // 势力2（下标1）禁用
+    opts.factions[0].enabled = false;  // 势力2（默认列表首位）禁用
 
     lw::Simulation a(loadCfg(), 42);
     ASSERT_TRUE(a.init(opts));
@@ -179,17 +252,15 @@ TEST(OptionsSim, DisabledFactionHasNoCapitalAndStaysNeutral) {
     EXPECT_GE(b.map().totalCities(), b.map().capitalCount());
 }
 
-TEST(OptionsSim, ConfiguredAdditionalFactionCanJoin) {
+TEST(OptionsSim, DefaultIncludesOriginalEighthSelectableFaction) {
     const lw::Config cfg = loadCfg();
     ASSERT_GE(cfg.factions.size(), 10u);
     lw::Options opts;
-    opts.factions.resize(cfg.factions.size() - 1);
-    opts.factions.back().enabled = true;
     lw::Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init(opts));
     ASSERT_EQ(sim.factionCount(), static_cast<int>(cfg.factions.size()));
     EXPECT_TRUE(sim.faction(9).alive);
-    EXPECT_DOUBLE_EQ(sim.faction(9).bombRadiusBonus, 0.5);
+    EXPECT_GT(sim.faction(9).freeArmyChance, 0.0);
 }
 
 TEST(OptionsSim, SelectedFactionOrderSupportsNonContiguousIds) {
@@ -232,7 +303,7 @@ TEST(OptionsSim, RemovingFactionChangesSelectedCapitalCount) {
 
 TEST(Options, AllianceRoundTripAndValidate) {
     lw::Options a;
-    a.alliances = {{1, 3}, {2, 5, 7}, {}};  // 含空组（菜单未填完）
+    a.alliances = {{2, 3}, {4, 5, 7}, {}};  // 含空组（菜单未填完）
     const lw::Options b = lw::Options::loadFromJson(a.toJson());
     EXPECT_EQ(b.alliances, a.alliances);
     EXPECT_EQ(b.toJson(), a.toJson());  // 键严格对称
@@ -240,7 +311,7 @@ TEST(Options, AllianceRoundTripAndValidate) {
 
     // 重复入盟 → 无效。
     lw::Options dup;
-    dup.alliances = {{1, 2}, {2, 3}};
+    dup.alliances = {{2, 3}, {3, 4}};
     std::string err;
     EXPECT_FALSE(dup.validate(&err));
     EXPECT_FALSE(err.empty());
@@ -259,6 +330,7 @@ TEST(Options, AllianceRoundTripAndValidate) {
 
 TEST(OptionsSim, AllianceAssignsAllianceIdBeforeCapitals) {
     lw::Options opts;
+    opts.factions = {{1, true, 0}, {2, true, 0}, {3, true, 0}, {5, true, 0}};
     opts.alliances = {{1, 3}, {2, 5}, {}};
     lw::Simulation a(loadCfg(), 42), b(loadCfg(), 42);
     ASSERT_TRUE(a.init(opts));
@@ -282,8 +354,10 @@ TEST(ProductionDispatch, PlayerAiStubProducesNothingDefaultAiProduces) {
     lw::Simulation sim(loadCfg(), 42);
     ASSERT_TRUE(sim.init());
     clearArmies(sim);
-    auto& f = sim.faction(1);
-    const int c1 = sim.map().addCity(1, lwtest::cellIndex(sim.map(), 10, 10));
+    const int factionId = lw::kCampaignPlayerFaction + 1;
+    auto& f = sim.faction(factionId);
+    const int c1 =
+        sim.map().addCity(factionId, lwtest::cellIndex(sim.map(), 10, 10));
     f.cityIds = {c1};
     f.cityCount = 1;
     f.economy = 6.0;
@@ -291,12 +365,12 @@ TEST(ProductionDispatch, PlayerAiStubProducesNothingDefaultAiProduces) {
     f.armyCost.fill(1.0);
 
     f.aiId = 1;  // 玩家占位（P2 实现前不产兵）
-    lw::ProductionSystem::produce(sim, 1);
+    lw::ProductionSystem::produce(sim, factionId);
     EXPECT_EQ(f.numArmyProduced, 0);
     EXPECT_DOUBLE_EQ(f.economy, 6.0);  // 未消耗
 
     f.aiId = 0;  // 默认 AI（公平调度堆）
-    lw::ProductionSystem::produce(sim, 1);
+    lw::ProductionSystem::produce(sim, factionId);
     EXPECT_EQ(f.numArmyProduced, 6);
     EXPECT_DOUBLE_EQ(f.economy, 0.0);
 }

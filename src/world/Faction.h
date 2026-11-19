@@ -171,6 +171,10 @@ public:
     // P8：科技状态（见上 TechState）。
     TechState tech;
 
+    // 关卡 NPC 科研顺序（科技下标）。空表沿用默认随机选择；游标随一次关卡尝试重建。
+    std::vector<int> npcTechOrder;
+    int npcTechCursor = 0;
+
     // P8：科技等级 = 所有已拥有科技等级之和（排行榜"科技等级"列；每次科研 +1）。纯函数。
     int techLevel() const;
 };

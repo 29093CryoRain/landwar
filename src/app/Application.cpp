@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
 
 #include "core/GameDefs.h"
@@ -20,6 +21,7 @@
 #include "core/Paths.h"
 #include "sim/ai/ProductionAI.h"
 #include "sim/components.h"
+#include "sim/ConquestRules.h"
 #include "sim/systems/BuildingRules.h"
 #include "ui/ImGuiSetup.h"
 #include "ui/Menu.h"
@@ -45,6 +47,109 @@ constexpr double kArrowFlySeconds = 0.3;
 constexpr double kPathSampleStepCells = 0.25;
 // 单次手势的待放置格上限（防御：快速长距离拖拽 / 合成事件跳跃）。
 constexpr int kMaxPendingCells = 256;
+
+std::string campaignReasonText(const Config& config, const CampaignOutcome& outcome) {
+    switch (outcome.reasonCode) {
+        case CampaignOutcome::Reason::PlayerEliminated:
+            return ui::uiText(config, "ui.campaign_reason_player_eliminated.text");
+        case CampaignOutcome::Reason::RescueTargetEliminated:
+            return ui::uiText(config, "ui.campaign_reason_rescue_target_eliminated.text");
+        case CampaignOutcome::Reason::ObjectiveCompleted:
+            return ui::uiText(config, "ui.campaign_reason_objective_completed.text");
+        case CampaignOutcome::Reason::TimeExpired:
+            return ui::uiText(config, "ui.campaign_reason_time_expired.text");
+        case CampaignOutcome::Reason::None:
+            break;
+    }
+    return outcome.reason;
+}
+
+std::string campaignFactionName(const Config& config, int factionId) {
+    if (factionId == 0) return ui::uiText(config, "ui.campaign_progress_neutral.text");
+    if (factionId > 0 && factionId < static_cast<int>(config.factions.size()))
+        return config.factions[static_cast<std::size_t>(factionId)].name;
+    return std::to_string(factionId);
+}
+
+bool objectiveOwnerAlliedToPlayer(const Simulation& sim, int owner, int playerFaction) {
+    if (owner == playerFaction) return true;
+    if (owner <= 0 || owner >= sim.factionCount() || playerFaction <= 0
+        || playerFaction >= sim.factionCount()) {
+        return false;
+    }
+    return sim.faction(owner).alive && sim.faction(playerFaction).alive
+           && areAllied(sim.factions(), owner, playerFaction);
+}
+
+std::string campaignObjectiveProgressText(const Simulation& sim, const CampaignRun& run) {
+    const Config& config = sim.config();
+    const CampaignObjective& objective = run.objective();
+    std::ostringstream out;
+    switch (objective.type) {
+        case CampaignObjectiveType::Unify:
+            out << ui::uiText(config, "ui.campaign_progress_not_unified.text");
+            break;
+        case CampaignObjectiveType::Survive: {
+            const std::uint64_t remaining =
+                sim.tickCount() < run.targetTick() ? run.targetTick() - sim.tickCount() : 0;
+            out << ui::uiText(config, "ui.campaign_progress_survive_remaining.text") << ": "
+                << (static_cast<double>(remaining) / config.sim.tickRate) << " s";
+            break;
+        }
+        case CampaignObjectiveType::Eliminate:
+        case CampaignObjectiveType::Rescue: {
+            const bool alive =
+                objective.targetFaction && *objective.targetFaction > 0
+                && *objective.targetFaction < sim.factionCount()
+                && sim.faction(*objective.targetFaction).alive;
+            out << ui::uiText(
+                       config, objective.type == CampaignObjectiveType::Eliminate
+                                   ? "ui.campaign_progress_target_faction.text"
+                                   : "ui.campaign_progress_rescue_target.text")
+                << ": "
+                << ui::uiText(config, alive ? "ui.campaign_progress_alive.text"
+                                           : "ui.campaign_progress_eliminated.text");
+            break;
+        }
+        case CampaignObjectiveType::CaptureCity: {
+            if (objective.cityAnchors.size() == 1) {
+                const int anchor = objective.cityAnchors.front();
+                const auto city = std::find_if(
+                    sim.map().cities().begin(), sim.map().cities().end(),
+                    [&](const City& value) { return value.baseIndex == anchor; });
+                const std::string owner =
+                    city == sim.map().cities().end()
+                        ? ui::uiText(config, "ui.campaign_progress_missing_city.text")
+                        : campaignFactionName(config, city->ownerId);
+                out << ui::uiText(config, "ui.campaign_progress_city_owner.text") << ": "
+                    << owner;
+            } else {
+                int captured = 0;
+                for (int anchor : objective.cityAnchors) {
+                    const auto city = std::find_if(
+                        sim.map().cities().begin(), sim.map().cities().end(),
+                        [&](const City& value) { return value.baseIndex == anchor; });
+                    if (city != sim.map().cities().end()
+                        && objectiveOwnerAlliedToPlayer(sim, city->ownerId,
+                                                        kCampaignPlayerFaction)) {
+                        ++captured;
+                    }
+                }
+                out << ui::uiText(config, "ui.campaign_progress_cities_captured.text") << ": "
+                    << captured << "/" << objective.cityAnchors.size();
+            }
+            break;
+        }
+    }
+    if (run.hasDeadline()) {
+        const std::uint64_t remaining =
+            sim.tickCount() < run.deadlineTick() ? run.deadlineTick() - sim.tickCount() : 0;
+        out << " · " << ui::uiText(config, "ui.campaign_progress_time_remaining.text")
+            << ": " << (static_cast<double>(remaining) / config.sim.tickRate) << " s";
+    }
+    return out.str();
+}
+
 }  // namespace
 
 Application::Application(std::uint32_t seed, std::string configPath, std::string optionsPath,
@@ -71,6 +176,7 @@ void Application::setPrebuilt(Simulation sim) {
 Application::~Application() {
     // 清理顺序：渲染器组 → 精灵表纹理 → ImGui → SDL 渲染器/窗口。
     // 纹理是渲染器创建的，必须先于渲染器销毁；ImGui 后端的绘制数据依赖渲染器。
+    campaignScreen_.releaseTextures();
     mapRenderer_.reset();
     cityRenderer_.reset();  // P13：纹理是渲染器创建的，必须先于渲染器销毁
     armyRenderer_.reset();
@@ -353,12 +459,23 @@ void Application::processEvents() {
     while (SDL_PollEvent(&ev)) {
         ui::processImGuiEvent(ev);  // ImGui 输入透传
         input_.handleEvent(ev);     // 游戏输入翻译（空格/ESC退出确认/倍速/鼠标/缩放/F5/F12）
-        if (ev.type == SDL_QUIT) quit_ = true;  // 退出走窗口关闭按钮
+        if (ev.type == SDL_QUIT) {
+            if (campaignMode_ && campaignRun_.started() && !campaignRun_.completed()) {
+                exitConfirm_ = true;
+                paused_ = true;
+            } else {
+                quit_ = true;
+            }
+        }
     }
 }
 
 void Application::applyInputs() {
     const app::InputActions& a = input_.actions();
+    if (campaignMode_ && campaignRun_.completed() && !campaignRun_.resultDismissed()) {
+        paused_ = true;
+        return;
+    }
 
     // ---- 相机（只改渲染视图，不碰模拟）----
     // 事件坐标已被 SDL 换算为逻辑坐标（窗口关联逻辑尺寸渲染器），pan 增量直接用。
@@ -506,6 +623,12 @@ void Application::renderFrame() {
         cityMarker_->draw(sim_, playerFid,
                            hoverTgt ? &*hoverTgt : nullptr, selTgt ? &*selTgt : nullptr,
                            spawnDirections);
+        if (campaignMode_ && campaignRun_.started() && !campaignRun_.completed()
+            && campaignRun_.objective().type == CampaignObjectiveType::CaptureCity) {
+            cityMarker_->drawCampaignObjectiveRings(
+                sim_, campaignRun_.objective().cityAnchors,
+                static_cast<double>(SDL_GetTicks64()) / 1000.0);
+        }
     }
     ui::beginImGuiFrame();  // 坐标空间已由 imgui_impl_sdl2.cpp 补丁统一到逻辑尺寸
     drainEvents();  // P4：sim 事件 → 消息面板（每帧一次，渲染前）
@@ -518,6 +641,22 @@ void Application::renderFrame() {
     ctrl.pendingBuildCells = static_cast<int>(pendingPlaceCells_.size());
     ctrl.facingAim = aiming_;
     ui::UiRequests req;
+    ui::CampaignObjectivePanelView campaignObjectiveView;
+    const bool objectivePanelActive =
+        campaignMode_ && campaignRun_.started()
+        && (!campaignRun_.completed() || campaignRun_.resultDismissed());
+    if (campaignObjectivePanel_ != nullptr) {
+        campaignObjectivePanel_->state.available = objectivePanelActive;
+    }
+    if (objectivePanelActive) {
+        campaignObjectiveView.objective = &campaignRun_.objective();
+        campaignObjectiveView.progress = campaignObjectiveProgressText(sim_, campaignRun_);
+        campaignObjectiveView.completed = campaignRun_.completed();
+        campaignObjectiveView.settled =
+            campaignRun_.completed() && campaignRun_.resultDismissed();
+        campaignObjectiveView.settledTick = campaignRun_.outcome().tick;
+        campaignObjectiveView.locateIndex = campaignObjectiveLocateIndex_;
+    }
     ui::PanelCtx pctx;
     pctx.sim = &sim_;
     pctx.selection = &selection_;
@@ -562,8 +701,14 @@ void Application::renderFrame() {
         return app != nullptr && app->buildingRenderer_ ? app->buildingRenderer_->demolishIconHeight() : 0;
     };
     pctx.manager = &panels_;
+    pctx.campaignObjective =
+        objectivePanelActive ? &campaignObjectiveView : nullptr;
     panels_.draw(pctx);  // P3：主面板（固定左侧）+ 各可见可移动面板
-    drawTechResearchModal(req);  // P8：玩家科研三选一（resarchPending 时绘制）
+    if (campaignMode_ && campaignRun_.completed() && !campaignRun_.resultDismissed()) {
+        drawCampaignResultModal();
+    } else {
+        drawTechResearchModal(req);  // P8：玩家科研三选一（resarchPending 时绘制）
+    }
     drawExitConfirmModal(ctrl);
     if (techPlayer > 0 && sim_.faction(techPlayer).tech.researchPending) ctrl.paused = true;
     ui::renderImGui(ren_);
@@ -579,9 +724,36 @@ void Application::renderFrame() {
     }
     if (req.reloadConfig) reloadConfig();
     if (req.endgameSummary) endgameSummary();
+    if (req.locateCampaignObjective) locateNextCampaignObjective();
     if (req.toggleCapitalDesignation) capitalDesignationMode_ = !capitalDesignationMode_;  // P15
     if (req.techChosen) {  // P8：玩家科研选择 → 结算（-1=跳过）+ 恢复暂停
         if (sim_.choosePlayerTech(req.techIndex)) paused_ = false;
+    }
+    if (campaignContinueRequested_) {
+        campaignContinueRequested_ = false;
+        const int player = playerFactionId();
+        const bool researchPending =
+            player > 0 && sim_.faction(player).tech.researchPending;
+        campaignRun_.dismissResult();
+        paused_ = researchPending;
+    }
+    if (campaignRetryRequested_) {
+        campaignRetryRequested_ = false;
+        const std::string levelId = campaignLevelId_;
+        paused_ = true;
+        std::string error;
+        if (startCampaignAttempt(levelId, &error)) {
+            campaignVictoryPersisted_ = false;
+            campaignPersistError_.clear();
+        } else {
+            campaignScreen_.startErrors[levelId] = error;
+            campaignRun_ = CampaignRun{};
+            returnToCampaignSelect_ = true;
+        }
+    }
+    if (campaignReturnRequested_) {
+        campaignReturnRequested_ = false;
+        returnToCampaignSelect_ = true;
     }
     // 建筑系统 §6.1：选择类别互斥 —— 兵种 / 建筑 / 拆除，同一时刻最多选其中一种。
     // 同一帧内的优先级：建筑/拆除 > 兵种/不选（面板一次只会设一项，顺序仅为确定性）。
@@ -1206,6 +1378,20 @@ void Application::reloadPalette() {
 void Application::reloadConfig() {
     // 调试功能：读盘重建模拟（同种子重启），当前局面丢弃。破坏性，仅调试用。
     // 沿用当前地图选择（--map 覆盖 / 菜单 options / 随机图 P6），避免 F5 后地图被重置回 config 默认（P5 改版修复）。
+    if (campaignMode_) {
+        campaignLibraryLoaded_ = false;
+        campaignLibrary_ = CampaignLibrary{};
+        campaignScreen_.releaseTextures();
+        std::string error;
+        if (!startCampaignAttempt(campaignLevelId_, &error)) {
+            campaignScreen_.startErrors[campaignLevelId_] = error;
+            campaignRun_ = CampaignRun{};
+            paused_ = true;
+            returnToCampaignSelect_ = true;
+            spdlog::error("campaign reload failed for '{}'", campaignLevelId_);
+        }
+        return;
+    }
     Config cfg = Config::loadFromFile(configPath_.empty() ? kDefaultConfigPath : configPath_);
     resolveMapSelection(cfg);
     const std::uint32_t mapSeed = effectiveMapSeed() == 0 ? seed_ : effectiveMapSeed();
@@ -1263,6 +1449,17 @@ void Application::setupPanels() {
     auto msg = std::make_unique<ui::MessagePanel>();
     messagePanel_ = msg.get();  // P4：drain 事件需要直接访问（所有权归 PanelManager）
     panels_.registerPanel(std::move(msg));
+    auto objectivePanel = std::make_unique<ui::CampaignObjectivePanel>();
+    campaignObjectivePanel_ = objectivePanel.get();
+    campaignObjectivePanel_->state.title =
+        ui::uiText(uiConfig_, "ui.campaign_objective_panel_title.text");
+    campaignObjectivePanel_->state.w = ui::scaled(420.0f, uiScale_);
+    campaignObjectivePanel_->state.h = ui::scaled(150.0f, uiScale_);
+    campaignObjectivePanel_->state.x =
+        static_cast<float>(uiConfig_.render.windowWidth) * 0.5f
+        - campaignObjectivePanel_->state.w * 0.5f;
+    campaignObjectivePanel_->state.y = ui::scaled(18.0f, uiScale_);
+    panels_.registerPanel(std::move(objectivePanel));
     panels_.registerPanel(std::make_unique<ui::StatsPanel>());  // P11：统计面板（默认隐藏）
     panels_.registerPanel(std::make_unique<ui::TechPanel>());   // P8：科技面板（默认隐藏）
     // 3.7：排行榜拆成两个面板（主面板"面板"区各一个开关）。
@@ -1358,11 +1555,21 @@ void Application::drawExitConfirmModal(ui::UiControls& ctrl) {
         return;
     }
 
-    ImGui::TextUnformatted("是否退出到主菜单？");
+    if (campaignMode_) {
+        const char* textKey = campaignRun_.completed() ? "ui.campaign_exit_after_result.text"
+                                                       : "ui.campaign_exit_confirm.text";
+        ImGui::TextWrapped("%s", ui::uiText(uiConfig_, textKey).c_str());
+    } else {
+        ImGui::TextUnformatted("是否退出到主菜单？");
+    }
     const float buttonWidth =
         (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     if (ImGui::Button("是", ImVec2(buttonWidth, 0.0f))) {
-        returnToMenu_ = true;
+        if (campaignMode_) {
+            returnToCampaignSelect_ = true;
+        } else {
+            returnToMenu_ = true;
+        }
         exitConfirm_ = false;
     }
     ImGui::SameLine();
@@ -1371,6 +1578,123 @@ void Application::drawExitConfirmModal(ui::UiControls& ctrl) {
         ctrl.paused = false;
     }
     ImGui::End();
+}
+
+void Application::locateNextCampaignObjective() {
+    if (!campaignMode_ || !campaignRun_.started()) return;
+    const std::vector<int>& anchors = campaignRun_.objective().cityAnchors;
+    if (anchors.empty()) return;
+
+    const int count = static_cast<int>(anchors.size());
+    campaignObjectiveLocateIndex_ =
+        std::clamp(campaignObjectiveLocateIndex_, 0, count - 1);
+    for (int attempts = 0; attempts < count; ++attempts) {
+        const int anchor = anchors[static_cast<std::size_t>(campaignObjectiveLocateIndex_)];
+        campaignObjectiveLocateIndex_ = (campaignObjectiveLocateIndex_ + 1) % count;
+        const auto city = std::find_if(
+            sim_.map().cities().begin(), sim_.map().cities().end(),
+            [&](const City& value) { return value.baseIndex == anchor; });
+        if (city == sim_.map().cities().end()) {
+            spdlog::warn("campaign objective city anchor {} was not found; skipping", anchor);
+            continue;
+        }
+
+        camera_.centerOn(city->centerX(), city->centerY());
+        spdlog::info("campaign objective camera centered on city anchor {}", anchor);
+        return;
+    }
+    spdlog::warn("campaign objective locate found no valid city anchor");
+}
+
+void Application::drawCampaignResultModal() {
+    if (!campaignMode_ || !campaignRun_.completed() || campaignRun_.resultDismissed()) return;
+    const CampaignOutcome& outcome = campaignRun_.outcome();
+    const bool victory = outcome.kind == CampaignOutcome::Kind::Victory;
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(ui::scaled(360.0f, uiScale_), 0.0f), ImGuiCond_Always);
+    if (!ImGui::Begin("关卡结算", nullptr,
+                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+                          ImGuiWindowFlags_NoMove)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextUnformatted(
+        ui::uiText(uiConfig_,
+                   victory ? "ui.campaign_result_victory.text" : "ui.campaign_result_defeat.text")
+            .c_str());
+    ImGui::TextWrapped("%s", campaignRun_.objective().description.c_str());
+    ImGui::TextWrapped("%s", campaignReasonText(uiConfig_, outcome).c_str());
+    ImGui::Text("%s %llu",
+                ui::uiText(uiConfig_, "ui.campaign_result_tick.text").c_str(),
+                static_cast<unsigned long long>(outcome.tick));
+    if (victory) {
+        if (!campaignPersistError_.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.45f, 1.0f));
+            ImGui::TextWrapped("%s: %s",
+                               ui::uiText(uiConfig_, "ui.campaign_result_save_failed.text").c_str(),
+                               campaignPersistError_.c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::Button(
+                    ui::uiText(uiConfig_, "ui.campaign_result_retry_save.text").c_str(),
+                    ImVec2(-1.0f, 0.0f))) {
+                campaignProgress_.markCompleted(campaignLevelId_);
+                if (campaignProgress_.save()) campaignPersistError_.clear();
+                else campaignPersistError_ = campaignProgress_.saveError();
+            }
+        } else {
+            ImGui::TextDisabled(
+                "%s", ui::uiText(uiConfig_, "ui.campaign_result_saved.text").c_str());
+        }
+        const float width =
+            (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        if (ImGui::Button(ui::uiText(uiConfig_, "ui.campaign_result_return.text").c_str(),
+                          ImVec2(width, 0.0f)))
+            campaignReturnRequested_ = true;
+        ImGui::SameLine();
+        if (ImGui::Button(ui::uiText(uiConfig_, "ui.campaign_result_continue.text").c_str(),
+                          ImVec2(width, 0.0f)))
+            campaignContinueRequested_ = true;
+    } else {
+        const float width =
+            (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        if (ImGui::Button(ui::uiText(uiConfig_, "ui.campaign_result_retry.text").c_str(),
+                          ImVec2(width, 0.0f)))
+            campaignRetryRequested_ = true;
+        ImGui::SameLine();
+        if (ImGui::Button(ui::uiText(uiConfig_, "ui.campaign_result_return.text").c_str(),
+                          ImVec2(width, 0.0f)))
+            campaignReturnRequested_ = true;
+    }
+    ImGui::End();
+}
+
+void Application::applyCampaignResult() {
+    if (!campaignRun_.completed()) return;
+    paused_ = true;
+    if (campaignRun_.outcome().kind != CampaignOutcome::Kind::Victory
+        || campaignVictoryPersisted_) {
+        return;
+    }
+    campaignVictoryPersisted_ = true;
+    campaignProgress_.markCompleted(campaignLevelId_);
+    if (!campaignProgress_.save()) campaignPersistError_ = campaignProgress_.saveError();
+    else campaignPersistError_.clear();
+}
+
+bool Application::advanceSimulationTick() {
+    if (campaignMode_ && campaignRun_.completed()) {
+        if (!campaignRun_.resultDismissed()) return false;
+        sim_.tick();
+        return true;
+    }
+    if (campaignMode_ && campaignRun_.started()) {
+        campaignRun_.advance(sim_);
+        if (campaignRun_.completed()) applyCampaignResult();
+        return true;
+    }
+    sim_.tick();
+    return true;
 }
 
 void Application::syncPanelLayout() {
@@ -1399,7 +1723,7 @@ int Application::run() {
         const Uint64 perfFreq = SDL_GetPerformanceFrequency();
         Uint64 last = SDL_GetPerformanceCounter();
 
-        while (!quit_ && !returnToMenu_) {
+        while (!quit_ && !returnToMenu_ && !returnToCampaignSelect_) {
         input_.beginFrame();
         processEvents();
         applyInputs();
@@ -1409,14 +1733,16 @@ int Application::run() {
         last = now;
         if (stepPending_) {
             // 步进：无论暂停/倍速，本帧恰好推进一个逻辑帧，然后进入暂停。
-            sim_.tick();
+            advanceSimulationTick();
             stepPending_ = false;
             paused_ = true;
             timestep.reset();
         } else if (!paused_) {
             // 固定步长累加：speed_ 支持 <1x（0.25x/0.5x）——累积得慢，逻辑帧自然隔帧执行。
             timestep.advance(frame * speed_);
-            for (int n = timestep.consumeTicks(); n > 0; --n) sim_.tick();
+            for (int n = timestep.consumeTicks(); n > 0; --n) {
+                if (!advanceSimulationTick()) break;
+            }
         } else {
             timestep.reset();
         }
@@ -1440,16 +1766,27 @@ int Application::run() {
         syncPanelLayout();
         if (!optionsPath_.empty()) options_.saveToFile(optionsPath_);
 
-        if (!returnToMenu_ || quit_) break;
+        if (campaignMode_) {
+            campaignProgress_.setViewX(campaignScreen_.viewX);
+            campaignProgress_.save();
+        }
+        if ((!returnToMenu_ && !returnToCampaignSelect_) || quit_) break;
 
         // 确认返回主菜单：释放当前模拟状态，下一轮重新进入已有菜单循环。
         spdlog::info("returning to menu from game (tick {})", sim_.tickCount());
+        const bool toCampaign = returnToCampaignSelect_;
         sim_ = Simulation{};
         simReady_ = false;
         prebuilt_ = false;
         skipMenu_ = false;
         menuStarted_ = false;
         returnToMenu_ = false;
+        returnToCampaignSelect_ = false;
+        campaignMenuRequested_ = toCampaign;
+        campaignMode_ = false;
+        campaignRun_ = CampaignRun{};
+        if (campaignObjectivePanel_ != nullptr)
+            campaignObjectivePanel_->state.available = false;
         exitConfirm_ = false;
         selection_ = app::Selection{};
         hoverCityId_ = -1;
@@ -1471,6 +1808,23 @@ bool Application::runMenu() {
     while (!quit_ && !menuStarted_) {
         input_.beginFrame();
         processEvents();
+        if (campaignMenuRequested_ && !campaignLibraryLoaded_
+            && campaignLoadError_.empty()) {
+            const Config config = Config::loadFromFile(
+                configPath_.empty() ? kDefaultConfigPath : configPath_);
+            std::string error;
+            const bool loaded = campaignLibrary_.load(
+                config, kLevelDataDir, kScenarioDataDir, kMapDataDir, &error);
+            campaignLibraryLoaded_ = loaded;
+            campaignLoadError_ = loaded ? std::string() : error;
+            if (!loaded)
+                spdlog::error("campaign content load failed: {}", error);
+        }
+        if (campaignMenuRequested_ && !campaignProgressLoaded_) {
+            campaignProgress_.load();
+            campaignProgressLoaded_ = true;
+            campaignScreen_.viewX = campaignProgress_.viewX();
+        }
 
         // 清黑背景，只画菜单（游戏渲染器组尚未使用）。
         SDL_SetRenderDrawColor(ren_, 0, 0, 0, 255);
@@ -1478,23 +1832,74 @@ bool Application::runMenu() {
         ui::beginImGuiFrame();
         ImGui::GetIO().FontGlobalScale = uiScale_;
         // uiScale 传引用：菜单内滑条可调整，调整后带入游戏面板（DebugPanel 共用）。
-        const ui::MenuResult res = ui::drawMenu(menuState, ren_, options_, uiConfig_, mapFiles_,
-                                                uiScale_);
+        ui::MenuResult menuResult;
+        ui::CampaignScreenResult campaignResult;
+        if (campaignMenuRequested_) {
+            ui::CampaignProgressView progressView;
+            progressView.completedLevelIds.assign(campaignProgress_.completedLevelIds().begin(),
+                                                  campaignProgress_.completedLevelIds().end());
+            progressView.loadError = campaignProgress_.loadError();
+            progressView.contentError = campaignLoadError_;
+            progressView.saveError = campaignProgress_.saveError();
+            campaignResult = ui::drawCampaignScreen(campaignScreen_, ren_, campaignLibrary_,
+                                                    progressView, uiConfig_, uiScale_);
+        } else {
+            menuResult =
+                ui::drawMenu(menuState, ren_, options_, uiConfig_, mapFiles_, uiScale_);
+        }
         ui::renderImGui(ren_);
         SDL_RenderPresent(ren_);
 
-        if (res.started) {
+        if (menuResult.campaign) {
+            campaignMenuRequested_ = true;
+            campaignProgress_.setViewX(campaignScreen_.viewX);
+            campaignProgress_.save();
+        }
+        if (menuResult.freeMode) {
             menuStarted_ = true;
+            campaignMode_ = false;
             options_.saveToFile(optionsPath_);  // 思路 1：开始游戏时保存 options.json
         }
-        if (res.quit) quit_ = true;
+        if (campaignResult.action == ui::CampaignScreenResult::Action::Start) {
+            std::string error;
+            if (startCampaignAttempt(campaignResult.levelId, &error)) {
+                campaignMenuRequested_ = false;
+                campaignProgress_.setViewX(campaignScreen_.viewX);
+                campaignProgress_.save();
+                menuStarted_ = true;
+            } else {
+                campaignScreen_.startErrors[campaignResult.levelId] = error;
+                campaignMode_ = false;
+                campaignMenuRequested_ = true;
+                menuStarted_ = false;
+                spdlog::error("campaign start failed for '{}': {}", campaignResult.levelId, error);
+            }
+        }
+        if (campaignResult.action == ui::CampaignScreenResult::Action::Back) {
+            campaignMenuRequested_ = false;
+            menuState.screen = ui::MenuState::Screen::Home;
+            campaignProgress_.setViewX(campaignScreen_.viewX);
+            campaignProgress_.save();
+        }
+        if (campaignResult.action == ui::CampaignScreenResult::Action::ResetProgress) {
+            campaignProgress_.reset();
+        }
+        if (campaignResult.action == ui::CampaignScreenResult::Action::RetrySave) {
+            campaignProgress_.save();
+        }
+        if (menuResult.quit) quit_ = true;
         if (!vsync_) SDL_Delay(16);
+    }
+    if (campaignMenuRequested_) {
+        campaignProgress_.setViewX(campaignScreen_.viewX);
+        campaignProgress_.save();
     }
     return menuStarted_;
 }
 
 bool Application::ensureSimulation() {
     if (simReady_) return true;  // 已注入（--load）
+    if (campaignMode_) return startCampaignAttempt(campaignLevelId_);
     return buildSimulation();
 }
 
@@ -1544,12 +1949,85 @@ bool Application::buildSimulation() {
     }
     sim_ = std::move(fresh);
     simReady_ = true;
+    if (campaignObjectivePanel_ != nullptr)
+        campaignObjectivePanel_->state.available = false;
     if (mapRenderer_) mapRenderer_->invalidateWaveCache();  // 新地图/同尺寸新地形：丢弃波纹分组缓存
     uiConfig_ = sim_.config();
     rebuildTilePalette();  // 双色密铺分档：按当前地图密铺重算地块配色（tileColorIndex 用）
     syncCameraToMap();  // 随机图尺寸可能 ≠ 默认 → 重配屏幕变换与相机（大图平移够到边缘）
     spdlog::info("simulation ready (seed={}, mapSeed={}, map='{}', tick=0)", seed_,
                  sim_.mapSeed(), cfg.map.file);
+    return true;
+}
+
+bool Application::startCampaignAttempt(const std::string& levelId, std::string* error) {
+    const Config config = Config::loadFromFile(
+        configPath_.empty() ? kDefaultConfigPath : configPath_);
+    const auto fail = [&](const std::string& message) {
+        if (error) *error = message;
+        spdlog::error("关卡 '{}' 启动失败: {}", levelId, message);
+        simReady_ = false;
+        campaignMode_ = false;
+        campaignRun_ = CampaignRun{};
+        if (campaignObjectivePanel_ != nullptr)
+            campaignObjectivePanel_->state.available = false;
+        return false;
+    };
+    if (!campaignLibraryLoaded_) {
+        std::string loadError;
+        campaignLibraryLoaded_ =
+            campaignLibrary_.load(config, kLevelDataDir, kScenarioDataDir, kMapDataDir,
+                                  &loadError);
+        if (!campaignLibraryLoaded_) {
+            campaignLoadError_ = loadError;
+            return fail(loadError);
+        }
+        campaignLoadError_.clear();
+    }
+    const CampaignLevelContent* content = campaignLibrary_.find(levelId);
+    if (content == nullptr) return fail("未找到关卡 '" + levelId + "'");
+    std::string startError;
+    campaignRun_ = CampaignRun{};
+    campaignObjectiveLocateIndex_ = 0;
+    if (!campaignRun_.start(config, *content, sim_, &startError)) return fail(startError);
+    campaignMode_ = true;
+    campaignLevelId_ = levelId;
+    campaignScreen_.startErrors.erase(levelId);
+    if (error) error->clear();
+    seed_ = content->level.seed;
+    simReady_ = true;
+    prebuilt_ = false;
+    campaignVictoryPersisted_ = false;
+    campaignPersistError_.clear();
+    exitConfirm_ = false;
+    if (mapRenderer_) mapRenderer_->invalidateWaveCache();
+    uiConfig_ = sim_.config();
+    if (campaignObjectivePanel_ != nullptr) {
+        campaignObjectivePanel_->state.available = true;
+        campaignObjectivePanel_->state.title =
+            ui::uiText(uiConfig_, "ui.campaign_objective_panel_title.text");
+    }
+    rebuildTilePalette();
+    syncCameraToMap();
+    initPlayerIntent();
+    camera_.reset();
+    const int player = playerFactionId();
+    if (player > 0) {
+        const Faction& faction = sim_.faction(player);
+        int capitalCity = faction.capitalState.capitalCityId;
+        if (capitalCity < 0 && !faction.cityIds.empty()) capitalCity = faction.cityIds.front();
+        if (capitalCity >= 0 && capitalCity < sim_.map().cityCount()) {
+            const City& capital = sim_.map().city(capitalCity);
+            const double targetX =
+                (uiConfig_.map.panelWidth + uiConfig_.render.windowWidth) * 0.5;
+            const double targetY = uiConfig_.render.windowHeight * 0.5;
+            camera_.pan(targetX - camera_.toScreenX(capital.centerX()),
+                        targetY - camera_.toScreenY(capital.centerY()));
+            spdlog::info("campaign camera focused on faction {} capital '{}' at ({:.1f},{:.1f})",
+                         player, capital.baseIndex, capital.centerX(), capital.centerY());
+        }
+    }
+    spdlog::info("campaign level '{}' started (seed={}, tick=0)", levelId, seed_);
     return true;
 }
 

@@ -1,0 +1,19 @@
+{
+  "format": "landwar.level",
+  "version": 1,
+  "id": "rendezvous",
+  "name": "会师",
+  "description": "西线部队与南线友军向中部合拢，夺取黄军桥头堡。",
+  "scenario": "rendezvous.jsonc",
+  "seed": 1731,
+  "objective": {
+    "type": "captureCity",
+    "cityAnchor": 7080,
+    "timeLimitSeconds": 300,
+    "description": "在五分钟内夺取中部黄军桥头堡。"
+  },
+  "npcTechOrder": {
+    "3": ["throttle_vanguard", "throttle_normal"]
+  },
+  "prerequisites": ["ferry", "frontline"]
+}

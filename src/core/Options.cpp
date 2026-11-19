@@ -5,6 +5,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -13,6 +14,13 @@ namespace lw {
 namespace {
 
 using Json = nlohmann::json;
+
+inline constexpr int kOptionsVersion = 2;
+inline constexpr int kLegacyFirstFactionId = kCampaignPlayerFaction;
+inline constexpr int kLegacyLastFactionId =
+    kLegacyFirstFactionId + kPlayerFactionCount - 1;
+inline constexpr int kLegacyConflictingFactionId =
+    kLegacyFirstFactionId + kPlayerFactionCount;
 
 bool getBool(const Json& j, const char* key, bool def) {
     if (j.contains(key) && j[key].is_boolean()) return j[key].get<bool>();
@@ -35,11 +43,142 @@ double getDouble(const Json& j, const char* key, double def) {
     return def;
 }
 
+int migrateLegacyFactionId(int factionId) {
+    return factionId >= kLegacyFirstFactionId && factionId <= kLegacyLastFactionId
+               ? factionId + 1
+               : factionId;
+}
+
+bool isLegacyConflictingFactionId(int factionId) {
+    return factionId == kLegacyConflictingFactionId;
+}
+
+// v1 使用 1..8 表示自由模式可选势力。v2 将 1 固定保留给战役，并把旧列表整体
+// 迁移到 2..9。无版本文件中的 9 与迁移后的旧 8 冲突，无法可靠区分，故移除；
+// 10+ 已是新扩展编号，原样保留。
+void migrateLegacyOptions(Json& root) {
+    if (root.contains("factions") && root["factions"].is_array()) {
+        Json migratedFactions = Json::array();
+        int slotIndex = 0;
+        for (Json slot : root["factions"]) {
+            const int originalFallbackId = slotIndex + 1;
+            if (slot.is_object()) {
+                const int factionId = getInt(slot, "id", originalFallbackId);
+                if (isLegacyConflictingFactionId(factionId)) {
+                    ++slotIndex;
+                    continue;
+                }
+                slot["id"] = migrateLegacyFactionId(factionId);
+            }
+            migratedFactions.push_back(std::move(slot));
+            ++slotIndex;
+        }
+        root["factions"] = std::move(migratedFactions);
+    }
+    if (root.contains("alliances") && root["alliances"].is_array()) {
+        Json migratedAlliances = Json::array();
+        for (Json group : root["alliances"]) {
+            if (!group.is_array()) {
+                migratedAlliances.push_back(std::move(group));
+                continue;
+            }
+            Json migratedGroup = Json::array();
+            for (Json& member : group) {
+                if (member.is_number_integer()) {
+                    const int factionId = member.get<int>();
+                    if (isLegacyConflictingFactionId(factionId)) continue;
+                    member = migrateLegacyFactionId(factionId);
+                }
+                migratedGroup.push_back(std::move(member));
+            }
+            migratedAlliances.push_back(std::move(migratedGroup));
+        }
+        root["alliances"] = std::move(migratedAlliances);
+    }
+}
+
+Options optionsFromParsedJson(const Json& root) {
+    Options o;
+
+    if (root.contains("factions") && root["factions"].is_array()) {
+        o.factions.clear();
+        int i = 0;
+        for (const auto& slotJson : root["factions"]) {
+            if (i >= kMaxFactionCount - 1) break;
+            // i 表示数组槽位，非 object 元素也要递增，否则后续旧格式条目的回退 id 会整体偏移（L4）。
+            if (!slotJson.is_object()) {
+                ++i;
+                continue;
+            }
+            FactionSlot slot;
+            // 新格式用 id；旧 options.json 没有 id 时按旧数组位置映射 1..8。
+            slot.factionId = getInt(slotJson, "id", i + 1);
+            slot.enabled = getBool(slotJson, "enabled", true);
+            slot.aiId = getInt(slotJson, "aiId", 0);
+            o.factions.push_back(slot);
+            ++i;
+        }
+    }
+
+    // 联盟（等价关系）：数组的数组；缺键回退空 = 无联盟。空组保留以维持往返对称。
+    if (root.contains("alliances") && root["alliances"].is_array()) {
+        for (const auto& groupJson : root["alliances"]) {
+            if (!groupJson.is_array()) continue;
+            std::vector<int> group;
+            for (const auto& memberJson : groupJson) {
+                if (memberJson.is_number_integer()) group.push_back(memberJson.get<int>());
+            }
+            o.alliances.push_back(std::move(group));
+        }
+    }
+
+    if (root.contains("map") && root["map"].is_object()) {
+        const auto& mapJson = root["map"];
+        // 缺 kind 键时保持 MapSelection 默认（Random），不再硬编码回退 "file"（L3）。
+        if (mapJson.contains("kind") && mapJson["kind"].is_string()) {
+            o.map.kind = (mapJson["kind"].get<std::string>() == "random")
+                             ? MapSelection::Kind::Random
+                             : MapSelection::Kind::File;
+        }
+        o.map.file = getStr(mapJson, "file", o.map.file);
+        o.map.randomSeed = static_cast<std::uint32_t>(getInt(mapJson, "randomSeed", 0));
+        // P6 随机图参数：缺键回退默认（旧 options.json 无这些键也能读）。
+        o.map.width = getInt(mapJson, "width", o.map.width);
+        o.map.height = getInt(mapJson, "height", o.map.height);
+        // 用 double 读（float 读会损失精度 → EXPECT_DOUBLE_EQ 往返失败）。
+        o.map.seaRatio = getDouble(mapJson, "seaRatio", o.map.seaRatio);
+        o.map.mountainDensity = getDouble(mapJson, "mountainDensity", o.map.mountainDensity);
+        o.map.cityDensity = getDouble(mapJson, "cityDensity", o.map.cityDensity);
+        o.map.riverDensity = getDouble(mapJson, "riverDensity", o.map.riverDensity);
+        o.map.swampDensity = getDouble(mapJson, "swampDensity", o.map.swampDensity);
+        o.map.forceCoast = getBool(mapJson, "forceCoast", false);
+        o.map.tiling = getStr(mapJson, "tiling", o.map.tiling);
+    }
+
+    // 面板布局（P3；缺键回退空 → 新装/旧 options.json 无面板状态，用默认布局）。
+    if (root.contains("panels") && root["panels"].is_array()) {
+        for (const auto& pj : root["panels"]) {
+            if (!pj.is_object()) continue;
+            PanelLayout p;
+            p.id = getStr(pj, "id", "");
+            if (p.id.empty()) continue;
+            p.visible = getBool(pj, "visible", false);
+            p.x = getFloat(pj, "x", 0.0f);
+            p.y = getFloat(pj, "y", 0.0f);
+            p.w = getFloat(pj, "w", 0.0f);
+            p.h = getFloat(pj, "h", 0.0f);
+            o.panels.push_back(p);
+        }
+    }
+
+    return o;
+}
+
 }  // namespace
 
 Options::Options() : factions(static_cast<size_t>(kPlayerFactionCount)) {
     for (int i = 0; i < kPlayerFactionCount; ++i)
-        factions[static_cast<size_t>(i)].factionId = i + 1;
+        factions[static_cast<size_t>(i)].factionId = kCampaignPlayerFaction + 1 + i;
 }
 
 bool Options::validate(std::string* err) const {
@@ -90,87 +229,14 @@ bool Options::validate(std::string* err) const {
 }
 
 Options Options::loadFromJson(const std::string& jsonText) {
-    Options o;
-
     Json root;
     try {
         root = Json::parse(jsonText);
     } catch (const std::exception& e) {
         spdlog::warn("options.json parse failed ({}), using defaults", e.what());
-        return o;
+        return Options{};
     }
-
-    if (root.contains("factions") && root["factions"].is_array()) {
-        o.factions.clear();
-        int i = 0;
-        for (const auto& slotJson : root["factions"]) {
-            if (i >= kMaxFactionCount - 1) break;
-            // i 表示数组槽位，非 object 元素也要递增，否则后续旧格式条目的回退 id 会整体偏移（L4）。
-            if (!slotJson.is_object()) {
-                ++i;
-                continue;
-            }
-            FactionSlot slot;
-            // 新格式用 id；旧 options.json 没有 id 时按旧数组位置映射 1..8。
-            slot.factionId = getInt(slotJson, "id", i + 1);
-            slot.enabled = getBool(slotJson, "enabled", true);
-            slot.aiId = getInt(slotJson, "aiId", 0);
-            o.factions.push_back(slot);
-            ++i;
-        }
-    }
-
-    // 联盟（等价关系）：数组的数组；缺键回退空 = 无联盟。空组保留以维持往返对称。
-    if (root.contains("alliances") && root["alliances"].is_array()) {
-        for (const auto& groupJson : root["alliances"]) {
-            if (!groupJson.is_array()) continue;
-            std::vector<int> group;
-            for (const auto& memberJson : groupJson) {
-                if (memberJson.is_number_integer()) group.push_back(memberJson.get<int>());
-            }
-            o.alliances.push_back(std::move(group));
-        }
-    }
-
-    if (root.contains("map") && root["map"].is_object()) {
-        const auto& mapJson = root["map"];
-        // 缺 kind 键时保持 MapSelection 默认（Random），不再硬编码回退 "file"（L3）。
-        if (mapJson.contains("kind") && mapJson["kind"].is_string()) {
-            o.map.kind = (mapJson["kind"].get<std::string>() == "random") ? MapSelection::Kind::Random
-                                                                         : MapSelection::Kind::File;
-        }
-        o.map.file = getStr(mapJson, "file", o.map.file);
-        o.map.randomSeed = static_cast<std::uint32_t>(getInt(mapJson, "randomSeed", 0));
-        // P6 随机图参数：缺键回退默认（旧 options.json 无这些键也能读）。
-        o.map.width = getInt(mapJson, "width", o.map.width);
-        o.map.height = getInt(mapJson, "height", o.map.height);
-        // 用 double 读（float 读会损失精度 → EXPECT_DOUBLE_EQ 往返失败）。
-        o.map.seaRatio = getDouble(mapJson, "seaRatio", o.map.seaRatio);
-        o.map.mountainDensity = getDouble(mapJson, "mountainDensity", o.map.mountainDensity);
-        o.map.cityDensity = getDouble(mapJson, "cityDensity", o.map.cityDensity);
-        o.map.riverDensity = getDouble(mapJson, "riverDensity", o.map.riverDensity);
-        o.map.swampDensity = getDouble(mapJson, "swampDensity", o.map.swampDensity);
-        o.map.forceCoast = getBool(mapJson, "forceCoast", false);
-        o.map.tiling = getStr(mapJson, "tiling", o.map.tiling);  // P12：密铺（随机图生成用）
-    }
-
-    // 面板布局（P3；缺键回退空 → 新装/旧 options.json 无面板状态，用默认布局）。
-    if (root.contains("panels") && root["panels"].is_array()) {
-        for (const auto& pj : root["panels"]) {
-            if (!pj.is_object()) continue;
-            PanelLayout p;
-            p.id = getStr(pj, "id", "");
-            if (p.id.empty()) continue;
-            p.visible = getBool(pj, "visible", false);
-            p.x = getFloat(pj, "x", 0.0f);
-            p.y = getFloat(pj, "y", 0.0f);
-            p.w = getFloat(pj, "w", 0.0f);
-            p.h = getFloat(pj, "h", 0.0f);
-            o.panels.push_back(p);
-        }
-    }
-
-    return o;
+    return optionsFromParsedJson(root);
 }
 
 Options Options::loadFromFile(const std::string& path) {
@@ -181,11 +247,31 @@ Options Options::loadFromFile(const std::string& path) {
     }
     std::ostringstream oss;
     oss << ifs.rdbuf();
-    return loadFromJson(oss.str());
+    const std::string text = oss.str();
+
+    Json root;
+    try {
+        root = Json::parse(text);
+    } catch (const std::exception& e) {
+        spdlog::warn("options file '{}' parse failed ({}), using defaults", path, e.what());
+        return Options{};
+    }
+    if (root.is_object()) {
+        const int version =
+            root.contains("optionsVersion") && root["optionsVersion"].is_number_integer()
+                ? root["optionsVersion"].get<int>()
+                : 1;
+        if (version < kOptionsVersion) {
+            migrateLegacyOptions(root);
+            spdlog::info("options file '{}' migrated to version {}", path, kOptionsVersion);
+        }
+    }
+    return optionsFromParsedJson(root);
 }
 
 std::string Options::toJson() const {
     Json j;
+    j["optionsVersion"] = kOptionsVersion;
     j["factions"] = Json::array();
     for (const auto& slot : factions) {
         j["factions"].push_back({{"id", slot.factionId},

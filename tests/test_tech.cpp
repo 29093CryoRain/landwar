@@ -303,7 +303,7 @@ TEST(Tech, DenseDefenseDisablesEnemyConquestAndHalvesCost) {
     const int idx = cfg.tech.techIndex("dense_defense");
     ASSERT_GE(idx, 0);
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     Faction& f = sim.faction(1);
     const size_t normal = static_cast<size_t>(ArmyType::normal);
     EXPECT_FALSE(f.mods.noEnemyConquer[normal]);
@@ -350,7 +350,7 @@ TEST(Tech, PointsAccumulateFromCities) {
     Config cfg = techCfg();
     cfg.tech.thresholdBase = 1000000.0;  // 不触发科研
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 2, 10, 10);
     const int c2 = addOwnedCity(sim, 1, 4, 20, 20);
@@ -366,7 +366,7 @@ TEST(Tech, ObservatoryBoostsPoints) {
     Config cfg = techCfg();
     cfg.tech.thresholdBase = 1000000.0;
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 2, 10, 10);
     f.cityIds = {c1};
@@ -384,7 +384,7 @@ TEST(Tech, AIResearchesOnThreshold) {
     Config cfg = techCfg();
     cfg.tech.techs.resize(1);  // 只留节流 → AI 必选它（确定性）
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.tech.points = 100.0;  // == 阈值 → 加一城累积 +1 越过
     const int c1 = addOwnedCity(sim, 1, 1, 10, 10);
@@ -407,7 +407,7 @@ TEST(Tech, AIResearchSkippedWhenAllMaxed) {
     Config cfg = techCfg();
     cfg.tech.techs.resize(1);
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.tech.levels[0] = 2;  // 节流已满级（maxLevel 2）
     f.tech.points = 100.0;
@@ -424,7 +424,7 @@ TEST(Tech, AIResearchSkippedWhenAllMaxed) {
 TEST(Tech, PlayerPendingSamplesCandidates) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.aiId = 1;  // 玩家势力
     f.tech.points = 100.0;  // == 阈值 → 触发
@@ -447,7 +447,7 @@ TEST(Tech, PlayerCandidatesDeterministicSameSeed) {
     const auto run = [](std::uint32_t seed) {
         Config cfg = techCfg();
         Simulation sim(cfg, seed);
-        EXPECT_TRUE(sim.init());
+        EXPECT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
         auto& f = sim.faction(1);
         f.aiId = 1;
         f.tech.points = 100.0;
@@ -467,7 +467,7 @@ TEST(Tech, PlayerCandidatesDeterministicSameSeed) {
 TEST(Tech, ChoosePlayerTechApplies) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.aiId = 1;
     f.tech.researchPending = true;
@@ -489,7 +489,7 @@ TEST(Tech, ChoosePlayerTechApplies) {
 TEST(Tech, ChoosePlayerTechSkip) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.aiId = 1;
     f.tech.researchPending = true;
@@ -507,7 +507,7 @@ TEST(Tech, ChoosePlayerTechSkip) {
 TEST(Tech, ChoosePlayerTechRejectsInvalidCandidate) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.aiId = 1;
     f.tech.researchPending = true;
@@ -521,7 +521,7 @@ TEST(Tech, ChoosePlayerTechRejectsInvalidCandidate) {
 TEST(Tech, UpgradeReplacesTechBuff) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     TechSystem::applyTech(sim, 1, 0);  // 节流 Lv1
     int count = 0;
@@ -540,7 +540,7 @@ TEST(Tech, UpgradeReplacesTechBuff) {
 TEST(Tech, PreferenceBonusOnApply) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const double before = f.unitPreference[static_cast<size_t>(ArmyType::normal)];
     TechSystem::applyTech(sim, 1, 0);  // 节流（pref normal）
@@ -551,7 +551,7 @@ TEST(Tech, PreferenceBonusOnApply) {
 TEST(Tech, MarchRescalesExistingArmies) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     const auto e = SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::vanguard);
     ASSERT_TRUE(e != entt::null);  // 注：不用 ASSERT_NE（gtest 宏对 entt::null 模板实例化失败）
     const double before = sim.registry().get<comp::Speed>(e).value;
@@ -563,7 +563,7 @@ TEST(Tech, MarchRescalesExistingArmies) {
 TEST(Tech, MarchDoesNotRescaleProjectiles) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     // 用 sourceType=vanguard 构造子弹（人为），确认 Projectile 标志组件被跳过（不缩放）。
     const auto e = SpawnSystem::spawnProjectile(sim, 5.0, 5.0, 1, ArmyType::vanguard, 0.0, 0.5);
     const double before = sim.registry().get<comp::Speed>(e).value;
@@ -576,7 +576,7 @@ TEST(Tech, MarchDoesNotRescaleProjectiles) {
 TEST(Tech, EconomyBoostAndBigBangMods) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     TechSystem::applyTech(sim, 1, 3);  // 经济振兴 → economyGainMult 1.1
     EXPECT_DOUBLE_EQ(sim.faction(1).mods.economyGainMult, 1.10);
     TechSystem::applyTech(sim, 1, 2);  // 大爆炸 → 通用爆炸效果半径增幅 1.3
@@ -586,7 +586,7 @@ TEST(Tech, EconomyBoostAndBigBangMods) {
 TEST(Tech, RapidFireAndBarrageMods) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     TechSystem::applyTech(sim, 1, 5);  // 高速射击
     EXPECT_DOUBLE_EQ(
         sim.faction(1).mods.actionRateMult[static_cast<size_t>(ArmyType::pistol)], 1.30);
@@ -598,7 +598,7 @@ TEST(Tech, RapidFireAndBarrageMods) {
 TEST(Tech, RapidFireFiresFaster) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::pistol);
     // 周期取自武器 profile（不钉死 data）：射速 ×1.3 → 有效周期 = round(基础周期/1.3)。
     const int basePeriod =
@@ -616,7 +616,7 @@ TEST(Tech, RapidFireFiresFaster) {
 TEST(Tech, BarrageFiresMoreBullets) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     SpawnSystem::spawnArmy(sim, 5.0, 5.0, 1, ArmyType::shotgun);
     // 周期取自武器 profile（不钉死 data）：恰跑一个周期 → 只发生一次齐射（多跑会再齐射、
     // 首轮子弹还可能超时消亡，都不利于计数）。
@@ -634,7 +634,7 @@ TEST(Tech, BarrageFiresMoreBullets) {
 TEST(Tech, SnapshotRoundTripPreservesTechAndBuffs) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.aiId = 1;
     f.tech.points = 50.0;
@@ -658,7 +658,7 @@ TEST(Tech, SnapshotRoundTripPreservesTechAndBuffs) {
 TEST(Tech, SnapshotWithoutTechIsRejected) {
     Config cfg = techCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto json = nlohmann::json::parse(Snapshot::serialize(sim));
     json["config"].erase("tech");  // 模拟旧版存档（无 tech 配置）
     for (auto& fj : json["factions"]) fj.erase("tech");
@@ -675,7 +675,7 @@ TEST(Tech, AIResearchDeterministicSameSeed) {
         Config cfg = techCfg();
         cfg.tech.thresholdBase = 50.0;  // 快点触发（约 50 tick 一次）
         Simulation sim(cfg, seed);
-        EXPECT_TRUE(sim.init());
+        EXPECT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
         for (int i = 0; i < 200; ++i) sim.tick();
         return sim.faction(1).tech.levels;
     };

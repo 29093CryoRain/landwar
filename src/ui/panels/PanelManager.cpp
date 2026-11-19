@@ -24,7 +24,7 @@ void PanelManager::draw(PanelCtx& ctx) {
     // 1) 主面板固定最先绘制（左侧、不可移动），自身负责窗口（DebugPanel 实现）。
     for (const auto& p : panels_) {
         if (p->state.mainPanel) {
-            if (p->state.visible) p->draw(ctx);
+            if (p->state.available && p->state.visible) p->draw(ctx);
             break;
         }
     }
@@ -32,7 +32,9 @@ void PanelManager::draw(PanelCtx& ctx) {
     // 2) 可移动面板：统一可拖动窗口 + 标题栏"隐藏"按钮；位置/大小随帧回写（持久化）。
     int autoPosIndex = 0;  // 未持久化位置的默认位依次错开，避免多面板完全重叠
     for (const auto& p : panels_) {
-        if (p->state.mainPanel || !p->state.visible || !p->state.movable) continue;
+        if (p->state.mainPanel || !p->state.available || !p->state.visible
+            || !p->state.movable)
+            continue;
 
         // 首次出现（未持久化位置）→ 默认放到主面板右侧；大小随 UI 缩放。
         // ImGuiCond_FirstUseEver：仅本会话首次出现时应用一次，此后拖拽/持久化位置生效。

@@ -18,8 +18,9 @@
 namespace lw::ui {
 
 struct MenuResult {
-    bool started = false;  // 点「开始游戏」
-    bool quit = false;     // 点「退出」
+    bool freeMode = false;  // 自由模式已配置完成，可以开始
+    bool campaign = false;  // 进入闯关模式
+    bool quit = false;      // 退出程序
 };
 
 // 预览纹理缓存（P6）：按 key 缓存 MapPreview 生成的缩略图。菜单持有；析构释放。
@@ -34,10 +35,10 @@ struct PreviewCache {
 
     void release();  // 释放全部纹理（可重复调用）
     void clear();    // 清空缓存（地图种子/参数变化时失效重生成）
-    // 命中缓存返回 tex；未命中用 renderMapPreview 渲染并缓存（river = 线宽规则，与主视图同款）。
+    // 命中缓存返回 tex；未命中用 renderMapPreview 渲染并缓存（河流参数从 config 读取）。
     // 渲染失败返回 nullptr（已记错）。
-    SDL_Texture* get(SDL_Renderer* ren, const std::string& key, const Map& map, int previewW,
-                     const Config::Render::River& river, int* outW = nullptr,
+    SDL_Texture* get(SDL_Renderer* ren, const std::string& key, const Map& map,
+                     const Config& config, int previewW, int* outW = nullptr,
                      int* outH = nullptr);
     // 只查询缓存（不渲染）；未生成/已失效返回 nullptr。
     SDL_Texture* lookup(const std::string& key, int* outW = nullptr, int* outH = nullptr);
@@ -45,7 +46,7 @@ struct PreviewCache {
 
 // 菜单跨帧状态（Application::runMenu 内局部持有；跨帧保持，二级屏/草稿/预览缓存）。
 struct MenuState {
-    enum class Screen { Main, MapSelect } screen = Screen::Main;
+    enum class Screen { Home, Main, MapSelect } screen = Screen::Home;
     bool seededOnce = false;      // 选图页首开已完成初始化（含地图种子自动随机）
     std::uint32_t mainSeed = 0;   // 主种子（只读展示）
     std::uint32_t draftSeed = 0;  // 编辑中的地图种子（预览/随机图/游戏共用，一套）

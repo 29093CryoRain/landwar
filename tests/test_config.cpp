@@ -52,16 +52,19 @@ TEST(Config, Defaults) {
     EXPECT_EQ(cfg.units[2].bounceMult, 1.0);
     EXPECT_EQ(cfg.units[2].mountainEnterMult, 1.6);
     EXPECT_EQ(cfg.units[2].mountainNoSlow, true);
-    // 内置默认势力仍为 1..8；数据文件可额外追加配置势力。
-    ASSERT_EQ(cfg.factions.size(), 9u);
-    EXPECT_EQ(cfg.factions[1].unitPreference[0], 2.0);   // 红：普通兵偏好 2（P11 改版）
-    EXPECT_EQ(cfg.factions[3].speedMultAll, 1.5);        // 青：全速 ×1.5
-    EXPECT_EQ(cfg.factions[5].extraLaserBeams, 2);       // 绿：激光 3 条
-    EXPECT_EQ(cfg.factions[6].bombRadiusBonus, 0.7);     // 橙：爆炸半径增加 70%
+    // 内置默认定义：0=中立、1=战役玩家、2..9=原自由模式势力 1..8。
+    ASSERT_EQ(cfg.factions.size(), 10u);
+    EXPECT_EQ(cfg.factions[1].name, "玩家");
+    EXPECT_EQ(cfg.factions[1].color, (std::array<int, 3>{255, 0, 0}));
+    EXPECT_EQ(cfg.factions[1].unitPreference[0], 2.0);   // 玩家沿用红：普通兵偏好 2
+    EXPECT_EQ(cfg.factions[2].unitPreference[0], 2.0);   // 红：普通兵偏好 2（P11 改版）
+    EXPECT_EQ(cfg.factions[4].speedMultAll, 1.5);        // 青：全速 ×1.5
+    EXPECT_EQ(cfg.factions[6].extraLaserBeams, 2);       // 绿：激光 3 条
+    EXPECT_EQ(cfg.factions[7].bombRadiusBonus, 0.7);     // 橙：爆炸半径增加 70%
     EXPECT_EQ(cfg.effect.bomb.baseRadius, 2.4);          // 炸弹死亡爆炸基础半径
     EXPECT_EQ(cfg.effect.bomb.expansionRate, 1.0);       // 内置默认；数据配置为 0.5
-    EXPECT_EQ(cfg.factions[7].mineTriggerBombRadiusBonus, 0.3);  // 紫：地雷爆炸半径增加 30%
-    EXPECT_EQ(cfg.factions[8].freeArmyChance, 0.6);      // 品红：免费产兵
+    EXPECT_EQ(cfg.factions[8].mineTriggerBombRadiusBonus, 0.3);  // 紫：地雷爆炸半径增加 30%
+    EXPECT_EQ(cfg.factions[9].freeArmyChance, 0.6);      // 品红：免费产兵
     // 双色系统（⑫）：副色默认浅灰 191；中立灰占位主色 = 深灰 96（用户定夺"深灰+浅灰"）。
     EXPECT_EQ(cfg.factions[0].color, (std::array<int, 3>{96, 96, 96}));
     for (int id = 0; id < static_cast<int>(cfg.factions.size()); ++id)
@@ -82,8 +85,8 @@ TEST(Config, Defaults) {
     EXPECT_EQ(cfg.render.mountain.sourceHeight, 128);
     EXPECT_NEAR(cfg.render.mountain.strokeWidthPx, 6.0, 1e-12);
     EXPECT_EQ(cfg.render.mountain.segments.size(), 4u);
-    // 旧死键 cyanSeaMult 已删除（势力3 下海概率 ×0.666 由 factions[3].seaMult 承担）。
-    EXPECT_NEAR(cfg.factions[3].seaMult, 0.666, 1e-9);
+    // 旧死键 cyanSeaMult 已删除（青4 下海概率 ×0.666 由 factions[4].seaMult 承担）。
+    EXPECT_NEAR(cfg.factions[4].seaMult, 0.666, 1e-9);
     // P9 新兵种（手枪/霰弹）与 projectile 段。
     ASSERT_EQ(cfg.units.size(), 8u);
     EXPECT_EQ(cfg.units[6].cost, 80.0);       // 手枪成本 80
@@ -336,22 +339,10 @@ TEST(Config, FreeArmyChanceCarriesSpawnUnitParam) {
     EXPECT_EQ(cfg.factions[1].buffs[0].param, static_cast<int>(lw::ArmyType::normal));
 }
 
-TEST(Config, ExternalFactionFileLoadsMultipleFreeArmyChances) {
-    const lw::Config cfg = lw::Config::loadFromFile("data/config.jsonc");
-    ASSERT_GE(cfg.factions.size(), 10u);
-    ASSERT_EQ(cfg.factions[9].buffs.size(), 9u);
-    EXPECT_EQ(cfg.factions[9].buffs[3].type, lw::BuffType::FreeArmyChance);
-    EXPECT_EQ(cfg.factions[9].buffs[3].param, static_cast<int>(lw::ArmyType::laser));
-    EXPECT_DOUBLE_EQ(cfg.factions[9].buffs[3].magnitude, 0.5);
-    EXPECT_EQ(cfg.factions[9].buffs[4].type, lw::BuffType::FreeArmyChance);
-    EXPECT_EQ(cfg.factions[9].buffs[4].param, static_cast<int>(lw::ArmyType::bomb));
-    EXPECT_DOUBLE_EQ(cfg.factions[9].buffs[4].magnitude, 0.5);
-}
-
 TEST(Config, AppendedFactionIsLoadedAndSerialized) {
     const lw::Config cfg = lw::Config::loadFromJson(R"({
         "factions": [{
-            "id": 9,
+            "id": 10,
             "name": "测试势力",
             "color": [255, 204, 181],
             "secondary": [168, 255, 89],
@@ -359,18 +350,18 @@ TEST(Config, AppendedFactionIsLoadedAndSerialized) {
             "buffs": [{"type": "BombExplosionRadiusAdd", "param": "bomb", "magnitude": 1.5}]
         }]
     })");
-    ASSERT_EQ(cfg.factions.size(), 10u);
-    EXPECT_EQ(cfg.factions[9].name, "测试势力");
-    EXPECT_EQ(cfg.factions[9].color, (std::array<int, 3>{255, 204, 181}));
-    EXPECT_EQ(cfg.factions[9].secondary, (std::array<int, 3>{168, 255, 89}));
-    EXPECT_DOUBLE_EQ(cfg.factions[9].unitPreference[static_cast<int>(lw::ArmyType::bomb)], 3.0);
-    ASSERT_EQ(cfg.factions[9].buffs.size(), 1u);
-    EXPECT_EQ(cfg.factions[9].buffs[0].type, lw::BuffType::BombExplosionRadiusAdd);
-    EXPECT_EQ(cfg.factions[9].buffs[0].param, static_cast<int>(lw::ArmyType::bomb));
+    ASSERT_EQ(cfg.factions.size(), 11u);
+    EXPECT_EQ(cfg.factions[10].name, "测试势力");
+    EXPECT_EQ(cfg.factions[10].color, (std::array<int, 3>{255, 204, 181}));
+    EXPECT_EQ(cfg.factions[10].secondary, (std::array<int, 3>{168, 255, 89}));
+    EXPECT_DOUBLE_EQ(cfg.factions[10].unitPreference[static_cast<int>(lw::ArmyType::bomb)], 3.0);
+    ASSERT_EQ(cfg.factions[10].buffs.size(), 1u);
+    EXPECT_EQ(cfg.factions[10].buffs[0].type, lw::BuffType::BombExplosionRadiusAdd);
+    EXPECT_EQ(cfg.factions[10].buffs[0].param, static_cast<int>(lw::ArmyType::bomb));
 
     const lw::Config roundTrip = lw::Config::loadFromJson(cfg.toJson());
-    EXPECT_EQ(roundTrip.factions[9].name, "测试势力");
-    EXPECT_DOUBLE_EQ(roundTrip.factions[9].buffs[0].magnitude, 1.5);
+    EXPECT_EQ(roundTrip.factions[10].name, "测试势力");
+    EXPECT_DOUBLE_EQ(roundTrip.factions[10].buffs[0].magnitude, 1.5);
 }
 
 TEST(Config, TwoToneDerivedColors) {
@@ -420,23 +411,25 @@ TEST(Config, LoadsDataFile) {
     const lw::Config cfg = lw::Config::loadFromFile("data/config.jsonc");
 
     // ① 结构 / 合并证据。
-    EXPECT_EQ(cfg.factions.size(), 10u);    // factions.csv（10 行）
+    EXPECT_EQ(cfg.factions.size(), 10u);    // factions.csv（id 0..9）
     EXPECT_EQ(cfg.tech.techs.size(), 22u);  // techs.csv + techs.jsonc 合并
     ASSERT_GE(cfg.units.size(), 8u);        // units.csv（下面要读下标 6/7）
-    EXPECT_EQ(cfg.factions[9].name, "测试");  // 仅存在于 factions.jsonc 的追加势力
-    EXPECT_EQ(cfg.factions[9].description, "用于debug");
-    ASSERT_EQ(cfg.factions[9].nameColors, (std::vector<std::string>{"primary", "secondary"}));
-    EXPECT_EQ(cfg.factions[9].color, (std::array<int, 3>{255, 204, 181}));
-    EXPECT_EQ(cfg.factions[9].secondary, (std::array<int, 3>{168, 255, 89}));
-    EXPECT_DOUBLE_EQ(cfg.factions[9].unitPreference[static_cast<int>(lw::ArmyType::bomb)], 2.0);
+    EXPECT_EQ(cfg.factions[1].name, "玩家");
+    EXPECT_EQ(cfg.factions[1].color, (std::array<int, 3>{255, 0, 0}));
+    EXPECT_EQ(cfg.factions[2].name, "红");
+    EXPECT_EQ(cfg.factions[9].name, "品红");
+    ASSERT_EQ(cfg.factions[9].nameColors, (std::vector<std::string>{"primary", "primary"}));
+    EXPECT_EQ(cfg.factions[9].color, (std::array<int, 3>{255, 0, 255}));
+    EXPECT_EQ(cfg.factions[9].secondary, (std::array<int, 3>{191, 191, 191}));
     // 双色系统（⑫）：数据文件 id0 = 深灰主色 + 浅灰副色；id1 副色 = 浅灰。
     EXPECT_EQ(cfg.factions[0].color, (std::array<int, 3>{96, 96, 96}));
     EXPECT_EQ(cfg.factions[0].secondary, (std::array<int, 3>{191, 191, 191}));
     EXPECT_EQ(cfg.factions[1].secondary, (std::array<int, 3>{191, 191, 191}));
     // JSONC 给 CSV 势力加的 buff 确实合并进来了（>0 说明整条 buff 没被吞掉）。
-    EXPECT_GT(cfg.factions[6].bombRadiusBonus, 0.0);
-    EXPECT_GT(cfg.factions[7].mineTriggerBombRadiusBonus, 0.0);
-    EXPECT_GT(cfg.factions[9].bombRadiusBonus, 0.0);
+    EXPECT_GT(cfg.factions[6].extraLaserBeams, 0);
+    EXPECT_GT(cfg.factions[7].bombRadiusBonus, 0.0);
+    EXPECT_GT(cfg.factions[8].mineTriggerBombRadiusBonus, 0.0);
+    EXPECT_GT(cfg.factions[9].freeArmyChance, 0.0);
 
     // ② 各段合法域（存在且合理；具体数值属调参，不钉死）。
     EXPECT_GT(cfg.map.width, 0);
@@ -476,7 +469,7 @@ TEST(Config, LoadsDataFile) {
     EXPECT_GT(cfg.sea.goSeaIncrease, 0.0);
     EXPECT_GT(cfg.sea.goSeaChanceDenominator, 0.0);
     EXPECT_GT(cfg.factions[1].unitPreference[0], 0.0);
-    EXPECT_GT(cfg.factions[3].seaMult, 0.0);
+    EXPECT_GT(cfg.factions[4].seaMult, 0.0);
     // 渲染混合权重：各分量 ∈ [0,1]；主色份额必须为正（否则整块地是副色/底色）。
     const auto inUnitRange = [](double v) { return v >= 0.0 && v <= 1.0; };
     EXPECT_TRUE(inUnitRange(cfg.render.tileMix.primary));
@@ -516,7 +509,7 @@ TEST(Config, MissingFileFallsBackToBuiltInDefaults) {
     // 所以缺文件时直接落到 src/core/Config.h 的内置默认值。
     const lw::Config cfg = lw::Config::loadFromFile("data/no_such_config.jsonc");
     EXPECT_EQ(cfg.map.width, 105);
-    EXPECT_EQ(cfg.factions.size(), 9u);          // 内置默认势力 0..8
+    EXPECT_EQ(cfg.factions.size(), 10u);         // 内置默认定义 0..9
     EXPECT_DOUBLE_EQ(cfg.army.baseSpeed, 0.3);   // 内置默认（data/config.jsonc 是 0.15）
 }
 

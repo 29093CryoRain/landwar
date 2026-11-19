@@ -13,6 +13,7 @@
 
 #include "core/Config.h"
 #include "core/GameDefs.h"
+#include "core/Options.h"
 #include "core/Random.h"
 #include "sim/components.h"
 #include "world/Map.h"
@@ -55,6 +56,12 @@ public:
 
 inline lw::Config loadCfg() {
     return lw::Config::loadFromFile("data/config.jsonc");
+}
+
+inline lw::Options optionsWithCampaignPlayer() {
+    lw::Options options;
+    options.factions.front().factionId = lw::kCampaignPlayerFaction;
+    return options;
 }
 
 // 在 definition 里均匀撒一批 1 级城（供首都放置测试：2026-10-04 起首都只能落在**已有城市**上）。

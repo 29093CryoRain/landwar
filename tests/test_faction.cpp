@@ -11,7 +11,7 @@
 
 namespace {
 
-// 全陆小地图 + 9 个已初始化势力 + 待产兵表。
+// 全陆小地图 + 10 个已初始化势力 + 待产兵表。
 struct SmallWorld {
     lw::Config::Map mapCfg;
     lw::Map map;
@@ -48,15 +48,15 @@ TEST(Faction, InitFromDefComputesCosts) {
     EXPECT_EQ(f.id, 1);
     EXPECT_TRUE(f.alive);
     EXPECT_NEAR(f.economy, 1.1, 1e-12);
-    // P11 改版：势力特色不再影响价格 → 红普通也按 baseCost（无 costDiv 折扣）。
+    // P11 改版：势力特色不再影响价格 → 玩家/红普通也按 baseCost（无 costDiv 折扣）。
     EXPECT_NEAR(f.armyCost[0], 1.0, 1e-12);
     EXPECT_NEAR(f.armyCost[1], 3.97, 1e-12);
     EXPECT_DOUBLE_EQ(f.producedCost[0], 0.0);  // 公平调度堆累计花费初始为 0
-    EXPECT_EQ(f.unitPreference[0], 2.0);       // 红：普通兵偏好 2（P11 改版）
+    EXPECT_EQ(f.unitPreference[0], 2.0);       // 玩家沿用红：普通兵偏好 2（P11 改版）
     EXPECT_EQ(f.unitPreference[1], 1.0);       // 其余类型默认 1
 
     lw::Faction g;
-    g.initFromDef(cfg.factions[8], cfg);  // 品红无价格修正也无偏好
+    g.initFromDef(cfg.factions[9], cfg);  // 品红无价格修正也无偏好
     EXPECT_NEAR(g.armyCost[3], 17.0, 1e-12);
     EXPECT_NEAR(g.freeArmyChance, 0.6, 1e-12);
 }
@@ -186,9 +186,9 @@ TEST(Faction, ConquerStealsFromOwner) {
     EXPECT_EQ(thief.landCount, 1);
 }
 
-TEST(Faction, Faction8FreeArmyOnCity) {
+TEST(Faction, Faction9FreeArmyOnCity) {
     SmallWorld w;
-    auto& f = w.factions[8];
+    auto& f = w.factions[9];
     const int cid = w.map.addCity(1, lwtest::cellIndex(w.map, 2, 2));
     lwtest::atXY(w.map, 2, 2).belongi = 0;
     lwtest::MockRng rng;
@@ -200,16 +200,16 @@ TEST(Faction, Faction8FreeArmyOnCity) {
 
     ASSERT_EQ(w.pending.size(), 1u);
     EXPECT_EQ(w.pending[0].type, 0);
-    EXPECT_EQ(w.pending[0].factionId, 8);
+    EXPECT_EQ(w.pending[0].factionId, 9);
     // P13：一级城市中心 = 锚点 + 0.5（1×1 中心）。
     EXPECT_DOUBLE_EQ(w.pending[0].x, 2.5);
     EXPECT_DOUBLE_EQ(w.pending[0].y, 2.5);
-    EXPECT_EQ(w.map.city(cid).ownerId, 8);
+    EXPECT_EQ(w.map.city(cid).ownerId, 9);
 }
 
-TEST(Faction, Faction8FreeArmyMiss) {
+TEST(Faction, Faction9FreeArmyMiss) {
     SmallWorld w;
-    auto& f = w.factions[8];
+    auto& f = w.factions[9];
     const int cid = w.map.addCity(1, lwtest::cellIndex(w.map, 2, 2));
     lwtest::atXY(w.map, 2, 2).belongi = 0;
     lwtest::MockRng rng;
@@ -220,8 +220,8 @@ TEST(Faction, Faction8FreeArmyMiss) {
     }
 
     EXPECT_TRUE(w.pending.empty());
-    EXPECT_EQ(lwtest::atXY(w.map, 2, 2).belongi, 8);  // 征服本身仍生效
-    EXPECT_EQ(w.map.city(cid).ownerId, 8);
+    EXPECT_EQ(lwtest::atXY(w.map, 2, 2).belongi, 9);  // 征服本身仍生效
+    EXPECT_EQ(w.map.city(cid).ownerId, 9);
 }
 
 // P13 整城易主：多格城市全部基建格同时属同一势力才整城易主；部分占领/第三方占格只改土地归属。
@@ -333,9 +333,9 @@ TEST(Faction, WholeCityNotTransferredAcrossDifferentAlliances) {
 }
 
 // P13 整城易主只触发一次免费产兵：多格城市逐格占领不产兵，整城易主才产（中心点一次）。
-TEST(Faction, Faction8FreeArmyOncePerWholeCity) {
+TEST(Faction, Faction9FreeArmyOncePerWholeCity) {
     SmallWorld w;
-    auto& f = w.factions[8];
+    auto& f = w.factions[9];
     const int cid = w.map.addCity(4, lwtest::cellIndex(w.map, 1, 1));  // 2×2：中心 (2.0, 2.0)
     lwtest::atXY(w.map, 1, 1).belongi = 0;
     lwtest::atXY(w.map, 2, 1).belongi = 0;
@@ -353,11 +353,11 @@ TEST(Faction, Faction8FreeArmyOncePerWholeCity) {
     f.conquerIndex(ctx, lwtest::cellIndex(w.map, 2, 2));  // 第 4 格集齐 → 整城易主 → 免费产兵一次
     ASSERT_EQ(w.pending.size(), 1u);
     EXPECT_EQ(w.pending[0].type, 0);
-    EXPECT_EQ(w.pending[0].factionId, 8);
+    EXPECT_EQ(w.pending[0].factionId, 9);
     // 2×2 城市中心 = 锚点 + (w/2, h/2) = (1+1, 1+1)。
     EXPECT_DOUBLE_EQ(w.pending[0].x, 2.0);
     EXPECT_DOUBLE_EQ(w.pending[0].y, 2.0);
-    EXPECT_EQ(w.map.city(cid).ownerId, 8);
+    EXPECT_EQ(w.map.city(cid).ownerId, 9);
     EXPECT_EQ(f.cityCount, 1);
 }
 

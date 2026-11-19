@@ -28,7 +28,7 @@ Config baseCfg() { return lwtest::loadCfg(); }
 // 全中立陆地 + 清空兵 + 禁用势力产兵（消除 init 免费兵与 AI 产兵干扰）。
 Simulation makeCleanSim(bool allLand = true) {
     Simulation sim(baseCfg(), 42);
-    sim.init();
+    EXPECT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     if (allLand) {
         for (int y = 0; y < sim.map().height(); ++y)
             for (int x = 0; x < sim.map().width(); ++x) {
@@ -45,7 +45,7 @@ Simulation makeCleanSim(bool allLand = true) {
     // 打乱单测的经济断言（测试只需要一块干净的陆地）。测试要用哪个势力，就由 ownArea()
     // 把一个城市"借"给它（否则该势力在首个 tick 末被灭亡判定清掉）。
     for (int cid = 0; cid < sim.map().cityCount(); ++cid) sim.map().city(cid).ownerId = 0;
-    for (int id = 1; id <= 8; ++id) {
+    for (int id = 1; id < sim.factionCount(); ++id) {
         sim.faction(id).alive = false;
         sim.faction(id).cityIds.clear();
         sim.faction(id).cityCount = 0;

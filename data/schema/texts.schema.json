@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://landwar.local/texts.schema.json",
   "title": "Landwar texts.jsonc",
-  "description": "统一文本表覆盖层：全部文案在 data/texts.csv（列 key/category/tag/scope/format/text），本文件仅作 CSV 侧车存在标记，可按 key 覆盖 CSV 行（稀疏覆盖层，与 units/factions/techs 同机制）。运行时校验 Config::validate 是权威（见 .docs/配置说明.md「texts」与 .docs/文本系统扩展.md §1-§4）：key 唯一且为 category.<名字>.<tag> 三段或 .<级别> 四段（scope 列与 key 第 4 段互为照抄）、文本非空；category/tag 必须在注册表内；名字必须来自该 category 的唯一名字来源（tech=techs.jsonc 的 id、buff=BuffType 枚举名、unit=兵种配置名 + 保留名 all），孤儿文案直接失败；scope 只允许科技（级别号 1..该科技级数）；format 与行内 {value:spec} 的原语必须在封闭集合内；模板类条目（template/effects）括号必须配对。预留类别 behavior/rule/ui 暂只校验 category 与 tag（名字域待对应系统落地）。",
+  "description": "统一文本表覆盖层：全部文案在 data/texts.csv（列 key/category/tag/scope/format/text），本文件仅作 CSV 侧车存在标记，可按 key 覆盖 CSV 行（稀疏覆盖层，与 units/factions/techs 同机制）。运行时校验 Config::validate 是权威（见 .docs/配置说明.md「texts」与 .docs/文本系统扩展.md §1-§4）：key 唯一且为 category.<名字>.<tag> 三段或 .<级别> 四段（scope 列与 key 第 4 段互为照抄）、文本非空；category/tag 必须在注册表内；名字必须来自该 category 的唯一名字来源（tech=techs.jsonc 的 id、buff=BuffType 枚举名、unit=兵种配置名 + 保留名 all），孤儿文案直接失败；scope 只允许科技（级别号 1..该科技级数）；format 与行内 {value:spec} 的原语必须在封闭集合内；模板类条目（template/effects）括号必须配对。behavior、rule、ui 暂只校验 category 与 tag。ui 用于首页与闯关界面的固定文案。",
   "type": "object",
   "additionalProperties": false,
   "patternProperties": {"^_": {}},

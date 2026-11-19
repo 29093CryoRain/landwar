@@ -55,7 +55,7 @@ int countArmies(Simulation& sim) {
 TEST(Economy, LandIncomeScalesWithLandCount) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.economy = 0.0;
     f.landCount = 10;
@@ -70,7 +70,7 @@ TEST(Economy, LandIncomeScalesWithLandCount) {
 TEST(Economy, CityIncomeUsesLevelsAlpha) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     const int c1 = sim.map().addCity(1, lwtest::cellIndex(sim.map(), 10, 10));
     const int c4 = sim.map().addCity(4, lwtest::cellIndex(sim.map(), 20, 20));
     auto& f = sim.faction(1);
@@ -91,7 +91,7 @@ TEST(Economy, CityIncomeUsesLevelsAlpha) {
 TEST(Economy, LandAndCityIncomeCombine) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     const int c1 = sim.map().addCity(1, lwtest::cellIndex(sim.map(), 10, 10));
     const int c9 = sim.map().addCity(9, lwtest::cellIndex(sim.map(), 20, 20));
     auto& f = sim.faction(1);
@@ -112,7 +112,9 @@ TEST(Economy, DoubleCountingLandAndCitySeparateOwners) {
     // 城市基建格双计（spec 语义，勿去重）：land 收入归 belongi 势力、city 收入归城市 owner。
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    Options options;
+    options.factions = {{1, true, 0}, {2, true, 0}};
+    ASSERT_TRUE(sim.init(options));
     // 4 级城（2×2 基建格），owner=势力1；其土地 belongi 归势力2。
     const int c = sim.map().addCity(4, lwtest::cellIndex(sim.map(), 10, 10));
     sim.map().city(c).ownerId = 1;
@@ -140,7 +142,7 @@ TEST(Economy, DoubleCountingLandAndCitySeparateOwners) {
 TEST(Economy, DeadFactionGetsZeroIncome) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     const int c = sim.map().addCity(1, lwtest::cellIndex(sim.map(), 10, 10));
     auto& f = sim.faction(1);
     f.alive = false;
@@ -157,7 +159,7 @@ TEST(Economy, DeadFactionGetsZeroIncome) {
 TEST(Economy, EconomyGainBuffMultiplies) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     f.economy = 0.0;
     f.landCount = 5;
@@ -194,7 +196,7 @@ TEST(Economy, CityEconomyRatePureFunction) {
 TEST(Production, FairHeapProducesBalancedTypes) {
     // Phase 9 用户定夺：公平调度堆——按该兵种累计花费升序，各类型轮转产出（不只有普通兵）。
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     auto& f = sim.faction(1);
     // P13：城市注册到 Map 注册表，Faction 持 cityIds。
@@ -221,7 +223,7 @@ TEST(Production, FairHeapProducesBalancedTypes) {
 TEST(Production, EconomyIsRetainedStock) {
     // Phase 9：经济 = 留存值（库存）——产兵扣该兵成本，经济 ≥0（不超支）。
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     auto& f = sim.faction(1);
     const int c1 = sim.map().addCity(1, lwtest::cellIndex(sim.map(), 10, 10));
@@ -240,7 +242,7 @@ TEST(Production, EconomyIsRetainedStock) {
 
 TEST(Production, PrefersLeastRecentlyProducedCity) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     auto& f = sim.faction(1);
     // P13：注册表城市；城1 lastProduce=0（闲置最久）→ 优先，城2=100 不敌城1。
@@ -262,7 +264,7 @@ TEST(Production, PrefersLeastRecentlyProducedCity) {
 
 TEST(Production, NoCitiesProducesNothing) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     auto& f = sim.faction(1);
     f.cityIds.clear();
@@ -281,7 +283,7 @@ TEST(Production, StopsAtMaxArmyGuard) {
     Config cfg = baseCfg();
     cfg.sim.maxArmyGuard = 3;
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     auto& f = sim.faction(1);
     const int c1 = sim.map().addCity(1, lwtest::cellIndex(sim.map(), 10, 10));

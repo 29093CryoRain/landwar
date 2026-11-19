@@ -131,7 +131,7 @@ void DebugPanel::drawPanelToggles(PanelCtx& ctx) {
     }
     bool any = false;
     for (Panel* p : ctx.manager->panels()) {
-        if (p->state.mainPanel) continue;  // 主面板自身不列在开关里（恒显示）
+        if (p->state.mainPanel || !p->state.available) continue;
         any = true;
         bool vis = p->state.visible;
         char buf[48];

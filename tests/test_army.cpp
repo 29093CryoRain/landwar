@@ -150,10 +150,10 @@ TEST(Spawn, SpeedAndSizeChains) {
     const double speed = loadedCfg.army.baseSpeed;
     const std::vector<Case> cases = {
         {1, ArmyType::normal, speed, base},
-        {3, ArmyType::vanguard, speed * loadedCfg.factions[3].speedMultAll * 2.0, base},
-        {3, ArmyType::laser, speed * loadedCfg.factions[3].speedMultAll * 0.6, base * 1.8},
-        {4, ArmyType::pioneer, speed * loadedCfg.factions[4].pioneerSpeedMult, base},
-        {5, ArmyType::laser, speed * 0.6, base * 1.8},     // 绿无全速 ×1.5
+        {4, ArmyType::vanguard, speed * loadedCfg.factions[4].speedMultAll * 2.0, base},
+        {4, ArmyType::laser, speed * loadedCfg.factions[4].speedMultAll * 0.6, base * 1.8},
+        {5, ArmyType::pioneer, speed * loadedCfg.factions[5].pioneerSpeedMult, base},
+        {6, ArmyType::laser, speed * 0.6, base * 1.8},     // 绿无全速 ×1.5
         {1, ArmyType::bomb, speed * 0.6, base * 1.8},
         {1, ArmyType::mine, speed * 0.6, base * 1.4},
     };
@@ -173,21 +173,21 @@ TEST(Spawn, AngleUsesFactionSequence) {
     // Phase 3.3：每个势力首次产兵随机，之后使用上一角度 + spawnAngleStep，且不再消耗 RNG。
     Simulation sim(lwtest::loadCfg(), 99);
     ASSERT_TRUE(sim.init());
-    ASSERT_TRUE(sim.faction(1).spawnAngleSet);  // 开局已确定，UI 无需等待首次产兵。
-    const double initialAngle = sim.faction(1).spawnAngle;
-    auto first = SpawnSystem::spawnArmy(sim, 20.0, 20.0, 1, ArmyType::normal);
+    ASSERT_TRUE(sim.faction(2).spawnAngleSet);  // 默认首个可选势力；UI 无需等待首次产兵。
+    const double initialAngle = sim.faction(2).spawnAngle;
+    auto first = SpawnSystem::spawnArmy(sim, 20.0, 20.0, 2, ArmyType::normal);
     ASSERT_TRUE(first != entt::null);
     const double firstAngle = sim.registry().get<comp::Velocity>(first).angle;
     EXPECT_DOUBLE_EQ(firstAngle, initialAngle);
     const auto rngAfterFirst = sim.rng().state();
-    auto second = SpawnSystem::spawnArmy(sim, 20.0, 20.0, 1, ArmyType::normal);
+    auto second = SpawnSystem::spawnArmy(sim, 20.0, 20.0, 2, ArmyType::normal);
     ASSERT_TRUE(second != entt::null);
     const double expected = std::fmod(firstAngle + sim.config().army.spawnAngleStep, 2 * kPi);
     EXPECT_DOUBLE_EQ(sim.registry().get<comp::Velocity>(second).angle, expected);
     EXPECT_EQ(sim.rng().state(), rngAfterFirst);
-    EXPECT_DOUBLE_EQ(sim.faction(1).spawnAngle,
+    EXPECT_DOUBLE_EQ(sim.faction(2).spawnAngle,
                      std::fmod(expected + sim.config().army.spawnAngleStep, 2 * kPi));
-    EXPECT_TRUE(sim.faction(1).spawnAngleSet);
+    EXPECT_TRUE(sim.faction(2).spawnAngleSet);
 }
 
 // ---- Movement 分支（用精确位置 1.9 保证单 tick 恰好跨格）----
@@ -831,14 +831,14 @@ TEST(Death, BombDeathSpawnsBombEffect) {
 TEST(Death, GreenLaserDeathSpawnsThreeBeams) {
     Simulation sim(lwtest::loadCfg(), 7);
     ASSERT_TRUE(sim.init());
-    // 两兵相邻：绿5（laser）击杀普通兵 → 应生成 3 束激光特效（主束 + ±π/11）。
-    SpawnSystem::spawnArmy(sim, 30.5, 30.5, 5, ArmyType::laser);
+    // 两兵相邻：绿6（laser）击杀普通兵 → 应生成 3 束激光特效（主束 + ±π/11）。
+    SpawnSystem::spawnArmy(sim, 30.5, 30.5, 6, ArmyType::laser);
     SpawnSystem::spawnArmy(sim, 30.5, 30.5, 1, ArmyType::normal);
     sim.tick();
     int lasers = 0;
     for (auto e : sim.registry().view<comp::CombatEffectTypeId>())
         if (sim.registry().get<comp::CombatEffectTypeId>(e).type == CombatEffectType::laser) ++lasers;
-    EXPECT_EQ(lasers, 3);  // 绿5：主束 + ±π/11 两条
+    EXPECT_EQ(lasers, 3);  // 绿6：主束 + ±π/11 两条
 }
 
 // ---- 无头 600 tick 冒烟 + 确定性 ----
@@ -869,7 +869,7 @@ TEST(Simulation, HeadlessArmyPhase600TicksDeterministic) {
         };
         auto land = [&]() {
             int n = 0;
-            for (int id = 1; id <= 8; ++id)
+            for (int id = 1; id < static_cast<int>(sim.factions().size()); ++id)
                 n += sim.factions()[static_cast<size_t>(id)].landCount;
             return n;
         };

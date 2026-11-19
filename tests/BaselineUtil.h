@@ -22,11 +22,17 @@ namespace lwtest {
 
 // 语义基线：只取“每格归属 + 所有兵的核心状态”，避免 config 序列化/快照扩展造成不必要漂移。
 inline std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
+    // 基线按原自由模式的势力编号记录结果，使纯编号迁移不改变摘要。
+    const auto baselineFactionId = [](int id) {
+        if (id == lw::kNeutralFaction) return id;
+        if (id == lw::kCampaignPlayerFaction) return -1;
+        return id - 1;
+    };
     std::ostringstream oss;
     oss.imbue(std::locale::classic());
     const auto& map = sim.map();
     for (int idx = 0; idx < map.cellCount(); ++idx)
-        oss << map.atIndex(idx).belongi << ',';
+        oss << baselineFactionId(map.atIndex(idx).belongi) << ',';
     const auto& reg = sim.registry();
     if (const auto* ps = reg.storage<lw::comp::Position>(); ps) {
         for (auto elem : ps->reach()) {
@@ -37,8 +43,8 @@ inline std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
             const auto& sp = reg.get<lw::comp::Speed>(e);
             const auto& f = reg.get<lw::comp::FactionId>(e);
             const auto& u = reg.get<lw::comp::UnitType>(e);
-            oss << static_cast<int>(u.type) << ',' << f.value << ',' << p.x << ',' << p.y << ','
-                << v.angle << ',' << sp.value << ';';
+            oss << static_cast<int>(u.type) << ',' << baselineFactionId(f.value) << ','
+                << p.x << ',' << p.y << ',' << v.angle << ',' << sp.value << ';';
         }
     }
     // 建筑系统 §9：追加建筑段（cell,type,owner,facing；**朝向必须计入**）。
@@ -47,8 +53,8 @@ inline std::uint64_t semanticBaselineHash(const lw::Simulation& sim) {
         oss << "B;";
         for (const lw::Building& b : map.buildings()) {
             if (b.id < 0) continue;  // 墓碑（id 不回收策略）
-            oss << b.cellIndex << ',' << static_cast<int>(b.type) << ',' << b.ownerId << ','
-                << b.facingRad << ';';
+            oss << b.cellIndex << ',' << static_cast<int>(b.type) << ','
+                << baselineFactionId(b.ownerId) << ',' << b.facingRad << ';';
         }
     }
     return lw::fnv1a64(oss.str());

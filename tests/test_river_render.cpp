@@ -187,10 +187,10 @@ TEST(RiverRender, DrawsRiversWithColorWidthAndLod) {
     // 缩略预览：河必须画出来（预览无纯黑地形色）；纹理入口也必须能建出来。
     // 同一条线宽规则：预览 cell = 20px/U → max(minPx, widthU×20)；把 widthU/minPx 调细应显著变细。
     SDL_Surface* previewWith =
-        lw::render::renderMapPreviewSurface(withRivers, 320, cfg.render.river);
+        lw::render::renderMapPreviewSurface(withRivers, 320, cfg, cfg.render.river);
     ASSERT_NE(previewWith, nullptr);
     SDL_Surface* previewWithout =
-        lw::render::renderMapPreviewSurface(withoutRivers, 320, cfg.render.river);
+        lw::render::renderMapPreviewSurface(withoutRivers, 320, cfg, cfg.render.river);
     ASSERT_NE(previewWithout, nullptr);
     const int previewDark = countDarkPixels(previewWith);
     EXPECT_GT(previewDark, 0) << "预览应画出河";
@@ -198,7 +198,8 @@ TEST(RiverRender, DrawsRiversWithColorWidthAndLod) {
     lw::Config::Render::River thin = cfg.render.river;
     thin.widthU = 0.05;
     thin.minPx = 1.0;
-    SDL_Surface* previewThin = lw::render::renderMapPreviewSurface(withRivers, 320, thin);
+    SDL_Surface* previewThin =
+        lw::render::renderMapPreviewSurface(withRivers, 320, cfg, thin);
     ASSERT_NE(previewThin, nullptr);
     EXPECT_GT(countDarkPixels(previewThin), 0) << "细线预览也应看得见河";
     EXPECT_LT(countDarkPixels(previewThin), previewDark) << "预览线宽也必须随配置变化";
@@ -206,7 +207,7 @@ TEST(RiverRender, DrawsRiversWithColorWidthAndLod) {
     SDL_FreeSurface(previewWith);
     SDL_FreeSurface(previewWithout);
     SDL_Texture* previewTexture =
-        lw::render::renderMapPreview(renderer, withRivers, 320, cfg.render.river);
+        lw::render::renderMapPreview(renderer, withRivers, 320, cfg, cfg.render.river);
     ASSERT_NE(previewTexture, nullptr);
     SDL_DestroyTexture(previewTexture);
 

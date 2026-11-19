@@ -21,6 +21,8 @@ namespace render { class SpriteSheet; }
 
 namespace ui {
 
+struct CampaignObjectivePanelView;
+
 // 面板共享控制（Application 每帧传入，面板 UI 修改后回写）——原 DebugPanel.h 中的定义迁入。
 struct UiControls {
     double speed = 1.0;
@@ -46,6 +48,7 @@ struct UiRequests {
     bool toggleCapitalDesignation = false;  // P15：玩家"指定首都"模式开关（无正式首都时可点）
     bool techChosen = false;      // P8：玩家本轮已做科研选择（科研弹窗设置，Application 消费）
     int  techIndex = -1;          // P8：选择的科技下标（-1 = 跳过）
+    bool locateCampaignObjective = false;  // 关卡目标面板：定位下一个夺城目标
 };
 
 // 每帧实体计数（Application 计算，面板展示）。
@@ -63,6 +66,7 @@ struct PanelState {
     bool visible = false;   // 是否显示
     bool movable = false;   // 是否可拖动（主面板 = false）
     bool mainPanel = false; // 主面板：固定左侧、不可隐藏、不可移动
+    bool available = true;  // 当前模式是否提供该面板（自由模式隐藏仅战役面板）
     float x = 0, y = 0;     // 上次位置（持久化用）
     float w = 0, h = 0;     // 上次大小（持久化用）
 };
@@ -92,6 +96,7 @@ struct PanelCtx {
         int (*demolishHeight)(void* user) = nullptr;
     } buildingIcons;
     class PanelManager* manager = nullptr;  // 主面板列出各面板开关用
+    const CampaignObjectivePanelView* campaignObjective = nullptr;
 };
 
 // 面板接口：每个面板实现 id/draw；state 由 PanelManager 统一管理（注册/可见性/布局）。

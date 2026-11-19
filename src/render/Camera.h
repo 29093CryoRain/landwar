@@ -94,6 +94,16 @@ public:
         panY_ += dy;
         clampPan();
     }
+    // 关卡目标定位：把世界点放到视图中心。允许地图边缘目标居中（可能露出地图外侧背景），
+    // 但只改平移，不改 zoom/tf，因此城市与地图几何不变形。后续普通 pan/zoom 仍走 clampPan。
+    void centerOn(double worldX, double worldY) {
+        const double centerX =
+            static_cast<double>(viewportX_) + static_cast<double>(viewportW_) * 0.5;
+        const double centerY =
+            static_cast<double>(viewportY_) + static_cast<double>(viewportH_) * 0.5;
+        panX_ = centerX - tf_.toXf(worldX) * zoom_;
+        panY_ = centerY - tf_.toYf(worldY) * zoom_;
+    }
     void reset() {
         zoom_ = 1.0;
         panX_ = 0.0;

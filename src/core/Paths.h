@@ -13,12 +13,15 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace lw {
 
 // ---- 目录 ----
 constexpr const char* kAssetDataDir = "data";              // 只读资产目录
 constexpr const char* kMapDataDir = "data/maps";           // 原生 .landmap 地图目录
+constexpr const char* kScenarioDataDir = "data/scenarios"; // 初始局势目录
+constexpr const char* kLevelDataDir = "data/levels";       // 关卡目录
 constexpr const char* kUserDataDir = "userdata";           // 运行期产物根目录
 constexpr const char* kGeneratedMapDir = "userdata/maps";  // 随机地图生成物
 constexpr const char* kScreenshotDir = "userdata/screenshots";  // 截图
@@ -51,11 +54,17 @@ inline const std::string kCityShapesPath = "data/city_shapes.jsonc";
 // tools/city_icon_fit_tool + tools/apply_city_icon_fit_scales.py 生成）。
 inline const std::string kCityIconFitsPath = "data/city_icon_fits.jsonc";
 inline const std::string kDefaultOptionsPath = "userdata/options.json";
+inline const std::string kDefaultCampaignProgressPath = "userdata/campaign.json";
 
 // 确保目录存在（按 '/' 或 '\\' 逐级创建；已存在视为成功）。失败返回 false。
 bool ensureDirExists(const std::string& path);
 
 // 确保 userdata/ 三个子目录存在（应用启动时调用一次；失败仅记日志，不阻断）。
 bool ensureUserDataDirs();
+
+// 枚举目录下指定扩展名的普通文件，返回 "目录/文件名"，按路径升序。
+// 扩展名含点（".landmap"、".jsonc"）。目录不存在或无匹配时返回空数组。
+std::vector<std::string> enumerateFiles(const std::string& directory,
+                                        const std::string& extension);
 
 }  // namespace lw

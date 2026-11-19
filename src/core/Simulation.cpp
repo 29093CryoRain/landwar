@@ -1,10 +1,12 @@
 #include "core/Simulation.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 
 #include <numeric>
 #include <string>
+#include <utility>
 
 #include <spdlog/spdlog.h>
 
@@ -117,11 +119,186 @@ bool Simulation::init() {
 }
 
 void Simulation::initializeSpawnAngles() {
+    initializeSpawnAngles(*rng_);
+}
+
+void Simulation::initializeSpawnAngles(Rng& rng) {
     for (int fid : selectedFactionIds_) {
         Faction& faction = factions_[static_cast<size_t>(fid)];
-        faction.spawnAngle = math::getRandomAngle(*rng_);
+        faction.spawnAngle = math::getRandomAngle(rng);
         faction.spawnAngleSet = true;
     }
+}
+
+bool Simulation::initScenario(int playerFaction, const ScenarioDefinition& scenario) {
+    const std::uint32_t seed = rng_->seedValue();
+    Simulation staged(config_, seed, mapSeed_);
+    if (!staged.initScenarioInPlace(playerFaction, scenario)) return false;
+    *this = std::move(staged);
+    return true;
+}
+
+bool Simulation::initScenarioInPlace(int playerFaction, const ScenarioDefinition& scenario) {
+    MapDefinition mapDefinition = scenario.mapDefinition;
+    std::string error;
+    if (!mapDefinition.validate(&error)) {
+        spdlog::error("初始局势底图校验失败: {}", error);
+        return false;
+    }
+    const bool playerParticipates =
+        std::any_of(scenario.factions.begin(), scenario.factions.end(),
+                    [&](const ScenarioFaction& faction) { return faction.id == playerFaction; });
+    if (!playerParticipates) {
+        spdlog::error("初始局势玩家势力 {} 不在参战势力中", playerFaction);
+        return false;
+    }
+
+    config_.map.width = mapDefinition.cols;
+    config_.map.height = mapDefinition.rows;
+    config_.map.tiling = tilingName(mapDefinition.tiling);
+    map_.configureCanonical(mapDefinition.tiling, mapDefinition.cols, mapDefinition.rows);
+    map_.setCityConfig(config_.city);
+    if (!map_.loadFromDefinition(mapDefinition, &error)) {
+        spdlog::error("初始局势底图加载失败: {}", error);
+        return false;
+    }
+
+    factions_.clear();
+    selectedFactionIds_.clear();
+    turnOrder_.clear();
+    factions_.resize(config_.factions.size());
+    for (int id = 0; id < static_cast<int>(config_.factions.size()); ++id) {
+        factions_[static_cast<size_t>(id)].initFromDef(
+            config_.factions[static_cast<size_t>(id)], config_);
+        if (id > 0) factions_[static_cast<size_t>(id)].alive = false;
+    }
+
+    for (const ScenarioFaction& definition : scenario.factions) {
+        Faction& faction = factions_[static_cast<size_t>(definition.id)];
+        faction.selected = true;
+        faction.alive = true;
+        faction.aiId = definition.id == playerFaction ? 1 : 0;
+        selectedFactionIds_.push_back(definition.id);
+    }
+    for (std::size_t i = 0; i < selectedFactionIds_.size(); ++i)
+        turnOrder_.push_back(static_cast<int>(i));
+    for (std::size_t group = 0; group < scenario.alliances.size(); ++group) {
+        for (int factionId : scenario.alliances[group]) {
+            factions_[static_cast<size_t>(factionId)].allianceId = static_cast<int>(group);
+        }
+    }
+
+    for (const ScenarioFaction& definition : scenario.factions) {
+        Faction& faction = factions_[static_cast<size_t>(definition.id)];
+        faction.economy = definition.economy.value_or(config_.economy.initialEconomy);
+        faction.tech.points = definition.techPoints.value_or(0.0);
+        for (const auto& [techId, level] : definition.techLevels) {
+            const int index = config_.tech.techIndex(techId);
+            if (index >= 0) faction.tech.levels[static_cast<std::size_t>(index)] = level;
+        }
+        faction.rebuildBuffsFromDef(config_.factions[static_cast<std::size_t>(definition.id)],
+                                    config_);
+        faction.tech.threshold =
+            config_.tech.thresholdBase + config_.tech.thresholdStep * faction.techLevel();
+        faction.npcTechCursor = 0;
+    }
+
+    for (const ScenarioFaction& definition : scenario.factions)
+        for (int cellIndex : definition.cells) map_.atIndex(cellIndex).belongi = definition.id;
+
+    for (Faction& faction : factions_) {
+        faction.landCount = 0;
+        faction.cityIds.clear();
+        faction.cityCount = 0;
+        faction.maxCityLevel = 0.0;
+    }
+    for (int index = 0; index < map_.cellCount(); ++index) {
+        const MapCell& cell = map_.atIndex(index);
+        if (isLandCell(cell) && cell.belongi > 0)
+            ++factions_[static_cast<size_t>(cell.belongi)].landCount;
+    }
+
+    for (int cityId = 0; cityId < map_.cityCount(); ++cityId) {
+        City& city = map_.city(cityId);
+        int owner = 0;
+        bool foundOwner = false;
+        for (int cellIndex : map_.cityCells(city)) {
+            const int cellOwner = map_.atIndex(cellIndex).belongi;
+            if (cellOwner == 0) continue;
+            if (!foundOwner) {
+                owner = cellOwner;
+                foundOwner = true;
+            } else if (cellOwner != owner) {
+                spdlog::error("初始局势城市 {} 的归属格分属多个势力", city.id);
+                return false;
+            }
+        }
+        if (foundOwner) {
+            for (int cellIndex : map_.cityCells(city)) {
+                if (map_.atIndex(cellIndex).belongi == 0) {
+                    spdlog::error("初始局势城市 {} 未完整指派势力", city.id);
+                    return false;
+                }
+            }
+        }
+        city.ownerId = owner;
+        if (owner > 0) factions_[static_cast<size_t>(owner)].insertCity(city.id, city.level);
+    }
+    for (const ScenarioFaction& definition : scenario.factions) {
+        Faction& faction = factions_[static_cast<size_t>(definition.id)];
+        const auto city = std::find_if(
+            map_.cities().begin(), map_.cities().end(),
+            [&](const City& value) { return value.baseIndex == definition.capitalAnchor; });
+        if (city == map_.cities().end() || city->ownerId != definition.id) {
+            spdlog::error("初始局势首都 {} 不属于势力 {}",
+                          definition.capitalAnchor, definition.id);
+            return false;
+        }
+        faction.capitalState.capitalCityId = city->id;
+        const auto capitalInCityList =
+            std::find(faction.cityIds.begin(), faction.cityIds.end(), city->id);
+        assert(capitalInCityList != faction.cityIds.end());
+        if (capitalInCityList != faction.cityIds.begin()) {
+            std::rotate(faction.cityIds.begin(), capitalInCityList, capitalInCityList + 1);
+        }
+    }
+    factions_[kNeutralFaction].landCount = 0;
+    for (int index = 0; index < map_.cellCount(); ++index) {
+        const MapCell& cell = map_.atIndex(index);
+        if (isLandCell(cell) && cell.belongi == kNeutralFaction)
+            ++factions_[kNeutralFaction].landCount;
+    }
+
+    // 开局方向使用独立子流，预置兵不移动主模拟 RNG 序列。
+    Rng initialAngleRng(Rng::deriveSeed(rng_->seedValue(), 0x43414D50u));  // "CAMP"
+    initializeSpawnAngles(initialAngleRng);
+    stats_ = Statistics{};
+    nextEntityId_ = 1;
+    tickCount_ = 0;
+    goSeaProbability_ = config_.sea.initialGoSeaProbability;
+    for (const ScenarioUnit& unit : scenario.units) {
+        double x = 0.0, y = 0.0;
+        map_.cellCenter(unit.cell, x, y);
+        if (SpawnSystem::spawnPresetArmy(*this, x, y, unit.faction,
+                                         static_cast<ArmyType>(unit.type),
+                                         unit.facingRad) == entt::null) {
+            spdlog::error("初始局势预置兵数量 {} 超出模拟容量", scenario.units.size());
+            return false;
+        }
+    }
+    stats_.recompute();
+
+    options_ = Options{};
+    options_.factions.clear();
+    options_.alliances = scenario.alliances;
+    options_.map.kind = MapSelection::Kind::File;
+    options_.map.file = scenario.mapPath;
+    options_.map.tiling = tilingName(mapDefinition.tiling);
+    for (const ScenarioFaction& definition : scenario.factions)
+        options_.factions.push_back(FactionSlot{definition.id, true,
+                                               definition.id == playerFaction ? 1 : 0});
+    unificationEmitted_ = false;
+    return true;
 }
 
 void Simulation::initFactions() {
@@ -436,21 +613,8 @@ void Simulation::detectAnnihilationAndUnification() {
     //（allianceId 非负且全体一致）→ 该联盟共同统一。无联盟 / 分属不同联盟 / 有未入盟者 → 未统一。
     // 恰一次（unificationEmitted_ 防重）；无联盟时与旧行为逐位一致。
     if (unificationEmitted_) return;
-    std::vector<int> aliveIds;  // 存活势力（selectedFactionIds_ 顺序 → 确定性）
-    int sharedAlliance = -1;    // 全体存活者共有的联盟号（= 首个存活者的；-1 = 无联盟）
-    bool allianceConsistent = true;
-    for (int id : selectedFactionIds_) {
-        const Faction& f = factions_[static_cast<size_t>(id)];
-        if (!f.alive) continue;
-        if (aliveIds.empty()) {
-            sharedAlliance = f.allianceId;
-        } else if (f.allianceId != sharedAlliance) {
-            allianceConsistent = false;
-        }
-        aliveIds.push_back(id);
-    }
-    if (aliveIds.empty()) return;  // 全灭：不发统一（与旧行为一致）
-    if (aliveIds.size() > 1 && !(allianceConsistent && sharedAlliance >= 0)) return;
+    SimulationUnificationResult result = unificationResult();
+    if (!result.achieved) return;
     unificationEmitted_ = true;
     // P11：统一时刻截止统计（此后 record* 全部忽略，冻结）。
     stats_.cutoffTick = tickCount_;
@@ -458,11 +622,37 @@ void Simulation::detectAnnihilationAndUnification() {
     // 与成员名着色由 UI 层按 factionIds 组装（.docs/工程规范.md「展示文本不进模拟核心」）。
     GameEvent unified;
     unified.kind = GameEventKind::Unification;
-    unified.factionId = aliveIds.front();
-    unified.data = sharedAlliance;
-    unified.factionIds = std::move(aliveIds);
+    unified.factionId = result.factionId;
+    unified.data = result.allianceId;
+    unified.factionIds = std::move(result.factionIds);
     unified.tick = tickCount_;
     events_.push_back(std::move(unified));
+}
+
+SimulationUnificationResult Simulation::unificationResult() const {
+    SimulationUnificationResult result;
+    if (factions_.size() < 2) return result;
+
+    int sharedAlliance = -1;
+    bool allianceConsistent = true;
+    for (int id : selectedFactionIds_) {
+        const Faction& faction = factions_[static_cast<size_t>(id)];
+        if (!faction.alive) continue;
+        if (result.factionIds.empty()) {
+            sharedAlliance = faction.allianceId;
+        } else if (faction.allianceId != sharedAlliance) {
+            allianceConsistent = false;
+        }
+        result.factionIds.push_back(id);
+    }
+    if (result.factionIds.empty()) return result;
+    if (result.factionIds.size() > 1 && !(allianceConsistent && sharedAlliance >= 0))
+        return result;
+
+    result.achieved = true;
+    result.factionId = result.factionIds.front();
+    result.allianceId = sharedAlliance;
+    return result;
 }
 
 }  // namespace lw

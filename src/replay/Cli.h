@@ -22,6 +22,7 @@ struct CliOptions {
     std::string mapPath;      // 覆盖 config.map.file
     std::string savePath;     // 运行结束写存档
     std::string loadPath;     // 从存档继续（覆盖 seed/config/map）
+    std::string campaignLevel;  // 无头运行指定关卡，并停在首个结算 tick
     std::string screenshotPath;  // 窗口模式：跑到 tick=--ticks 时截图并退出（QA/视觉对拍钩子）
     bool noMenu = false;         // 窗口模式：跳过菜单直接开始（P1）
     std::string tiling;          // P12：--tiling square|hex|tri（tilingSet=true 时生效）

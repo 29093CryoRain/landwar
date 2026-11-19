@@ -21,6 +21,11 @@ std::unordered_set<std::string>& warnedRichTextProblems() {
     return warned;
 }
 
+std::unordered_set<std::string>& warnedMissingUiText() {
+    static std::unordered_set<std::string> warned;
+    return warned;
+}
+
 size_t utf8CharLength(const std::string& text, size_t offset) {
     const unsigned char lead = static_cast<unsigned char>(text[offset]);
     size_t length = lead < 0x80 ? 1 : (lead < 0xE0 ? 2 : (lead < 0xF0 ? 3 : 4));
@@ -43,6 +48,14 @@ std::vector<TextSeg> factionNameSegments(const Config::Faction& faction) {
 }
 
 }  // namespace
+
+std::string uiText(const Config& config, std::string_view key) {
+    const std::string keyText(key);
+    if (const std::string* text = config.text(keyText)) return *text;
+    if (warnedMissingUiText().insert(keyText).second)
+        spdlog::error("texts missing UI key '{}'", keyText);
+    return keyText;
+}
 
 ImVec4 richStyleColor(RichStyle style, const ImVec4& base) {
     switch (style) {

@@ -3,6 +3,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <vector>
@@ -12,12 +13,16 @@
 namespace lw::render {
 
 namespace {
-// 预览配色（中立地形）：海 / 陆 / 山 / 沼泽 / 城。城是覆盖层，优先于地形色。
+// 预览地形细节色：海 / 山 / 沼泽 / 城。陆地底色来自 Config::factionTileColor。
 constexpr Uint8 kSeaR = 16, kSeaG = 32, kSeaB = 48;        // 深蓝黑海
-constexpr Uint8 kLandR = 100, kLandG = 100, kLandB = 96;   // 中性灰陆
 constexpr Uint8 kMtnR = 150, kMtnG = 128, kMtnB = 92;      // 褐山
 constexpr Uint8 kSwampR = 58, kSwampG = 92, kSwampB = 66;  // 暗绿沼泽
 constexpr Uint8 kCityR = 232, kCityG = 216, kCityB = 120;  // 亮黄城
+
+Uint8 blendChannel(Uint8 base, Uint8 detail, double baseWeight) {
+    return static_cast<Uint8>(std::lround(
+        static_cast<double>(base) * baseWeight + static_cast<double>(detail) * (1.0 - baseWeight)));
+}
 
 // 点到线段的距离（"胶囊"判据：距离 <= r 即覆盖 → 天然的圆角端帽/连接，无折角缺口）。
 double distanceToSegment(double px, double py, double x0, double y0, double x1, double y1) {
@@ -58,22 +63,47 @@ void plotPreviewRivers(Uint32* px, int tw, int th, const Map& map, double ox, do
     }
 }
 
+void plotPreviewDot(Uint32* px, int tw, int th, int cx, int cy, int size, Uint32 col) {
+    const int half = size / 2;
+    for (int y = cy - half; y < cy - half + size; ++y) {
+        if (y < 0 || y >= th) continue;
+        for (int x = cx - half; x < cx - half + size; ++x) {
+            if (x < 0 || x >= tw) continue;
+            px[static_cast<std::size_t>(y) * tw + x] = col;
+        }
+    }
+}
+
 }  // namespace
 
-SDL_Texture* renderMapPreview(SDL_Renderer* ren, const Map& map, int previewW,
-                              const Config::Render::River& river) {
+SDL_Texture* renderMapPreview(SDL_Renderer* ren, const Map& map, int previewW, const Config& config,
+                              const Config::Render::River& river,
+                              const PreviewCellColors* cellColors) {
     if (!ren) return nullptr;
-    SDL_Surface* surf = renderMapPreviewSurface(map, previewW, river);
+    SDL_Surface* surf = renderMapPreviewSurface(map, previewW, config, river, cellColors);
     if (!surf) return nullptr;
     SDL_Texture* tex = SDL_CreateTextureFromSurface(ren, surf);
     SDL_FreeSurface(surf);
-    if (!tex) spdlog::error("MapPreview: texture create failed: {}", SDL_GetError());
+    if (!tex) {
+        spdlog::error("MapPreview: texture create failed: {}", SDL_GetError());
+        return nullptr;
+    }
+    // 离散色块在放大显示时用最近邻采样，避免线性插值吞掉小势力格。
+    if (SDL_SetTextureScaleMode(tex, SDL_ScaleModeNearest) != 0)
+        spdlog::warn("MapPreview: nearest texture mode unavailable: {}", SDL_GetError());
     return tex;
 }
 
-SDL_Surface* renderMapPreviewSurface(const Map& map, int previewW,
-                                     const Config::Render::River& river) {
+SDL_Surface* renderMapPreviewSurface(const Map& map, int previewW, const Config& config,
+                                     const Config::Render::River& river,
+                                     const PreviewCellColors* cellColors) {
     if (map.width() <= 0 || map.height() <= 0) return nullptr;
+    if (cellColors != nullptr
+        && cellColors->size() != static_cast<std::size_t>(map.cellCount())) {
+        spdlog::error("MapPreview: cell color count {} does not match map cell count {}",
+                      cellColors->size(), map.cellCount());
+        return nullptr;
+    }
 
     // 全密铺统一：逐格凸多边形扫描线填充（真实密铺形状，杜绝"横纹/单朝向块"假象）。
     // 2026-08 斜周期（33336 系）：世界为平行四边形（W.y/H.x 剪切）。若按世界坐标画格
@@ -114,6 +144,8 @@ SDL_Surface* renderMapPreviewSurface(const Map& map, int previewW,
     Uint32* px = static_cast<Uint32*>(surf->pixels);
 
     // 扫描线填充：世界/格坐标 → 屏幕像素（y 翻转：坐标顶 = 图像顶）。offset 为 (sxmin,symin)。
+    // 水平区间采用像素中心半开规则 [ceil(left-0.5), ceil(right-0.5))，避免相邻格在共享边上
+    // 重复覆盖；少量势力格不会再被后绘制的邻格吞掉。
     const auto fillPoly = [&](const std::vector<std::array<double, 2>>& v, Uint32 col) {
         const int n = static_cast<int>(v.size());
         double minY = v[0][1], maxY = v[0][1];
@@ -138,45 +170,71 @@ SDL_Surface* renderMapPreviewSurface(const Map& map, int previewW,
                 }
             }
             if (xmax < xmin) continue;
-            const int sx0 = std::max(0, static_cast<int>(std::floor((xmin - sxmin) * cell)));
-            const int sx1 = std::min(tw - 1, static_cast<int>(std::ceil((xmax - sxmin) * cell)));
-            for (int sx = sx0; sx <= sx1; ++sx) px[static_cast<size_t>(sy) * tw + sx] = col;
+            const int sx0 = std::max(
+                0, static_cast<int>(std::ceil((xmin - sxmin) * cell - 0.5)));
+            const int sx1 = std::min(
+                tw, static_cast<int>(std::ceil((xmax - sxmin) * cell - 0.5)));
+            for (int sx = sx0; sx < sx1; ++sx) px[static_cast<size_t>(sy) * tw + sx] = col;
         }
     };
 
+    const auto neutralLand = config.factionTileColor(0);
     for (int idx = 0; idx < map.cellCount(); ++idx) {
         const MapCell& c = map.atIndex(idx);
         Uint8 r = kSeaR, gg = kSeaG, b = kSeaB;
-        switch (c.terrain) {
-            case MapTerrain::Sea: break;
-            case MapTerrain::Land:
-                r = kLandR;
-                gg = kLandG;
-                b = kLandB;
-                break;
-            case MapTerrain::Mountain:
-                r = kMtnR;
-                gg = kMtnG;
-                b = kMtnB;
-                break;
-            case MapTerrain::Swamp:
-                r = kSwampR;
-                gg = kSwampG;
-                b = kSwampB;
-                break;
-        }
-        if (c.cityId >= 0) {
-            r = kCityR;
-            gg = kCityG;
-            b = kCityB;
+        if (c.terrain != MapTerrain::Sea) {
+            r = static_cast<Uint8>(neutralLand[0]);
+            gg = static_cast<Uint8>(neutralLand[1]);
+            b = static_cast<Uint8>(neutralLand[2]);
+            if (cellColors != nullptr) {
+                const auto& override = (*cellColors)[static_cast<std::size_t>(idx)];
+                if (override[3] != 0) {
+                    r = override[0];
+                    gg = override[1];
+                    b = override[2];
+                }
+            }
+            if (c.terrain == MapTerrain::Mountain) {
+                r = blendChannel(r, kMtnR, 0.68);
+                gg = blendChannel(gg, kMtnG, 0.68);
+                b = blendChannel(b, kMtnB, 0.68);
+            } else if (c.terrain == MapTerrain::Swamp) {
+                r = blendChannel(r, kSwampR, 0.72);
+                gg = blendChannel(gg, kSwampG, 0.72);
+                b = blendChannel(b, kSwampB, 0.72);
+            }
         }
         const Uint32 col = SDL_MapRGBA(surf->format, r, gg, b, 255);
         const int n = vn[static_cast<size_t>(idx)];
         if (n >= 3) fillPoly(vxSt[static_cast<size_t>(idx)], col);
     }
+
     // 河流系统 §7.3：与上面的多边形同一坐标系（斜周期 = 格坐标）与同一原点。
     plotPreviewRivers(px, tw, th, map, sxmin, symin, cell,
                       SDL_MapRGBA(surf->format, 0, 0, 0, 255), river);
+
+    // 城只保留领土底色；格足够大时加一个中心点，低分辨率下不覆盖整格。
+    if (cell >= 4.0) {
+        const int cityDotSize = cell >= 9.0 ? 3 : 1;
+        for (const City& city : map.cities()) {
+            if (city.baseIndex < 0 || city.baseIndex >= map.cellCount()) continue;
+            const auto& vertices = vxSt[static_cast<std::size_t>(city.baseIndex)];
+            if (vertices.empty()) continue;
+            double cx = 0.0, cy = 0.0;
+            for (const auto& vertex : vertices) {
+                cx += vertex[0];
+                cy += vertex[1];
+            }
+            cx /= static_cast<double>(vertices.size());
+            cy /= static_cast<double>(vertices.size());
+            const int sx =
+                std::clamp(static_cast<int>(std::floor((cx - sxmin) * cell)), 0, tw - 1);
+            const int sy = std::clamp(static_cast<int>(std::floor(th - (cy - symin) * cell)),
+                                      0, th - 1);
+            plotPreviewDot(px, tw, th, sx, sy, cityDotSize,
+                           SDL_MapRGBA(surf->format, kCityR, kCityG, kCityB, 255));
+        }
+    }
     return surf;
 }
 

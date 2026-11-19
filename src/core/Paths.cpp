@@ -4,6 +4,8 @@
 // 归入 core 便于三者共用；仅依赖 kernel32（自动链接），不影响无头/测试。
 #include "core/Paths.h"
 
+#include <algorithm>
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -11,6 +13,7 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <filesystem>
 #include <sys/stat.h>
 #endif
 
@@ -62,6 +65,35 @@ bool ensureUserDataDirs() {
     if (!ensureDirExists(kUserDataDir)) return false;
     if (!ensureDirExists(kGeneratedMapDir)) return false;
     return ensureDirExists(kScreenshotDir);
+}
+
+std::vector<std::string> enumerateFiles(const std::string& directory,
+                                        const std::string& extension) {
+    std::vector<std::string> files;
+    if (directory.empty() || extension.empty()) return files;
+#ifdef _WIN32
+    const std::string pattern = directory + "/*" + extension;
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(pattern.c_str(), &entry);
+    if (search == INVALID_HANDLE_VALUE) return files;
+    do {
+        if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
+            files.push_back(directory + "/" + entry.cFileName);
+    } while (FindNextFileA(search, &entry) != 0);
+    FindClose(search);
+#else
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::directory_iterator it(directory, ec);
+    const fs::directory_iterator end;
+    for (; it != end && !ec; it.increment(ec)) {
+        if (!it->is_regular_file(ec) && !ec) continue;
+        if (it->path().extension() == extension)
+            files.push_back(directory + "/" + it->path().filename().string());
+    }
+#endif
+    std::sort(files.begin(), files.end());
+    return files;
 }
 
 }  // namespace lw

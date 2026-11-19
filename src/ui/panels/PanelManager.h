@@ -29,7 +29,7 @@ public:
     std::vector<Panel*> visiblePanels() const {
         std::vector<Panel*> out;
         for (const auto& p : panels_)
-            if (p->state.visible) out.push_back(p.get());
+            if (p->state.available && p->state.visible) out.push_back(p.get());
         return out;
     }
 
@@ -43,7 +43,7 @@ public:
     // 切换可见性。主面板不可隐藏（no-op）；其余面板按 v 设显隐。
     void setVisible(const std::string& id, bool v) {
         Panel* p = panel(id);
-        if (!p || p->state.mainPanel) return;
+        if (!p || p->state.mainPanel || !p->state.available) return;
         p->state.visible = v;
     }
 

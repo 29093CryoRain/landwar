@@ -129,16 +129,16 @@ TEST(Buff, InitialFactionBuffsReproduceDefinitions) {
         EXPECT_DOUBLE_EQ(m.laserLengthMult, 1.0);
     };
 
-    // 青3：全兵速 ×1.5、下海概率 ×0.666（原 speedMultAll / seaMult）。
+    // 青4：全兵速 ×1.5、下海概率 ×0.666（原 speedMultAll / seaMult）。
     {
-        const auto m = computeMods(initialFactionBuffs(cfg.factions[3]));
+        const auto m = computeMods(initialFactionBuffs(cfg.factions[4]));
         for (int t = 0; t < kArmyTypeCount; ++t)
             EXPECT_DOUBLE_EQ(m.speedMult[static_cast<size_t>(t)], 1.5);
         EXPECT_DOUBLE_EQ(m.seaChanceMult, 0.666);
     }
-    // 蓝4：开拓速 ×2、全兵反弹概率 ×0.6（原 pioneerSpeedMult / bounceMultAll）。
+    // 蓝5：开拓速 ×2、全兵反弹概率 ×0.6（原 pioneerSpeedMult / bounceMultAll）。
     {
-        const auto m = computeMods(initialFactionBuffs(cfg.factions[4]));
+        const auto m = computeMods(initialFactionBuffs(cfg.factions[5]));
         EXPECT_DOUBLE_EQ(m.speedMult[static_cast<size_t>(ArmyType::pioneer)], 2.0);
         for (int t = 0; t < kArmyTypeCount; ++t) {
             if (t != static_cast<int>(ArmyType::pioneer)) {
@@ -147,22 +147,22 @@ TEST(Buff, InitialFactionBuffsReproduceDefinitions) {
         }
         EXPECT_DOUBLE_EQ(m.bounceChanceMult, 0.6);
     }
-    // 绿5：额外激光 +2、激光寿命 ×1.5、长度 ×1.5（原 extraLaserBeams / laserDurationMult / lengthMult）。
+    // 绿6：额外激光 +2、激光寿命 ×1.5、长度 ×1.5（原 extraLaserBeams / laserDurationMult / lengthMult）。
     {
-        const auto m = computeMods(initialFactionBuffs(cfg.factions[5]));
+        const auto m = computeMods(initialFactionBuffs(cfg.factions[6]));
         EXPECT_EQ(m.laserExtraBeams, 2);
         EXPECT_DOUBLE_EQ(m.laserDurationMult, 1.5);
         EXPECT_DOUBLE_EQ(m.laserLengthMult, 1.5);
     }
     // 其余势力无修饰符 → mods 全恒等。
-    for (int id : {1, 2, 6, 7, 8})
+    for (int id : {1, 2, 3, 7, 8, 9})
         expectIdentity(computeMods(initialFactionBuffs(cfg.factions[id])));
 }
 
 TEST(Buff, FactionInitFromDefPopulatesBuffsAndMods) {
     const Config cfg = Config::loadFromJson("{}");
     Faction f;
-    f.initFromDef(cfg.factions[3], cfg);
+    f.initFromDef(cfg.factions[4], cfg);
     ASSERT_EQ(f.buffs.size(), 2u);  // 青：全兵速 + 下海概率
     EXPECT_EQ(f.buffs[0].source, "faction");
     EXPECT_DOUBLE_EQ(f.mods.speedMult[0], 1.5);
@@ -180,7 +180,7 @@ TEST(Buff, RecomputeModsAfterBuffChange) {
 }
 
 TEST(Buff, ConquerUsesFreeArmyChanceMult) {
-    // 势力8 免费兵概率 = 定义基数（0.6）× 增益乘数（0.5）→ chance 收到 0.3。
+    // 势力9 免费兵概率 = 定义基数（0.6）× 增益乘数（0.5）→ chance 收到 0.3。
     Config cfg = Config::loadFromJson("{}");
     Config::Map mcfg;
     mcfg.width = 10;
@@ -193,15 +193,15 @@ TEST(Buff, ConquerUsesFreeArmyChanceMult) {
     std::vector<Faction> factions(static_cast<size_t>(kFactionTotal));
     for (int id = 0; id < kFactionTotal; ++id)
         factions[static_cast<size_t>(id)].initFromDef(cfg.factions[static_cast<size_t>(id)], cfg);
-    factions[8].buffs.push_back({BuffType::FreeArmyChanceMult, -1, 0.5, 1, "t"});
-    factions[8].recomputeMods();
+    factions[9].buffs.push_back({BuffType::FreeArmyChanceMult, -1, 0.5, 1, "t"});
+    factions[9].recomputeMods();
 
     map.addCity(1, lwtest::cellIndex(map, 2, 2));  // (2,2) 成为城市（cid 无需引用，征服行为即验证目标）
     lwtest::atXY(map, 2, 2).belongi = 0;
     RecordingRng rng;
     std::vector<PendingSpawn> pending;
     ConquerContext ctx{map, factions, rng, pending};
-    factions[8].conquerIndex(ctx, lwtest::cellIndex(map, 2, 2));
+    factions[9].conquerIndex(ctx, lwtest::cellIndex(map, 2, 2));
     EXPECT_DOUBLE_EQ(rng.lastP, 0.3);  // 0.6 × 0.5
     ASSERT_EQ(pending.size(), 1u);
     EXPECT_EQ(pending[0].type, static_cast<int>(ArmyType::normal));
@@ -210,14 +210,14 @@ TEST(Buff, ConquerUsesFreeArmyChanceMult) {
 TEST(Buff, FreeArmyChanceKeepsDifferentUnitParams) {
     const Config cfg = Config::loadFromJson(R"({
         "factions": [{
-            "id": 8,
+            "id": 9,
             "buffs": [
                 {"type": "FreeArmyChance", "param": "laser", "magnitude": 0.2},
                 {"type": "FreeArmyChance", "param": "bomb", "magnitude": 0.3}
             ]
         }]
     })");
-    const FactionMods mods = computeMods(initialFactionBuffs(cfg.factions[8]));
+    const FactionMods mods = computeMods(initialFactionBuffs(cfg.factions[9]));
     EXPECT_DOUBLE_EQ(mods.freeArmyChanceByType[static_cast<size_t>(ArmyType::laser)], 0.2);
     EXPECT_DOUBLE_EQ(mods.freeArmyChanceByType[static_cast<size_t>(ArmyType::bomb)], 0.3);
     EXPECT_DOUBLE_EQ(mods.freeArmyChance, 0.5);
@@ -239,7 +239,7 @@ TEST(Buff, FreeArmyChanceKeepsDifferentUnitParams) {
     RecordingRng rng;
     std::vector<PendingSpawn> pending;
     ConquerContext ctx{map, factions, rng, pending};
-    factions[8].conquerIndex(ctx, lwtest::cellIndex(map, 2, 2));
+    factions[9].conquerIndex(ctx, lwtest::cellIndex(map, 2, 2));
 
     ASSERT_EQ(rng.probabilities.size(), 2u);
     EXPECT_DOUBLE_EQ(rng.probabilities[0], 0.2);

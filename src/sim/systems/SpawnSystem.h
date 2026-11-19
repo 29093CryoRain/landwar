@@ -1,6 +1,8 @@
 // SpawnSystem.h — 兵/特效实体创建（翻新计划 §2.2 / §3.3）。
 #pragma once
 
+#include <optional>
+
 #include <entt/entt.hpp>
 
 #include "core/Config.h"
@@ -15,6 +17,10 @@ class SpawnSystem {
 public:
     // 完整复刻 §2.2 出生参数（速度/大小链 + 方向轴向吸附）。返回新兵实体；超 maxArmyGuard 返回 entt::null。
     static entt::entity spawnArmy(Simulation& sim, double x, double y, int factionId, ArmyType type);
+    // 关卡预置兵：不推进常规产兵角度序列，也不计入本局产兵统计。
+    // facingRad 为空时使用势力开局方向；显式朝向只写入本兵，不改变后续自动产兵。
+    static entt::entity spawnPresetArmy(Simulation& sim, double x, double y, int factionId,
+                                        ArmyType type, std::optional<double> facingRad);
 
     // 创建 CombatEffect 实体（位置 clamp 到地图内）。Phase 4 由 CombatEffectSystem 求解。
     static entt::entity spawnCombatEffect(Simulation& sim, double x, double y, int factionId,

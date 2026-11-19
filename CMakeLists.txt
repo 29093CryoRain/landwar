@@ -92,6 +92,9 @@ endfunction()
 # 模拟核心库（纯逻辑，无渲染/平台依赖）— 无头模式与单元测试共用
 # ---------------------------------------------------------------------------
 add_library(landwar_core STATIC
+    src/campaign/Campaign.cpp
+    src/campaign/CampaignProgress.cpp
+    src/campaign/CampaignRun.cpp
     src/core/Config.cpp
     src/core/MathUtil.cpp
     src/core/Options.cpp
@@ -136,7 +139,8 @@ landwar_warnings(landwar_core)
 # ---------------------------------------------------------------------------
 add_library(landwar_editor STATIC
     src/editor/MapEditorModel.cpp
-    src/editor/RiverTrunkSolver.cpp)
+    src/editor/RiverTrunkSolver.cpp
+    src/editor/ScenarioEditorModel.cpp)
 target_include_directories(landwar_editor PUBLIC src)
 target_link_libraries(landwar_editor PUBLIC landwar_core)
 landwar_warnings(landwar_editor)
@@ -166,7 +170,10 @@ target_include_directories(convert_landmap_v3 PRIVATE src)
 target_link_libraries(convert_landmap_v3 PRIVATE landwar_core)
 landwar_warnings(convert_landmap_v3)
 
-add_executable(map_editor tools/map_editor.cpp src/ui/ImGuiSetup.cpp)
+add_executable(map_editor
+    tools/map_editor.cpp
+    src/ui/ImGuiSetup.cpp
+    src/ui/UiText.cpp)
 target_include_directories(map_editor PRIVATE src)
 target_link_libraries(map_editor PRIVATE
     landwar_editor
@@ -225,6 +232,7 @@ landwar_warnings(landwar_render)
 add_executable(landwar
     src/main.cpp
     src/app/Application.cpp
+    src/ui/CampaignScreen.cpp
     src/ui/DebugPanel.cpp
     src/ui/ImGuiSetup.cpp
     src/ui/Menu.cpp
@@ -258,6 +266,7 @@ landwar_warnings(landwar)
 add_executable(landwar_qa_building EXCLUDE_FROM_ALL
     tools/qa_building_click.cpp
     src/app/Application.cpp
+    src/ui/CampaignScreen.cpp
     src/ui/DebugPanel.cpp
     src/ui/ImGuiSetup.cpp
     src/ui/Menu.cpp
@@ -301,6 +310,8 @@ add_executable(landwar_tests
     tests/test_building.cpp
     tests/test_building_render.cpp
     tests/test_buff.cpp
+    tests/test_campaign.cpp
+    tests/test_campaign_progress.cpp
     tests/test_camera.cpp
     tests/test_capital.cpp
     tests/test_city.cpp
@@ -317,6 +328,7 @@ add_executable(landwar_tests
     tests/test_main.cpp
     tests/test_map.cpp
     tests/test_map_editor.cpp
+    tests/test_map_preview_colors.cpp
     tests/test_mapgen.cpp
     tests/test_math.cpp
     tests/test_mountain_render.cpp
@@ -331,6 +343,7 @@ add_executable(landwar_tests
     tests/test_river_render.cpp
     tests/test_river_trunk.cpp
     tests/test_rng.cpp
+    tests/test_scenario_editor.cpp
     tests/test_sim.cpp
     tests/test_snapshot.cpp
     tests/test_stats.cpp

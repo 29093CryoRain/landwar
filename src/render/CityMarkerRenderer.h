@@ -76,6 +76,11 @@ public:
     void draw(const Simulation& sim, int playerFactionId, const CityTarget* hover,
               const CityTarget* sel, const std::vector<SpawnDirection>& spawnDirections = {});
 
+    // 战役夺城目标：每个目标城一圈连续旋转的缺口环。animationSeconds 由真实时间驱动，
+    // 暂停模拟时仍旋转；绘制裁剪到地图 viewport，避免进入左侧主面板。
+    void drawCampaignObjectiveRings(const Simulation& sim, const std::vector<int>& cityAnchors,
+                                    double animationSeconds);
+
     // F5 重载配置：势力色可能变 → 重新烘焙。
     void reloadColors(const std::vector<std::array<int, 3>>& factionColors);
     void reloadSpawnArrowColors(const std::vector<std::array<int, 3>>& factionColors);

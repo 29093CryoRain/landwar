@@ -22,6 +22,32 @@ enum class ArmyType : int {
     count = 8,
 };
 
+inline const char* armyTypeName(ArmyType type) {
+    switch (type) {
+        case ArmyType::normal: return "normal";
+        case ArmyType::vanguard: return "vanguard";
+        case ArmyType::pioneer: return "pioneer";
+        case ArmyType::laser: return "laser";
+        case ArmyType::bomb: return "bomb";
+        case ArmyType::mine: return "mine";
+        case ArmyType::pistol: return "pistol";
+        case ArmyType::shotgun: return "shotgun";
+        case ArmyType::count: break;
+    }
+    return "?";
+}
+
+inline bool armyTypeFromName(const std::string& name, ArmyType& out) {
+    for (int i = 0; i < static_cast<int>(ArmyType::count); ++i) {
+        const ArmyType candidate = static_cast<ArmyType>(i);
+        if (name == armyTypeName(candidate)) {
+            out = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
 // 死亡特效（P9 行为抽象：DeathSystem 按此生成，替代硬编码 switch(type)）。
 enum class DeathEffect : int {
     none = 0,  // 无特效
@@ -239,10 +265,13 @@ inline constexpr int kCreditFromBuilding = 1;
 
 using FactionId = int;
 
+// 1 号固定保留给战役玩家势力；自由模式可选势力从 2 号开始。
+inline constexpr FactionId kCampaignPlayerFaction = 1;
+
 // 默认势力数（含中立势力 0）与默认可玩势力数。
 // 运行时实际数量由 Config::factions.size() - 1 决定；这两个常量只保留
 // 旧 API/测试的默认容量语义，不应作为游戏逻辑的循环上界。
-inline constexpr int kFactionTotal = 9;      // 旧默认值：0..8
+inline constexpr int kFactionTotal = 10;     // 内置默认定义：0..9
 inline constexpr int kPlayerFactionCount = 8; // 旧默认值：1..8
 inline constexpr int kMaxFactionCount = 64;  // JSON 势力 id 的防御上限（含中立）
 inline constexpr FactionId kNeutralFaction = 0;

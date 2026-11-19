@@ -22,7 +22,7 @@ struct PanelLayout {
     float x = 0, y = 0, w = 0, h = 0;
 };
 
-// 单个势力的出场配置（Options.factions 下标 i ↔ 势力 id i+1）。
+// 单个势力的出场配置。默认列表顺序为 2..9，显式 JSON 仍可使用任意合法势力 ID。
 struct FactionSlot {
     int factionId = 0;        // 势力定义库中的稳定 ID
     bool enabled = true;      // 旧 options.json 兼容字段；新菜单只保存已选条目
@@ -68,7 +68,9 @@ struct Options {
     // 校验：最多一个势力 aiId=1（玩家操控）。返回 false 时 *err 写原因。
     bool validate(std::string* err = nullptr) const;
 
-    // 与 Config 一致：缺键回退默认；toJson/loadFromJson 键严格对称（供单测往返）。
+    // loadFromFile 负责把无 optionsVersion 的旧 userdata 从 1..8 一次性迁移到 2..9，
+    // 移除无法与新 9 区分的旧 9，并保留 10+。
+    // loadFromJson 保持通用解析语义；toJson/loadFromJson 键严格对称（供单测往返）。
     static Options loadFromJson(const std::string& jsonText);
     static Options loadFromFile(const std::string& path);
     std::string toJson() const;

@@ -1,0 +1,15 @@
+{
+  "format": "landwar.level",
+  "version": 1,
+  "id": "ferry",
+  "name": "渡口",
+  "description": "守住西部内陆据点，借山脉与海湾拉长的接触线拖住敌军。",
+  "scenario": "test.jsonc",
+  "seed": 1730,
+  "objective": {
+    "type": "survive",
+    "durationSeconds": 360,
+    "description": "在西部据点坚持一分钟。"
+  },
+  "prerequisites": []
+}

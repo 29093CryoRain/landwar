@@ -20,6 +20,7 @@
 #include "core/GameDefs.h"
 #include "core/Random.h"
 #include "render/MapPreview.h"
+#include "ui/FactionControls.h"
 #include "ui/UiScale.h"
 #include "ui/UiText.h"
 #include "world/MapGenerator.h"
@@ -36,11 +37,6 @@ constexpr float kBaseMenuWidth = 620.0f;
 constexpr float kBaseMapSelectWidth = 800.0f;
 // 预览缩略图目标宽度（像素；实际纹理 = cell×宽 × cell×高）。
 constexpr int kPreviewW = 180;
-// 新增势力选择器的固定布局：候选项和简介各自滚动，内容数量/长度不改变外框尺寸。
-constexpr float kBaseFactionPickerWidth = 360.0f;
-constexpr float kBaseFactionListHeight = 150.0f;
-constexpr float kBaseFactionDetailHeight = 64.0f;
-
 // 文件名（去掉 data/ 前缀），用于预装图列表显示。
 const char* baseName(const std::string& path) {
     const size_t pos = path.find_last_of("/\\");
@@ -132,7 +128,7 @@ SDL_Texture* filePreview(MenuState& st, SDL_Renderer* ren, const Config& cfg,
         spdlog::warn("menu preview: load '{}' failed: {}", file, error);
         return nullptr;
     }
-    return st.previews.get(ren, key, map, kPreviewW, cfg.render.river, outW, outH);
+    return st.previews.get(ren, key, map, cfg, kPreviewW, outW, outH);
 }
 
 // 生成随机图（确定性：seed+params）并直接预览内存定义。
@@ -161,14 +157,46 @@ bool generateRandomMap(MenuState& st, const Config& cfg, SDL_Renderer* ren) {
         return false;
     }
     int tw = 0, th = 0;
-    if (!st.previews.get(ren, st.genKey, map, kPreviewW, cfg.render.river, &tw, &th)) {
+    if (!st.previews.get(ren, st.genKey, map, cfg, kPreviewW, &tw, &th)) {
         st.genError = "随机图预览渲染失败";
         return false;
     }
     return true;
 }
 
-// 主屏：地图摘要 + 选择地图入口 + 势力配置 + 开始/退出。
+void drawHomeScreen(MenuState& st, const Config& cfg, float& uiScale, MenuResult& res) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(display.x * 0.5f, display.y * 0.5f), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::max(430.0f, 520.0f * uiScale), 0.0f),
+                             ImGuiCond_Always);
+    if (!ImGui::Begin("###home", nullptr,
+                      ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+                          ImGuiWindowFlags_NoMove)) {
+        ImGui::End();
+        return;
+    }
+    const std::string title = uiText(cfg, "ui.menu_title.text");
+    const std::string campaign = uiText(cfg, "ui.menu_campaign.text");
+    const std::string freeMode = uiText(cfg, "ui.menu_free.text");
+    const std::string settings = uiText(cfg, "ui.menu_settings.text");
+    const std::string quit = uiText(cfg, "ui.menu_quit.text");
+    ImGui::TextUnformatted(title.c_str());
+    ImGui::Separator();
+    const float width = ImGui::GetContentRegionAvail().x;
+    if (ImGui::Button(campaign.c_str(), ImVec2(width, scaled(38.0f, uiScale))))
+        res.campaign = true;
+    if (ImGui::Button(freeMode.c_str(), ImVec2(width, scaled(38.0f, uiScale)))) {
+        st.screen = MenuState::Screen::Main;
+    }
+    ImGui::BeginDisabled();
+    ImGui::Button(settings.c_str(), ImVec2(width, scaled(38.0f, uiScale)));
+    ImGui::EndDisabled();
+    if (ImGui::Button(quit.c_str(), ImVec2(width, scaled(38.0f, uiScale)))) res.quit = true;
+    ImGui::End();
+}
+
+// 自由模式屏：地图摘要 + 选择地图入口 + 势力配置 + 开始/退出。
 // mapFiles 仅在二级选图屏（drawMapSelectScreen）使用，主屏不需（保留签名对称）。
 void drawMainScreen(MenuState& st, Options& options, const Config& cfg,
                     [[maybe_unused]] const std::vector<std::string>& mapFiles, float& uiScale,
@@ -211,7 +239,7 @@ void drawMainScreen(MenuState& st, Options& options, const Config& cfg,
     options.factions.erase(
         std::remove_if(options.factions.begin(), options.factions.end(),
                        [&](const FactionSlot& slot) {
-                           return !slot.enabled || slot.factionId <= 0
+                           return !slot.enabled || slot.factionId <= kCampaignPlayerFaction
                                   || slot.factionId > factionCount;
                        }),
         options.factions.end());
@@ -243,6 +271,8 @@ void drawMainScreen(MenuState& st, Options& options, const Config& cfg,
             }
             group = std::move(kept);
         }
+        std::erase_if(options.alliances,
+                      [](const std::vector<int>& group) { return group.empty(); });
     }
 
     const char* aiItems[] = {"默认AI", "玩家"};
@@ -284,75 +314,19 @@ void drawMainScreen(MenuState& st, Options& options, const Config& cfg,
     ImGui::EndChild();
 
     // ---- 列表尾部固定的添加势力条 ----
-    if (ImGui::Button("添加势力", ImVec2(-1.0f, 0.0f)))
+    static AddFactionPickerState factionPicker;
+    if (ImGui::Button("添加势力", ImVec2(-1.0f, 0.0f))) {
+        factionPicker.error.clear();
         ImGui::OpenPopup("添加势力##add-faction");
-    // 选择器保持普通弹窗行为，不遮罩主界面；候选数量和简介长度只能增加子区域的滚动内容，
-    // 不能把弹窗本身撑大。
-    ImGui::SetNextWindowSize(ImVec2(scaled(kBaseFactionPickerWidth, uiScale), 0.0f),
-                             ImGuiCond_Appearing);
-    if (ImGui::BeginPopup("添加势力##add-faction")) {
-        static int addFactionId = 0;
-        static int addAiId = 0;
-        const auto isSelected = [&](int id) {
-            return std::any_of(options.factions.begin(), options.factions.end(),
-                               [id](const FactionSlot& slot) { return slot.factionId == id; });
-        };
-        if (addFactionId <= 0 || addFactionId > factionCount || isSelected(addFactionId)) {
-            addFactionId = 0;
-            for (int id = 1; id <= factionCount; ++id)
-                if (!isSelected(id)) {
-                    addFactionId = id;
-                    break;
-                }
-        }
-        ImGui::TextUnformatted("选择势力");
-        if (ImGui::BeginChild("##available-factions",
-                              ImVec2(0.0f, scaled(kBaseFactionListHeight, uiScale)), true)) {
-            bool hasAvailable = false;
-            if (ImGui::BeginTable("##available-factions-grid", 3,
-                                  ImGuiTableFlags_SizingStretchSame |
-                                      ImGuiTableFlags_BordersInnerV)) {
-                for (int id = 1; id <= factionCount; ++id) {
-                    if (isSelected(id)) continue;
-                    hasAvailable = true;
-                    ImGui::TableNextColumn();
-                    const auto& faction = cfg.factions[static_cast<size_t>(id)];
-                    std::snprintf(buf, sizeof(buf), "##pick-faction-%d", id);
-                    if (factionNameSelectable(faction, id == addFactionId, buf))
-                        addFactionId = id;
-                }
-                ImGui::EndTable();
-            }
-            if (!hasAvailable) ImGui::TextUnformatted("没有可添加的势力");
-        }
-        ImGui::EndChild();
-
-        ImGui::Separator();
-        ImGui::TextUnformatted("势力简介");
-        if (ImGui::BeginChild("##faction-detail",
-                              ImVec2(0.0f, scaled(kBaseFactionDetailHeight, uiScale)), false)) {
-            if (addFactionId > 0) {
-                const auto& faction = cfg.factions[static_cast<size_t>(addFactionId)];
-                drawFactionName(faction);
-                if (!faction.description.empty())
-                    ImGui::TextWrapped("%s", faction.description.c_str());
-            }
-        }
-        ImGui::EndChild();
-
-        ImGui::SetNextItemWidth(aiWidth);
-        ImGui::Combo("AI", &addAiId, aiItems, 2);
-        ImGui::BeginDisabled(addFactionId <= 0);
-        const float actionWidth =
-            (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-        if (ImGui::Button("确定", ImVec2(actionWidth, 0.0f))) {
-            options.factions.push_back(FactionSlot{addFactionId, true, addAiId});
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("取消", ImVec2(actionWidth, 0.0f))) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
+    }
+    std::vector<int> selectedFactionIds;
+    selectedFactionIds.reserve(options.factions.size());
+    for (const FactionSlot& slot : options.factions) selectedFactionIds.push_back(slot.factionId);
+    AddFactionPickerResult pickedFaction;
+    if (drawAddFactionPopup(cfg, "添加势力##add-faction", selectedFactionIds, true,
+                            factionPicker, &pickedFaction, kCampaignPlayerFaction + 1)) {
+        options.factions.push_back(
+            FactionSlot{pickedFaction.factionId, true, pickedFaction.aiId});
     }
 
     ImGui::Separator();
@@ -360,61 +334,23 @@ void drawMainScreen(MenuState& st, Options& options, const Config& cfg,
     // 成员互为盟友；未加入任何联盟的势力与所有人敌对。成员只从"本局已选且未入盟"里挑。
     ImGui::TextUnformatted("联盟配置");
     ImGui::TextUnformatted("（同联盟互为盟友；未加入联盟的势力与所有人敌对）");
-    const auto factionInAlliance = [&](int id) {
-        for (const auto& group : options.alliances)
-            if (std::find(group.begin(), group.end(), id) != group.end()) return true;
-        return false;
-    };
-    ImGui::BeginChild("##alliance-list", ImVec2(0.0f, scaled(120.0f, uiScale)), true);
-    for (size_t g = 0; g < options.alliances.size();) {
-        ImGui::PushID(static_cast<int>(g));
-        auto& group = options.alliances[g];
-        std::snprintf(buf, sizeof(buf), "联盟 %zu", g + 1);
-        ImGui::TextUnformatted(buf);
-        ImGui::SameLine();
-        for (size_t m = 0; m < group.size();) {
-            ImGui::PushID(static_cast<int>(m));
-            const int fid = group[m];
-            if (fid > 0 && fid <= factionCount)
-                drawFactionName(cfg.factions[static_cast<size_t>(fid)]);
-            else
-                ImGui::TextUnformatted("?");
-            ImGui::SameLine();
-            if (ImGui::SmallButton("×##remove-member")) {
-                group.erase(group.begin() + static_cast<std::ptrdiff_t>(m));
-                ImGui::PopID();
-                continue;
-            }
-            ImGui::PopID();
-            ImGui::SameLine();
-            ++m;
-        }
-        if (ImGui::Button("添加势力##add-member")) ImGui::OpenPopup("选择联盟势力");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("移除联盟")) {
-            options.alliances.erase(options.alliances.begin() + static_cast<std::ptrdiff_t>(g));
-            ImGui::PopID();
-            continue;
-        }
-        if (ImGui::BeginPopup("选择联盟势力")) {
-            ImGui::TextUnformatted("选择势力");
-            bool any = false;
-            for (const auto& slot : options.factions) {
-                const int fid = slot.factionId;
-                if (fid <= 0 || fid > factionCount || factionInAlliance(fid)) continue;
-                any = true;
-                std::snprintf(buf, sizeof(buf), "##pick-ally-%d", fid);
-                if (factionNameSelectable(cfg.factions[static_cast<size_t>(fid)], false, buf))
-                    group.push_back(fid);
-            }
-            if (!any) ImGui::TextUnformatted("没有可加入的势力");
-            ImGui::EndPopup();
-        }
-        ImGui::PopID();
-        ++g;
+    std::vector<int> allianceParticipants;
+    allianceParticipants.reserve(options.factions.size());
+    for (const FactionSlot& slot : options.factions)
+        allianceParticipants.push_back(slot.factionId);
+    std::string allianceError;
+    drawAllianceEditor(
+        cfg, "free-mode-alliances", allianceParticipants, options.alliances,
+        [&](const std::vector<std::vector<int>>& groups) {
+            options.alliances = groups;
+            return true;
+        },
+        &allianceError);
+    if (!allianceError.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.42f, 0.32f, 1.0f));
+        ImGui::TextUnformatted(allianceError.c_str());
+        ImGui::PopStyleColor();
     }
-    ImGui::EndChild();
-    if (ImGui::Button("增加联盟", ImVec2(-1.0f, 0.0f))) options.alliances.emplace_back();
 
     ImGui::Separator();
     std::string err;
@@ -425,10 +361,13 @@ void drawMainScreen(MenuState& st, Options& options, const Config& cfg,
         ImGui::PopStyleColor();
     }
     ImGui::BeginDisabled(!valid);
-    if (ImGui::Button("开始游戏", ImVec2(scaled(kButtonWidth, uiScale), 0.0f))) res.started = true;
+    if (ImGui::Button("开始游戏", ImVec2(scaled(kButtonWidth, uiScale), 0.0f)))
+        res.freeMode = true;
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("退出", ImVec2(scaled(kButtonWidth, uiScale), 0.0f))) res.quit = true;
+    if (ImGui::Button(uiText(cfg, "ui.menu_back_home.text").c_str(),
+                      ImVec2(scaled(kButtonWidth, uiScale), 0.0f)))
+        st.screen = MenuState::Screen::Home;
     ImGui::End();
 }
 
@@ -628,8 +567,7 @@ void PreviewCache::clear() {
 }
 
 SDL_Texture* PreviewCache::get(SDL_Renderer* ren, const std::string& key, const Map& map,
-                               int previewW, const Config::Render::River& river, int* outW,
-                               int* outH) {
+                               const Config& config, int previewW, int* outW, int* outH) {
     // 命中缓存直接返回（w/h 以首次渲染为准）。
     for (auto& e : items) {
         if (e.key == key) {
@@ -640,7 +578,7 @@ SDL_Texture* PreviewCache::get(SDL_Renderer* ren, const std::string& key, const 
     }
     Entry e;
     e.key = key;
-    e.tex = render::renderMapPreview(ren, map, previewW, river);
+    e.tex = render::renderMapPreview(ren, map, previewW, config, config.render.river);
     if (!e.tex) return nullptr;
     // 预览显示尺寸 = 实际纹理尺寸（2026-08：斜周期 33336 系预览为"旋转到常规矩形"，
     // 其纹理不是按 worldWidth/Height AABB 生成的，故不再估算纵横比，直接查纹理实际像素）。
@@ -707,7 +645,9 @@ std::vector<std::string> enumerateMapFiles(const std::string& dataDir) {
 MenuResult drawMenu(MenuState& st, SDL_Renderer* ren, Options& options, const Config& cfg,
                     const std::vector<std::string>& mapFiles, float& uiScale) {
     MenuResult res;
-    if (st.screen == MenuState::Screen::MapSelect) {
+    if (st.screen == MenuState::Screen::Home) {
+        drawHomeScreen(st, cfg, uiScale, res);
+    } else if (st.screen == MenuState::Screen::MapSelect) {
         drawMapSelectScreen(st, ren, options, cfg, mapFiles, uiScale);
     } else {
         drawMainScreen(st, options, cfg, mapFiles, uiScale, res);

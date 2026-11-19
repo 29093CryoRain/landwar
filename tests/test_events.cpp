@@ -25,7 +25,7 @@ Config loadCfg() { return lwtest::loadCfg(); }
 
 // 只保留 keep 里的势力存活（其余手动置死并清城），用于统一检测用例。
 void killAllBut(Simulation& sim, std::initializer_list<int> keep) {
-    for (int id = 1; id <= kPlayerFactionCount; ++id) {
+    for (int id : sim.selectedFactionIds()) {
         if (std::find(keep.begin(), keep.end(), id) != keep.end()) continue;
         sim.faction(id).alive = false;
         sim.faction(id).cityIds.clear();
@@ -86,7 +86,7 @@ TEST(Annihilation, ZeroCitiesNoArmyNoEffectEmitsEvent) {
     EXPECT_FALSE(sim.faction(2).alive);  // 置 alive=false
     // 文案由 UI 层按结构化字段组装：时间前缀 + "势力 " + [势力名 id] + " 被灭亡"。
     const auto spans = ui::formatGameEvent(sim, events[0]);
-    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 势力 黄 被灭亡");
+    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 势力 红 被灭亡");
     EXPECT_EQ(factionSpanIds(spans), (std::vector<int>{2}));
 }
 
@@ -127,7 +127,7 @@ TEST(Annihilation, CityRemainingPreventsAnnihilation) {
 
 TEST(Annihilation, DisabledFactionNotReEmitted) {
     lw::Options opts;
-    opts.factions[1].enabled = false;  // 势力2 禁用（init 即 alive=false）
+    opts.factions.front().enabled = false;  // 势力2 禁用（init 即 alive=false）
     lw::Simulation sim(loadCfg(), 42);
     ASSERT_TRUE(sim.init(opts));
     EXPECT_FALSE(sim.faction(2).alive);
@@ -150,7 +150,7 @@ TEST(Unification, OnlyOneAliveEmitsOnce) {
     EXPECT_EQ(events[0].factionIds, (std::vector<int>{3}));
     // 结构化文案：单势力统一不出现"联盟"，势力名以 id 段表达。
     const auto spans = ui::formatGameEvent(sim, events[0]);
-    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 势力 青 统一天下");
+    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 势力 黄 统一天下");
     EXPECT_EQ(factionSpanIds(spans), (std::vector<int>{3}));
 
     // 再次检测不再发（恰一次）。
@@ -184,7 +184,7 @@ TEST(Unification, SameAllianceSurvivorsEmitAllianceWin) {
     // 全部存活成员以 id 列表携带（顺序 = selectedFactionIds_）→ 每个名字各自着色。
     EXPECT_EQ(events[0].factionIds, (std::vector<int>{2, 4}));
     const auto spans = ui::formatGameEvent(sim, events[0]);
-    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 联盟 1（黄、蓝）统一天下");
+    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 联盟 1（红、青）统一天下");
     EXPECT_EQ(factionSpanIds(spans), (std::vector<int>{2, 4}));
 
     // 恰一次。
@@ -256,7 +256,7 @@ TEST(MessageFormat, AnnihilatedUsesFactionIdSpanNotTextSearch) {
     ev.factionId = 2;
     ev.tick = 600;  // 600/60 = 10s
     const auto spans = ui::formatGameEvent(sim, ev);
-    EXPECT_EQ(flattenSpans(sim, spans), "(10s) 势力 黄 被灭亡");
+    EXPECT_EQ(flattenSpans(sim, spans), "(10s) 势力 红 被灭亡");
     EXPECT_EQ(factionSpanIds(spans), (std::vector<int>{2}));
 }
 
@@ -271,7 +271,7 @@ TEST(MessageFormat, TechAcquiredCarriesTechNameAndLevel) {
     ev.data = 0;
     ev.level = 2;
     const auto spans = ui::formatGameEvent(sim, ev);
-    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 势力 红 获得科技 " + techName + "(2级)");
+    EXPECT_EQ(flattenSpans(sim, spans), "(0s) 势力 玩家 获得科技 " + techName + "(2级)");
     EXPECT_EQ(factionSpanIds(spans), (std::vector<int>{1}));
 }
 

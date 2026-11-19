@@ -10,6 +10,8 @@
 #include <sstream>
 #include <utility>
 
+#include "campaign/Campaign.h"
+#include "campaign/CampaignRun.h"
 #include "core/Simulation.h"
 #include "core/Paths.h"
 #include "replay/Cli.h"
@@ -55,7 +57,55 @@ int runHeadless(const CliOptions& opts) {
     const std::uint32_t seed = opts.seedSet ? opts.seed : Rng::randomSeed();
 
     Simulation sim;
-    if (!opts.loadPath.empty()) {
+    if (!opts.campaignLevel.empty()) {
+        const Config config = opts.configPath.empty()
+                                  ? Config::loadFromFile(kDefaultConfigPath)
+                                  : Config::loadFromFile(opts.configPath);
+        CampaignLibrary library;
+        std::string error;
+        if (!library.load(config, kLevelDataDir, kScenarioDataDir, kMapDataDir, &error)) {
+            spdlog::error("加载关卡失败: {}", error);
+            return 1;
+        }
+        if (!library.graphError().empty()) {
+            spdlog::error("关卡前置关系无效: {}", library.graphError());
+            return 1;
+        }
+        const CampaignLevelContent* content = library.find(opts.campaignLevel);
+        if (content == nullptr) {
+            spdlog::error("未找到关卡 '{}'", opts.campaignLevel);
+            return 1;
+        }
+        CampaignRun run;
+        if (!run.start(config, *content, sim, &error)) {
+            spdlog::error("关卡启动失败: {}", error);
+            return 1;
+        }
+        for (int i = 0; i < opts.ticks && !run.completed(); ++i) run.advance(sim);
+        if (run.completed()) {
+            const CampaignOutcome& outcome = run.outcome();
+            std::cout << "[campaign] level=" << content->level.id
+                      << " result="
+                      << (outcome.kind == CampaignOutcome::Kind::Victory ? "victory"
+                                                                          : "defeat")
+                      << " tick=" << outcome.tick
+                      << " reason_code=" << campaignOutcomeReasonName(outcome.reasonCode)
+                      << " reason=" << outcome.reason << "\n";
+        } else {
+            std::cout << "[campaign] level=" << content->level.id
+                      << " result=unfinished tick=" << sim.tickCount()
+                      << " progress=" << campaignObjectiveProgress(sim, run) << "\n";
+        }
+        if (opts.summary) std::cout << formatSummary(sim, content->level.seed);
+        if (!opts.savePath.empty()) {
+            if (!Snapshot::saveToFile(sim, opts.savePath, &error)) {
+                spdlog::error("save failed: {}", error);
+                return 1;
+            }
+        }
+        std::cout.flush();
+        return 0;
+    } else if (!opts.loadPath.empty()) {
         std::string err;
         if (!Snapshot::loadFromFile(sim, opts.loadPath, &err)) {
             spdlog::error("load failed: {}", err);

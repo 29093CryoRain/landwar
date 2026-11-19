@@ -10,6 +10,7 @@
 #include "core/GameDefs.h"
 #include "core/Simulation.h"
 #include "render/RendererUtil.h"
+#include "world/Map.h"
 
 namespace lw::render {
 
@@ -150,6 +151,99 @@ void CityMarkerRenderer::draw(const Simulation& sim, int playerFactionId, const 
                 static_cast<double>(tick) * rotSpeed, alpha);
     }
     drawSpawnDirections(spawnDirections, sim.config().render.city.spawnArrow.areaDivisor);
+}
+
+void CityMarkerRenderer::drawCampaignObjectiveRings(
+    const Simulation& sim, const std::vector<int>& cityAnchors, double animationSeconds) {
+    if (ren_ == nullptr || cityAnchors.empty()) return;
+    const auto& map = sim.map();
+    const double cellPx = cam_.cellPx();
+    const double margin =
+        std::max(0.5, sim.config().render.player.markerRingMargin);
+    const double alpha = std::clamp(sim.config().render.player.markerAlpha, 0.65, 1.0);
+    const SDL_Color outline{12, 12, 14, static_cast<Uint8>(std::lround(255.0 * alpha))};
+    const SDL_Color bright{255, 190, 48, static_cast<Uint8>(std::lround(255.0 * alpha))};
+    constexpr double kTwoPi = 6.28318530717958647692;
+    constexpr double kGapRadians = 1.08;  // 约 62° 缺口
+    const double startAngle = animationSeconds * 1.65 + kGapRadians * 0.5;
+
+    SDL_Rect previousClip{};
+    const bool hadClip = SDL_RenderIsClipEnabled(ren_) == SDL_TRUE;
+    if (hadClip) SDL_RenderGetClipRect(ren_, &previousClip);
+    const SDL_Rect viewport{cam_.viewportX(), cam_.viewportY(), cam_.viewportWidth(),
+                            cam_.viewportHeight()};
+    SDL_RenderSetClipRect(ren_, &viewport);
+
+    const auto drawArc = [&](double cx, double cy, double radius, double thickness,
+                             const SDL_Color& color, int segments) {
+        const double inner = std::max(1.0, radius - thickness * 0.5);
+        const double outer = radius + thickness * 0.5;
+        std::vector<SDL_Vertex> vertices;
+        vertices.reserve(static_cast<std::size_t>(segments) * 6);
+        const auto vertex = [&](double angle, double r) {
+            SDL_Vertex v{};
+            v.position = {static_cast<float>(cx + std::cos(angle) * r),
+                          static_cast<float>(cy + std::sin(angle) * r)};
+            v.color = color;
+            return v;
+        };
+        for (int i = 0; i < segments; ++i) {
+            const double a0 =
+                startAngle + (kTwoPi - kGapRadians) * static_cast<double>(i) / segments;
+            const double a1 =
+                startAngle + (kTwoPi - kGapRadians) * static_cast<double>(i + 1) / segments;
+            const SDL_Vertex in0 = vertex(a0, inner);
+            const SDL_Vertex out0 = vertex(a0, outer);
+            const SDL_Vertex in1 = vertex(a1, inner);
+            const SDL_Vertex out1 = vertex(a1, outer);
+            vertices.push_back(in0);
+            vertices.push_back(out0);
+            vertices.push_back(out1);
+            vertices.push_back(in0);
+            vertices.push_back(out1);
+            vertices.push_back(in1);
+        }
+        SDL_RenderGeometry(ren_, nullptr, vertices.data(), static_cast<int>(vertices.size()),
+                           nullptr, 0);
+    };
+
+    Renderer renderer(ren_);
+    for (int anchor : cityAnchors) {
+        const auto city = std::find_if(
+            map.cities().begin(), map.cities().end(),
+            [&](const City& value) { return value.baseIndex == anchor; });
+        if (city == map.cities().end()) continue;
+        const double cx = cam_.toScreenX(city->centerX());
+        const double cy = cam_.toScreenY(city->centerY());
+        const double radiusWorld =
+            (static_cast<double>(std::max(city->w, city->h)) + margin) * 0.5;
+        const double radius = radiusWorld * cellPx;
+        if (cx + radius + 12.0 < static_cast<double>(viewport.x)
+            || cx - radius - 12.0 > static_cast<double>(viewport.x + viewport.w)
+            || cy + radius + 12.0 < static_cast<double>(viewport.y)
+            || cy - radius - 12.0 > static_cast<double>(viewport.y + viewport.h)) {
+            continue;
+        }
+
+        const double thickness = std::clamp(radius * 0.16, 4.0, 14.0);
+        const double outlineWidth = std::max(2.0, thickness * 0.42);
+        const int segments =
+            std::max(24, std::min(96, static_cast<int>(std::ceil(radius * 1.5))));
+        drawArc(cx, cy, radius, thickness + outlineWidth * 2.0, outline, segments);
+        drawArc(cx, cy, radius, thickness, bright, segments);
+        const double endB = startAngle + kTwoPi - kGapRadians;
+        renderer.fillDiscF(cx + std::cos(startAngle) * radius,
+                           cy + std::sin(startAngle) * radius,
+                           (thickness + outlineWidth * 2.0) * 0.5, outline);
+        renderer.fillDiscF(cx + std::cos(startAngle) * radius,
+                           cy + std::sin(startAngle) * radius, thickness * 0.5, bright);
+        renderer.fillDiscF(cx + std::cos(endB) * radius, cy + std::sin(endB) * radius,
+                           (thickness + outlineWidth * 2.0) * 0.5, outline);
+        renderer.fillDiscF(cx + std::cos(endB) * radius, cy + std::sin(endB) * radius,
+                           thickness * 0.5, bright);
+    }
+
+    SDL_RenderSetClipRect(ren_, hadClip ? &previousClip : nullptr);
 }
 
 void CityMarkerRenderer::drawSpawnDirections(const std::vector<SpawnDirection>& arrows,

@@ -36,7 +36,7 @@ int addOwnedCity(Simulation& sim, int fid, int level, int baseX, int baseY,
 TEST(Capital, LostThenAiDesignatesAndRelocatesAtExpiry) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 1, 10, 10, /*lastCaptured=*/50);
     const int c2 = addOwnedCity(sim, 1, 1, 20, 20, /*lastCaptured=*/200);
@@ -63,7 +63,7 @@ TEST(Capital, LostThenAiDesignatesAndRelocatesAtExpiry) {
 TEST(Capital, ChangeDesignationDuringWindow) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 1, 10, 10);
     const int c2 = addOwnedCity(sim, 1, 1, 20, 20);
@@ -110,7 +110,7 @@ TEST(Capital, PlayerDesignateAfterWindowExpiryRelocatesImmediately) {
 TEST(Capital, DesignatedCapturedReDesignatesWithoutResettingTimer) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 1, 10, 10, /*lastCaptured=*/50);
     const int c2 = addOwnedCity(sim, 1, 1, 20, 20, /*lastCaptured=*/200);
@@ -130,7 +130,7 @@ TEST(Capital, DesignatedCapturedReDesignatesWithoutResettingTimer) {
 TEST(Capital, HasCapitalCannotDesignateAndNoAction) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 1, 10, 10);
     const int c2 = addOwnedCity(sim, 1, 1, 20, 20);
@@ -149,7 +149,7 @@ TEST(Capital, HasCapitalCannotDesignateAndNoAction) {
 TEST(Capital, CapitalLostDetectedAndEmitsEvent) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int c1 = addOwnedCity(sim, 1, 1, 10, 10);
     f.cityIds = {c1};
@@ -175,7 +175,7 @@ TEST(Capital, CapitalLostDetectedAndEmitsEvent) {
 TEST(Capital, RecapturedOldCapitalCanBeDesignatedAgain) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int cOld = addOwnedCity(sim, 1, 1, 10, 10, /*lastCaptured=*/0);
     const int cOther = addOwnedCity(sim, 1, 1, 20, 20, /*lastCaptured=*/500);
@@ -199,7 +199,7 @@ TEST(Capital, RecapturedOldCapitalCanBeDesignatedAgain) {
 TEST(Capital, AiPicksLeastRecentlyCapturedCityTieBreaksSmallerId) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int cSmall = addOwnedCity(sim, 1, 1, 10, 10, /*lastCaptured=*/50);
     const int cBig = addOwnedCity(sim, 1, 1, 20, 20, /*lastCaptured=*/50);   // 并列 → 取 id 小者
@@ -218,7 +218,7 @@ TEST(Capital, EconomyCapitalIncomeAddsFlatBonusOnly) {
     Config cfg = baseCfg();
     cfg.economy.capitalBase = 5.0;  // 加成 = 直接加一个数值（非乘数；用户定夺）
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = sim.faction(1);
     const int cap = addOwnedCity(sim, 1, 4, 10, 10);   // 正式首都（级4）
     const int other = addOwnedCity(sim, 1, 1, 20, 20); // 普通城（级1）
@@ -248,7 +248,7 @@ TEST(Capital, EveryFactionOwnsItsCapitalAfterInit) {
     for (std::uint32_t seed = 0; seed < 64; ++seed) {
         Simulation sim(baseCfg(), seed);
         ASSERT_TRUE(sim.init()) << "seed " << seed;
-        for (int fid = 1; fid <= kPlayerFactionCount; ++fid) {
+        for (int fid : sim.selectedFactionIds()) {
             const auto& f = sim.faction(fid);
             if (!f.alive) continue;
             EXPECT_GE(f.cityCount, 1) << "seed " << seed << " faction " << fid;
@@ -263,7 +263,7 @@ TEST(Capital, EveryFactionOwnsItsCapitalAfterInit) {
 // ---- 快照往返（CapitalState）----
 TEST(Capital, CapitalStateSnapshotRoundTrip) {
     Simulation a(baseCfg(), 42);
-    ASSERT_TRUE(a.init());
+    ASSERT_TRUE(a.init(lwtest::optionsWithCampaignPlayer()));
     auto& f = a.faction(1);
     f.capitalState.capitalCityId = 3;
     f.capitalState.designatedCityId = 7;

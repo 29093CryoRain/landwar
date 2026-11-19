@@ -17,6 +17,9 @@
 #include <SDL.h>
 
 #include "app/InputManager.h"
+#include "campaign/Campaign.h"
+#include "campaign/CampaignProgress.h"
+#include "campaign/CampaignRun.h"
 #include "core/GameDefs.h"
 #include "core/MathUtil.h"
 #include "core/Options.h"
@@ -32,6 +35,7 @@
 #include "render/ProjectileRenderer.h"
 #include "render/SpriteSheet.h"
 #include "ui/DebugPanel.h"             // 主面板（P3：固定左侧、不可移动/隐藏）
+#include "ui/CampaignScreen.h"
 #include "ui/panels/MessagePanel.h"     // 消息面板占位壳（P4 填充真实内容）
 #include "ui/panels/PanelManager.h"     // 多面板管理器（P3）
 
@@ -138,6 +142,11 @@ private:
     // 由 renderFrame 强制暂停并在选后恢复。
     void drawTechResearchModal(ui::UiRequests& req);
     void drawExitConfirmModal(ui::UiControls& ctrl);
+    void drawCampaignResultModal();
+    void locateNextCampaignObjective();
+    bool advanceSimulationTick();
+    bool startCampaignAttempt(const std::string& levelId, std::string* error = nullptr);
+    void applyCampaignResult();
 
     // P1 菜单阶段：
     bool runMenu();           // 菜单循环；返回是否点「开始游戏」
@@ -205,6 +214,8 @@ private:
     double lastMouseWorldY_ = 0.0;
     ui::PanelManager panels_;    // 面板管理器（P3：主面板 + 可移动面板）
     ui::MessagePanel* messagePanel_ = nullptr;  // 消息面板（P4；PanelManager 持有，仅存指针）
+    ui::CampaignObjectivePanel* campaignObjectivePanel_ = nullptr;
+    int campaignObjectiveLocateIndex_ = 0;
 
     std::uint32_t seed_ = 42;          // 模拟种子（主种子，F5 重载用）
     std::optional<std::uint32_t> cliMapSeed_;  // P6：CLI --map-seed 覆盖（地图种子）
@@ -233,6 +244,22 @@ private:
     bool stepPending_ = false;  // 步进（F6/面板按钮）：暂停状态下推进一帧，见 run()
     bool exitConfirm_ = false;  // ESC 后显示退出确认面板
     bool returnToMenu_ = false; // 确认退出后结束当前游戏循环
+    bool returnToCampaignSelect_ = false;  // 关卡局内返回选关
+    bool campaignMenuRequested_ = false;
+    bool campaignMode_ = false;
+    bool campaignLibraryLoaded_ = false;
+    bool campaignProgressLoaded_ = false;
+    std::string campaignLevelId_;
+    std::string campaignLoadError_;
+    CampaignLibrary campaignLibrary_;
+    campaign::CampaignProgress campaignProgress_{kDefaultCampaignProgressPath};
+    CampaignRun campaignRun_;
+    ui::CampaignScreenState campaignScreen_;
+    bool campaignRetryRequested_ = false;
+    bool campaignContinueRequested_ = false;
+    bool campaignReturnRequested_ = false;
+    bool campaignVictoryPersisted_ = false;
+    std::string campaignPersistError_;
     float uiScale_ = 2.0f; // UI 缩放（FontGlobalScale + 面板宽度；默认 2.0，2026-08-03 用户定夺）
     bool quit_ = false;
     int screenshotCounter_ = 0;

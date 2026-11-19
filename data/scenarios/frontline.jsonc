@@ -1,0 +1,30 @@
+{
+  "format": "landwar.scenario",
+  "version": 1,
+  "map": "edited8.landmap",
+  "mapFingerprint": "15c914772006d071",
+  "factions": [
+    {
+      "id": 1,
+      "cells": [5841, 5843, 5845, 5847],
+      "capital": 5841,
+      "economy": 120
+    },
+    {
+      "id": 3,
+      "cells": [5919, 8009, 8011, 8013, 8015],
+      "capital": 8009,
+      "economy": 80
+    }
+  ],
+  "alliances": [],
+  "units": [
+    { "faction": 1, "type": "vanguard", "cell": 5843 },
+    { "faction": 1, "type": "normal", "cell": 5841 },
+    { "faction": 1, "type": "normal", "cell": 5847 },
+    { "faction": 3, "type": "vanguard", "cell": 8009 },
+    { "faction": 3, "type": "normal", "cell": 8011 },
+    { "faction": 3, "type": "normal", "cell": 8013 },
+    { "faction": 3, "type": "normal", "cell": 5919 }
+  ]
+}

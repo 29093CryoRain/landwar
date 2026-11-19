@@ -13,7 +13,8 @@ namespace lw {
 std::string cliUsage() {
     return "usage: landwar [--headless] [--replay [SEED]] [--seed N] [--ticks N] [--speed X]\n"
            "              [--config PATH] [--map PATH] [--save PATH] [--load PATH] [--summary]\n"
-            "              [--screenshot PATH] [--map-seed N] [--tiling T] [--validate-config]\n"
+            "              [--screenshot PATH] [--map-seed N] [--tiling T] [--level ID]\n"
+            "              [--validate-config]\n"
             "\n"
             "  --headless      无头运行（不创建窗口）\n"
             "  --replay [SEED] 回放：等价于 --headless --seed SEED 重跑（模拟完全确定）\n"
@@ -25,6 +26,7 @@ std::string cliUsage() {
              "  --map PATH      覆盖 native .landmap 地图文件\n"
             "  --save PATH     运行结束写存档快照\n"
             "  --load PATH     从存档继续（存档自带 config/map/rng，忽略 --seed/--config/--map）\n"
+            "  --level ID      无头运行 data/levels 中的指定关卡，并在首个结算 tick 停止\n"
              "  --summary       终局按势力打印 land/city/army/经济 与 state_hash\n"
              "  --validate-config  校验 --config 指定的配置及同目录分片后退出\n"
             "  --screenshot PATH  窗口模式：跑到 tick=--ticks 时截图保存到 PATH 并退出（QA 钩子）\n"
@@ -112,6 +114,9 @@ CliOptions parseCli(int argc, char* argv[]) {
             explicitSim = true;
         } else if (a == "--load") {
             o.loadPath = takeValue(i, a);
+            explicitSim = true;
+        } else if (a == "--level") {
+            o.campaignLevel = takeValue(i, a);
             explicitSim = true;
         } else if (a == "--summary") {
             o.summary = true;

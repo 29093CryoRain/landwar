@@ -24,7 +24,9 @@ TEST(Simulation, InitBuildsFactionsAndConquersCapitals) {
     const auto& factions = sim.factions();
     ASSERT_EQ(factions.size(), sim.config().factions.size());
     EXPECT_FALSE(factions[0].alive);
-    for (int id = 1; id <= sim.map().capitalCount(); ++id) {
+    EXPECT_FALSE(factions[lw::kCampaignPlayerFaction].alive);
+    ASSERT_EQ(sim.selectedFactionIds().size(), static_cast<std::size_t>(sim.map().capitalCount()));
+    for (int id : sim.selectedFactionIds()) {
         const auto& f = factions[static_cast<size_t>(id)];
         EXPECT_TRUE(f.alive) << "faction " << id;
         EXPECT_EQ(f.cityCount, 1) << "faction " << id << " 恰持一个首都";
@@ -39,8 +41,8 @@ TEST(Simulation, InitBuildsFactionsAndConquersCapitals) {
         const int x = sim.map().capitalX(i);
         const int y = sim.map().capitalY(i);
         const int owner = lwtest::atXY(sim.map(), x, y).belongi;
-        EXPECT_GE(owner, 1);
-        EXPECT_LE(owner, sim.map().capitalCount());
+        EXPECT_NE(std::find(sim.selectedFactionIds().begin(), sim.selectedFactionIds().end(), owner),
+                  sim.selectedFactionIds().end());
         capitals.emplace_back(x, y);
     }
     std::sort(capitals.begin(), capitals.end());

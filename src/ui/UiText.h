@@ -10,6 +10,7 @@
 
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <imgui.h>
@@ -18,6 +19,10 @@
 #include "core/Simulation.h"
 
 namespace lw::ui {
+
+// 固定界面文案（texts: ui.<name>.text）。缺失时返回完整 key（玩家可直接看到，
+// 便于发现漏项），并只告警一次；调用点集中，不在各面板写静默兜底。
+std::string uiText(const Config& config, std::string_view key);
 
 // array<int,3>（势力色等 0-255）→ ImVec4。
 inline ImVec4 rgbToImVec4(const std::array<int, 3>& rgb, float a = 1.0f) {

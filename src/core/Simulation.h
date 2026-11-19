@@ -19,6 +19,7 @@
 #include "sim/SpatialHash.h"
 #include "sim/Statistics.h"
 #include "sim/components.h"
+#include "campaign/Campaign.h"
 #include "world/Faction.h"
 #include "world/Map.h"
 
@@ -46,6 +47,15 @@ struct GameEvent {
     std::vector<int> factionIds;  // Unification：全部存活成员（含 factionId，确定性顺序）
     std::string literal;          // 仅 Custom：原样展示文本
     std::uint64_t tick = 0;       // 产生时的逻辑帧
+};
+
+// 正式统一判定结果（与 Unification 事件共用同一实现）。仅在当前存活态满足
+// “仅一方存活”或“所有存活方同属一个有效联盟”时 achieved=true。
+struct SimulationUnificationResult {
+    bool achieved = false;
+    int factionId = 0;
+    int allianceId = -1;
+    std::vector<int> factionIds;
 };
 
 // 玩家产兵意图（P2）：外部输入，不消耗 Rng、不进快照。
@@ -144,6 +154,11 @@ public:
     // （init 阶段 conquer 的 freeArmyEnabled=false，不消耗 Rng），确定性键 = (seed, config, map, options)。
     bool init(const Options& options);
 
+    // 从关卡初始局势直接安装底图、领土、城市、首都、经济、科技与预置兵。
+    // playerFaction 对应 aiId=1，其余参战势力使用默认 AI。整个过程不触发开局战役奖励，
+    // 不推进常规产兵角度序列，也不消耗模拟主 RNG。
+    bool initScenario(int playerFaction, const ScenarioDefinition& scenario);
+
     // Inject a generated native definition before init.
     void setMapDefinition(MapDefinition definition) { mapDefinition_ = std::move(definition); }
 
@@ -241,6 +256,9 @@ public:
     // 统一：alive 势力数 == 1，或剩余 alive 势力同属一个联盟（allianceId 非负且一致）
     // → 恰一次 Unification（文案为"势力 X 统一天下"或"联盟 N（A、B）统一天下"）。
     void detectAnnihilationAndUnification();
+    // 当前存活态的统一结果。detectAnnihilationAndUnification 与关卡目标共用此判定，
+    // 不改变状态、不消耗 Rng。
+    SimulationUnificationResult unificationResult() const;
     // 该势力当前活兵数 / 特效数（灭亡判定用；registry 视图统计，不消耗 Rng）。
     int countArmies(int factionId) const;
     int countEffects(int factionId) const;
@@ -251,7 +269,9 @@ public:
 
 private:
     void initFactions();
+    bool initScenarioInPlace(int playerFaction, const ScenarioDefinition& scenario);
     void initializeSpawnAngles();
+    void initializeSpawnAngles(Rng& rng);
     void processPendingSpawns();
 
     Config config_;

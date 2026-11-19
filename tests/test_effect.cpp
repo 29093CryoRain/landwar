@@ -1,5 +1,5 @@
 // test_effect.cpp — 特效系统单测（翻新计划 §2.6 / Phase 4）。
-// 爆炸征服/击杀/消亡、地雷引爆/超时（含紫7 大半径）、激光击杀/遇敌领土停止/绿5 加长；
+// 爆炸征服/击杀/消亡、地雷引爆/超时（含紫8 大半径）、激光击杀/遇敌领土停止/绿6 加长；
 // 2000 tick 无头冒烟 + 确定性。
 // 测试手法：真实 init 后清空兵实体 + 铺可控陆地，再手动放特效与目标兵（确定性）。
 #include <gtest/gtest.h>
@@ -197,9 +197,9 @@ TEST(Effect, PurpleMineTimeoutUsesTriggerRadius) {
     clearToLand(sim, 0);
     clearArmies(sim);
 
-    placeEffect(sim, 10.5, 10.5, 7, CombatEffectType::mine, 0.0);
+    placeEffect(sim, 10.5, 10.5, 8, CombatEffectType::mine, 0.0);
     sim.tick();
-    sim.tick();  // 紫7 超时爆炸半径统一为引爆半径 = 1.43（2026-08；原版 1.95）
+    sim.tick();  // 紫8 超时爆炸半径统一为引爆半径（数据配置含地雷增益）
     ASSERT_EQ(countEffects(sim, CombatEffectType::bomb), 1);
     for (auto e : sim.registry().view<comp::CombatEffectTypeId>()) {
         if (sim.registry().get<comp::CombatEffectTypeId>(e).type == CombatEffectType::bomb) {
@@ -268,11 +268,11 @@ TEST(Effect, GreenLaserLongerThanNormal) {
     cfg.effect.laser.extendPerTick = 100;
     Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
-    clearToLand(sim, 5);  // 激光只穿过自己势力（5）的陆地
+    clearToLand(sim, 6);  // 激光只穿过自己势力（6）的陆地
     clearArmies(sim);
 
-    // 绿5 激光长 45（×1.5）：够到 44.5 处敌兵。
-    placeEffect(sim, 10.5, 10.5, 5, CombatEffectType::laser, 0.0);
+    // 绿6 激光长 45（×1.5）：够到 44.5 处敌兵。
+    placeEffect(sim, 10.5, 10.5, 6, CombatEffectType::laser, 0.0);
     auto enemy = SpawnSystem::spawnArmy(sim, 44.5, 10.5, 2, ArmyType::normal);
     ASSERT_TRUE(enemy != entt::null);
     sim.tick();
@@ -339,7 +339,8 @@ TEST(Effect, Headless2000TicksDeterministic) {
             auto ev = sim.registry().view<comp::CombatEffectTypeId>();
             maxEffects = std::max(maxEffects, static_cast<int>(std::distance(ev.begin(), ev.end())));
         }
-        for (int id = 1; id <= 8; ++id) s.land += sim.factions()[static_cast<size_t>(id)].landCount;
+        for (int id = 1; id < static_cast<int>(sim.factions().size()); ++id)
+            s.land += sim.factions()[static_cast<size_t>(id)].landCount;
         s.alive = 0;
         for (auto e : sim.registry().view<comp::Position, comp::Collider>())
             if (!sim.registry().all_of<comp::Dead>(e)) ++s.alive;

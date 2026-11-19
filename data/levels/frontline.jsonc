@@ -1,0 +1,19 @@
+{
+  "format": "landwar.level",
+  "version": 1,
+  "id": "frontline",
+  "name": "前线",
+  "description": "从西部陆地据点出发，夺取同一陆块内的黄军前沿据点。",
+  "scenario": "frontline.jsonc",
+  "seed": 1729,
+  "objective": {
+    "type": "captureCity",
+    "cityAnchor": 5919,
+    "timeLimitSeconds": 240,
+    "description": "在四分钟内夺取近岸黄军前沿据点。"
+  },
+  "npcTechOrder": {
+    "3": ["throttle_normal", "throttle_vanguard"]
+  },
+  "prerequisites": []
+}

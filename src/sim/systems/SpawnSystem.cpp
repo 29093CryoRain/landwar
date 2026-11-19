@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <optional>
 
 #include "core/MathUtil.h"
 #include "core/Simulation.h"
@@ -10,8 +11,10 @@
 
 namespace lw {
 
-entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int factionId,
-                                    ArmyType type) {
+namespace {
+
+entt::entity spawnArmyImpl(Simulation& sim, double x, double y, int factionId, ArmyType type,
+                           std::optional<double> presetFacing, bool productionSequence) {
     auto& reg = sim.registry();
     const auto& cfg = sim.config();
     // maxArmyGuard 仅防跑飞保险（原版固定池满返回哨兵；新版无硬上限）。
@@ -22,16 +25,18 @@ entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int fac
 
     entt::entity e = sim.createEntity();  // 单调 id（快照读档后 id 分配确定）
 
-    // 产兵方向：每个势力首次产兵随机一次，之后沿逆时针方向固定步长递增。
-    // spawnAngle 始终保存下一次产兵角；同一入口也覆盖势力8免费兵。
     Faction& faction = sim.faction(factionId);
-    double angle = faction.spawnAngle;
-    if (!faction.spawnAngleSet) {
-        angle = math::getRandomAngle(sim.rng());
-        faction.spawnAngleSet = true;
+    double angle = presetFacing.value_or(faction.spawnAngle);
+    if (productionSequence) {
+        // 产兵方向：每个势力首次产兵随机一次，之后沿逆时针方向固定步长递增。
+        // spawnAngle 始终保存下一次产兵角；同一入口也覆盖势力8免费兵。
+        if (!faction.spawnAngleSet) {
+            angle = math::getRandomAngle(sim.rng());
+            faction.spawnAngleSet = true;
+        }
+        faction.spawnAngle = std::fmod(angle + cfg.army.spawnAngleStep, 2.0 * kPi);
+        if (faction.spawnAngle < 0.0) faction.spawnAngle += 2.0 * kPi;
     }
-    faction.spawnAngle = std::fmod(angle + cfg.army.spawnAngleStep, 2.0 * kPi);
-    if (faction.spawnAngle < 0.0) faction.spawnAngle += 2.0 * kPi;
 
     // 速度链（§2.2）：base × 势力速度增益（P7 改读 mods，含原 speedMultAll/pioneerSpeedMult）
     // × 类型乘数。基线 mods.speedMult=1.0 → ×1.0 恒等，行为不变。
@@ -65,8 +70,21 @@ entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int fac
     reg.emplace<comp::Behavior>(e, comp::Behavior{udef.deathEffect, weapon.periodic,
                                                   weapon.periodTicks, 0});
     // P11：产兵统计（含势力8 免费兵——spawnArmy 是唯一产兵路径）。
-    sim.stats().recordProduced(factionId, static_cast<int>(type));
+    if (productionSequence) sim.stats().recordProduced(factionId, static_cast<int>(type));
     return e;
+}
+
+}  // namespace
+
+entt::entity SpawnSystem::spawnArmy(Simulation& sim, double x, double y, int factionId,
+                                    ArmyType type) {
+    return spawnArmyImpl(sim, x, y, factionId, type, std::nullopt, true);
+}
+
+entt::entity SpawnSystem::spawnPresetArmy(Simulation& sim, double x, double y, int factionId,
+                                          ArmyType type,
+                                          std::optional<double> facingRad) {
+    return spawnArmyImpl(sim, x, y, factionId, type, facingRad, false);
 }
 
 entt::entity SpawnSystem::spawnProjectile(Simulation& sim, double x, double y, int factionId,

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$SourceDir = "",
     [string]$BuildDir = "",
@@ -65,6 +65,7 @@ Copy-RequiredFile "LICENSE"
 Copy-RequiredFile "THIRD_PARTY.md"
 Copy-RequiredFile "ASSET-LICENSES.md"
 Copy-RequiredFile "CHANGELOG.md"
+Copy-RequiredFile "运行说明.md"
 Copy-RequiredFile "地图编辑器说明.md"
 
 $configFiles = @(
@@ -84,7 +85,29 @@ New-Item -ItemType Directory -Path $defaultDir -Force | Out-Null
 foreach ($file in $configFiles) {
     Copy-Item -LiteralPath (Join-Path $data $file) -Destination (Join-Path $defaultDir $file) -Force
 }
-New-Item -ItemType Directory -Path (Join-Path $OutputDir "data\maps") -Force | Out-Null
+foreach ($entry in @(@{ Dir = "maps"; Filter = "*.landmap" },
+                      @{ Dir = "scenarios"; Filter = "*.jsonc" },
+                      @{ Dir = "levels"; Filter = "*.jsonc" })) {
+    $contentDir = Join-Path $data $entry.Dir
+    New-Item -ItemType Directory -Path (Join-Path $OutputDir (Join-Path "data" $entry.Dir)) -Force | Out-Null
+    foreach ($file in Get-ChildItem -LiteralPath $contentDir -Filter $entry.Filter -File -Recurse) {
+        Copy-RequiredFile $file.FullName.Substring($SourceDir.Length + 1)
+        if ($entry.Dir -eq "levels") {
+            # 保留字符串字面量，移除 PowerShell 5.1 的 JSON 解析器不接受的注释。
+            $jsonc = [IO.File]::ReadAllText($file.FullName)
+            $json = [regex]::Replace($jsonc, '("(?:\\.|[^"\\])*")|//[^\r\n]*|/\*[\s\S]*?\*/', '$1')
+            $cover = ($json | ConvertFrom-Json).cover
+            if ($cover) {
+                $coverPath = [IO.Path]::GetFullPath((Join-Path $data $cover))
+                if ([IO.Path]::IsPathRooted($cover) -or
+                    -not $coverPath.StartsWith($data + "\", [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Level cover outside data directory: $($file.FullName) -> $cover"
+                }
+                Copy-RequiredFile $coverPath.Substring($SourceDir.Length + 1)
+            }
+        }
+    }
+}
 $schemaFiles = @(
     "config.schema.json", "render.schema.json", "techs.schema.json", "factions.schema.json",
     "weapons.schema.json", "buildings.schema.json", "units.schema.json", "texts.schema.json",
@@ -159,11 +182,13 @@ if ($Verify) {
         $configExit = $LASTEXITCODE
         & .\landwar.exe --headless --seed 42 --ticks 100 --summary
         $headlessExit = $LASTEXITCODE
+        & .\landwar.exe --headless --level frontline --ticks 1 --summary
+        $campaignExit = $LASTEXITCODE
         $probe = Join-Path $OutputDir "userdata\write-probe.tmp"
         [System.IO.File]::WriteAllText($probe, "ok")
         Remove-Item -LiteralPath $probe -Force
-        if ($configExit -ne 0 -or $headlessExit -ne 0) {
-            throw "Release verification failed: config=$configExit headless=$headlessExit"
+        if ($configExit -ne 0 -or $headlessExit -ne 0 -or $campaignExit -ne 0) {
+            throw "Release verification failed: config=$configExit headless=$headlessExit campaign=$campaignExit"
         }
     } finally {
         Pop-Location

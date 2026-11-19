@@ -1,0 +1,19 @@
+{
+  "format": "landwar.level",
+  "version": 1,
+  "id": "decisive_battle",
+  "name": "决战",
+  "description": "与南线友军协同作战，在限定时间内歼灭中部黄军。",
+  "scenario": "rendezvous.jsonc",
+  "seed": 1732,
+  "objective": {
+    "type": "eliminate",
+    "targetFaction": 3,
+    "timeLimitSeconds": 420,
+    "description": "在七分钟内消灭中部黄军。"
+  },
+  "npcTechOrder": {
+    "3": ["throttle_normal", "throttle_vanguard", "throttle_pioneer"]
+  },
+  "prerequisites": ["rendezvous"]
+}

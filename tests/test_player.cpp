@@ -56,7 +56,7 @@ void setupPlayer(Simulation& sim, double economy) {
 
 TEST(Player, NoIntentProducesNothing) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     setupPlayer(sim, 100.0);
     sim.setPlayerIntent(PlayerIntent{});  // active=false
@@ -67,7 +67,7 @@ TEST(Player, NoIntentProducesNothing) {
 
 TEST(Player, MissingTypeOrCityProducesNothing) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     setupPlayer(sim, 100.0);
     PlayerIntent intent;
@@ -92,7 +92,7 @@ TEST(Player, MissingTypeOrCityProducesNothing) {
 
 TEST(Player, SelectsTypeAndCityOnly) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     setupPlayer(sim, 5.0);
     PlayerIntent intent;
@@ -115,7 +115,7 @@ TEST(Player, SelectsTypeAndCityOnly) {
 
 TEST(Player, StopsWhenEconomyInsufficient) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     setupPlayer(sim, 2.0);
     auto& f = sim.faction(1);
@@ -135,7 +135,7 @@ TEST(Player, StopsWhenEconomyInsufficient) {
 
 TEST(Player, CityNotOwnedStops) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     setupPlayer(sim, 100.0);
     PlayerIntent intent;
@@ -152,7 +152,7 @@ TEST(Player, CityNotOwnedStops) {
 
 TEST(Player, WrongFactionIntentIgnored) {
     Simulation sim(baseCfg(), 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     clearArmies(sim);
     setupPlayer(sim, 100.0);
     PlayerIntent intent;
@@ -174,7 +174,7 @@ TEST(Player, CostUniformAcrossFactions) {
     Simulation sim(cfg, 42);
     ASSERT_TRUE(sim.init());
     // 所有势力同价（无 costDiv 折扣）：红/黄/青/绿 的普通兵造价都 = baseCost。
-    for (int fid = 1; fid <= kPlayerFactionCount; ++fid) {
+    for (int fid : sim.selectedFactionIds()) {
         EXPECT_NEAR(sim.faction(fid).armyCost[static_cast<size_t>(ArmyType::normal)],
                     cfg.units[static_cast<size_t>(ArmyType::normal)].cost, 1e-9)
             << "faction " << fid;
@@ -183,9 +183,9 @@ TEST(Player, CostUniformAcrossFactions) {
             << "faction " << fid;
     }
     // 兵种偏好系数随势力不同（红 normal=2、黄 laser=1.5、青 vanguard=3…）。
-    EXPECT_EQ(sim.faction(1).unitPreference[static_cast<size_t>(ArmyType::normal)], 2.0);
-    EXPECT_EQ(sim.faction(2).unitPreference[static_cast<size_t>(ArmyType::laser)], 1.5);
-    EXPECT_EQ(sim.faction(3).unitPreference[static_cast<size_t>(ArmyType::vanguard)], 3.0);
+    EXPECT_EQ(sim.faction(2).unitPreference[static_cast<size_t>(ArmyType::normal)], 2.0);
+    EXPECT_EQ(sim.faction(3).unitPreference[static_cast<size_t>(ArmyType::laser)], 1.5);
+    EXPECT_EQ(sim.faction(4).unitPreference[static_cast<size_t>(ArmyType::vanguard)], 3.0);
 }
 
 // ---- PlayerIntent 不入快照 ----
@@ -216,7 +216,7 @@ TEST(Player, PlayerIntentNotInSnapshot) {
 TEST(Player, AiIdSnapshotRoundTrip) {
     Config cfg = baseCfg();
     Simulation sim(cfg, 42);
-    ASSERT_TRUE(sim.init());
+    ASSERT_TRUE(sim.init(lwtest::optionsWithCampaignPlayer()));
     sim.faction(1).aiId = 1;  // 玩家势力
     const std::string json = Snapshot::serialize(sim);
     EXPECT_NE(json.find("\"aiId\": 1"), std::string::npos) << "aiId 必须序列化";

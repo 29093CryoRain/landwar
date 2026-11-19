@@ -119,8 +119,18 @@ void TechSystem::update(Simulation& sim) {
             f.tech.threshold += cfg.tech.thresholdStep;
             const std::vector<int> avail = availableTechs(cfg, f.tech.levels);
             if (avail.empty()) continue;  // 无可升级科技：科研机会浪费（阈值已提升）
-            // 注意：Rng::get(n) 返回 [0, n]（含端点）→ 索引数组须用 get(size-1)。
-            const int pick = avail[sim.rng().get(static_cast<int>(avail.size()) - 1)];
+            int pick = -1;
+            while (f.npcTechCursor < static_cast<int>(f.npcTechOrder.size())) {
+                const int candidate =
+                    f.npcTechOrder[static_cast<size_t>(f.npcTechCursor++)];
+                if (std::find(avail.begin(), avail.end(), candidate) == avail.end()) continue;
+                pick = candidate;
+                break;
+            }
+            if (pick < 0) {
+                // 注意：Rng::get(n) 返回 [0, n]（含端点）→ 索引数组须用 get(size-1)。
+                pick = avail[sim.rng().get(static_cast<int>(avail.size()) - 1)];
+            }
             applyTech(sim, fid, pick);
         }
     }

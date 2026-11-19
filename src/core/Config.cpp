@@ -624,29 +624,14 @@ bool applyCsvSidecarForSection(const std::string& section, Json& fragment,
 }
 
 int unitIndex(const std::string& name) {
-    if (name == "normal") return static_cast<int>(ArmyType::normal);
-    if (name == "vanguard") return static_cast<int>(ArmyType::vanguard);
-    if (name == "pioneer") return static_cast<int>(ArmyType::pioneer);
-    if (name == "laser") return static_cast<int>(ArmyType::laser);
-    if (name == "bomb") return static_cast<int>(ArmyType::bomb);
-    if (name == "mine") return static_cast<int>(ArmyType::mine);
-    if (name == "pistol") return static_cast<int>(ArmyType::pistol);
-    if (name == "shotgun") return static_cast<int>(ArmyType::shotgun);
+    ArmyType type = ArmyType::normal;
+    if (armyTypeFromName(name, type)) return static_cast<int>(type);
     return -1;
 }
 
 std::string unitName(int idx) {
-    switch (idx) {
-        case static_cast<int>(ArmyType::normal): return "normal";
-        case static_cast<int>(ArmyType::vanguard): return "vanguard";
-        case static_cast<int>(ArmyType::pioneer): return "pioneer";
-        case static_cast<int>(ArmyType::laser): return "laser";
-        case static_cast<int>(ArmyType::bomb): return "bomb";
-        case static_cast<int>(ArmyType::mine): return "mine";
-        case static_cast<int>(ArmyType::pistol): return "pistol";
-        case static_cast<int>(ArmyType::shotgun): return "shotgun";
-        default: return "?";
-    }
+    if (idx < 0 || idx >= kArmyTypeCount) return "?";
+    return armyTypeName(static_cast<ArmyType>(idx));
 }
 
 // 死亡特效名 ↔ 枚举的唯一映射在 core/GameDefs.h（建筑 onDestroy 与 units.deathEffect 共用）。
@@ -1087,7 +1072,8 @@ void initDefaultWeaponsImpl(std::vector<Config::Weapon>& v) {
     }
 }
 
-void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
+void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {
+    v.clear();
     v.resize(static_cast<std::size_t>(kFactionTotal));
 
     auto& neutral = v[0];
@@ -1098,15 +1084,20 @@ void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
     neutral.color = {96, 96, 96};
     neutral.secondary = {191, 191, 191};
 
-    auto& red = v[1];
-    red.id = 1;
+    auto& red = v[2];
+    red.id = 2;
     red.name = "红";
     red.nameColors = {"primary"};
     red.color = {255, 0, 0};
     red.unitPreference[0] = 2.0;  // 普通兵偏好 2（用户定夺 2026-08-08）
 
-    auto& yellow = v[2];
-    yellow.id = 2;
+    auto& player = v[kCampaignPlayerFaction];
+    player = red;
+    player.id = kCampaignPlayerFaction;
+    player.name = "玩家";
+
+    auto& yellow = v[3];
+    yellow.id = 3;
     yellow.name = "黄";
     yellow.nameColors = {"primary"};
     yellow.color = {255, 255, 0};
@@ -1114,8 +1105,8 @@ void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
     yellow.unitPreference[4] = 1.5;  // 炸弹
     yellow.unitPreference[5] = 1.5;  // 地雷
 
-    auto& cyan = v[3];
-    cyan.id = 3;
+    auto& cyan = v[4];
+    cyan.id = 4;
     cyan.name = "青";
     cyan.nameColors = {"primary"};
     cyan.color = {0, 255, 255};
@@ -1123,8 +1114,8 @@ void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
     cyan.buffs = {{BuffType::UnitSpeedAdd, -1, 0.5},
                   {BuffType::SeaChanceMult, -1, 0.666}};
 
-    auto& blue = v[4];
-    blue.id = 4;
+    auto& blue = v[5];
+    blue.id = 5;
     blue.name = "蓝";
     blue.nameColors = {"primary"};
     blue.color = {0, 85, 255};
@@ -1133,8 +1124,8 @@ void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
     blue.buffs = {{BuffType::BounceChanceMult, -1, 0.6},
                   {BuffType::UnitSpeedAdd, static_cast<int>(ArmyType::pioneer), 1.0}};
 
-    auto& green = v[5];
-    green.id = 5;
+    auto& green = v[6];
+    green.id = 6;
     green.name = "绿";
     green.nameColors = {"primary"};
     green.color = {0, 255, 0};
@@ -1143,24 +1134,24 @@ void initDefaultFactionsImpl(std::vector<Config::Faction>& v) {    v.clear();
                    {BuffType::LaserDurationAdd, -1, 0.5},
                    {BuffType::LaserLengthAdd, -1, 0.5}};
 
-    auto& orange = v[6];
-    orange.id = 6;
+    auto& orange = v[7];
+    orange.id = 7;
     orange.name = "橙";
     orange.nameColors = {"primary"};
     orange.color = {255, 127, 0};
     orange.unitPreference[4] = 3.0;  // 炸弹（特色）
     orange.buffs = {{BuffType::BombExplosionRadiusAdd, static_cast<int>(ArmyType::bomb), 0.7}};
 
-    auto& purple = v[7];
-    purple.id = 7;
+    auto& purple = v[8];
+    purple.id = 8;
     purple.name = "紫";
     purple.nameColors = {"primary"};
     purple.color = {127, 0, 255};
     purple.unitPreference[5] = 3.0;  // 地雷（特色）
     purple.buffs = {{BuffType::MineExplosionRadiusAdd, static_cast<int>(ArmyType::mine), 0.3}};
 
-    auto& magenta = v[8];
-    magenta.id = 8;
+    auto& magenta = v[9];
+    magenta.id = 9;
     magenta.name = "品红";
     magenta.nameColors = {"primary", "primary"};
     magenta.color = {255, 0, 255};
