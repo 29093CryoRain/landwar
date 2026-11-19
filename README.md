@@ -36,6 +36,7 @@ build-release/landwar.exe --headless --seed 42 --ticks 1000 --summary
 | 想了解 | 看 |
 |---|---|
 | 构建、运行、操作、命令行 | [`运行说明.md`](运行说明.md) |
+| 窗口尺寸与 Windows DPI | [窗口尺寸与 DPI](运行说明.md#窗口尺寸与-dpi) |
 | 地图编辑器 | [`地图编辑器说明.md`](地图编辑器说明.md) |
 | 全部 config 键 | [`.docs/配置说明.md`](.docs/配置说明.md) |
 | 游戏内文案怎么改 | [`.docs/文本系统.md`](.docs/文本系统.md) |

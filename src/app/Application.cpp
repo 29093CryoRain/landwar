@@ -94,6 +94,10 @@ Application::~Application() {
 }
 
 bool Application::init() {
+#if defined(_WIN32) && defined(SDL_HINT_WINDOWS_DPI_AWARENESS)
+    // 让 SDL 按显示器物理像素渲染，避免 Windows 把整个窗口作为位图放大。
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         spdlog::critical("SDL_Init failed: {}", SDL_GetError());
         return false;
@@ -105,18 +109,19 @@ bool Application::init() {
 
     const auto& rcfg = uiConfig_.render;
 
-    // 窗口尺寸：设计尺寸 2175×1425 超出多数显示器，窗口会延伸到屏外（用户只见中间）。
-    // 初始窗口按当前显示器适配（保持设计纵横比），渲染逻辑尺寸仍固定 2175×1425，
-    // SDL_RenderSetLogicalSize 会把整张图缩放显示 → 全图可见、拉伸不花屏。
+    // 默认 16:10 画布以 1680×1050 启动，小屏幕上继续等比缩小。
+    constexpr int kPreferredWindowWidth = 1680;
+    constexpr int kPreferredWindowHeight = 1050;
     int dispW = 1920, dispH = 1080;  // 兜底（拿不到显示器信息时）
     SDL_Rect bounds;
     if (SDL_GetDisplayBounds(0, &bounds) == 0) {
         dispW = bounds.w;
         dispH = bounds.h;
     }
-    const double scale = std::min(
-        1.0, std::min(0.9 * dispW / static_cast<double>(rcfg.windowWidth),
-                      0.9 * dispH / static_cast<double>(rcfg.windowHeight)));
+    const double fitWidth = std::min<double>(kPreferredWindowWidth, 0.9 * dispW);
+    const double fitHeight = std::min<double>(kPreferredWindowHeight, 0.9 * dispH);
+    const double scale =
+        std::min({1.0, fitWidth / rcfg.windowWidth, fitHeight / rcfg.windowHeight});
     const int winW = static_cast<int>(rcfg.windowWidth * scale);
     const int winH = static_cast<int>(rcfg.windowHeight * scale);
 
