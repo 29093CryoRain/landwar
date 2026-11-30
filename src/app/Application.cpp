@@ -630,7 +630,7 @@ void Application::renderFrame() {
                 static_cast<double>(SDL_GetTicks64()) / 1000.0);
         }
     }
-    ui::beginImGuiFrame();  // 坐标空间已由 imgui_impl_sdl2.cpp 补丁统一到逻辑尺寸
+    ui::beginImGuiFrame();
     drainEvents();  // P4：sim 事件 → 消息面板（每帧一次，渲染前）
     // UI 全局缩放（FontGlobalScale 缩放所有字体字形；面板宽度按 uiScale 调整，见各面板）。
     ImGui::GetIO().FontGlobalScale = uiScale_;

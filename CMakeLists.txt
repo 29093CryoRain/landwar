@@ -37,8 +37,7 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Dear ImGui（本地 _deps/imgui-src，非 MSYS2 仓库；Phase 8 接入 UI 时使用）
-# 注：本地目录未锁版本/URL（离线构建优先）；升级时整体替换 _deps/imgui-src。
+# Dear ImGui（本地 _deps/imgui-src，CI 下载 v1.91.6）
 # ---------------------------------------------------------------------------
 include(FetchContent)
 FetchContent_Declare(
@@ -47,14 +46,34 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(imgui)
 
+find_package(Git REQUIRED)
+set(imgui_backend_dir "${CMAKE_CURRENT_BINARY_DIR}/imgui-backends")
+set(imgui_backend_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/imgui-sdl-logical-size.patch")
+set(imgui_backend_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/PrepareImGuiBackends.cmake")
+set(imgui_backends)
+foreach(backend IN ITEMS imgui_impl_sdl2.cpp imgui_impl_sdlrenderer2.cpp)
+    set(backend_source "${imgui_SOURCE_DIR}/backends/${backend}")
+    set(backend_output "${imgui_backend_dir}/backends/${backend}")
+    add_custom_command(
+        OUTPUT "${backend_output}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+            "-DSOURCE=${backend_source}"
+            "-DOUTPUT_DIR=${imgui_backend_dir}"
+            "-DPATCH=${imgui_backend_patch}"
+            -P "${imgui_backend_script}"
+        DEPENDS "${backend_source}" "${imgui_backend_patch}" "${imgui_backend_script}"
+        VERBATIM)
+    list(APPEND imgui_backends "${backend_output}")
+endforeach()
+
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl2.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer2.cpp
+    ${imgui_backends}
 )
 target_include_directories(imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC SDL2::SDL2)

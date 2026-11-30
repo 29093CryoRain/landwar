@@ -15,9 +15,11 @@ file whenever a dependency changes.
 | GoogleTest | MSYS2/OS package | `find_package(GTest)` | BSD-3-Clause |
 
 Dear ImGui and EnTT are fetched from their upstream release tags in CI so a
-clean Linux build does not depend on an untracked local checkout. The MSYS2
-and Linux package versions remain toolchain-managed; record the package
-manager output in a release record when producing a binary distribution.
+clean Linux build does not depend on an untracked local checkout. CMake uses
+Git to apply `cmake/imgui-sdl-logical-size.patch` to the Dear ImGui SDL2 backend
+copies in the build directory. The MSYS2 and Linux package versions remain
+toolchain-managed. Record the package manager output when producing a binary
+distribution.
 
 Upstream projects:
 

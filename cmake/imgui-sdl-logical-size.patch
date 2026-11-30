@@ -1,0 +1,102 @@
+diff --git a/backends/imgui_impl_sdl2.cpp b/backends/imgui_impl_sdl2.cpp
+index e937b54..3f0344c 100644
+--- a/backends/imgui_impl_sdl2.cpp
++++ b/backends/imgui_impl_sdl2.cpp
+@@ -118,6 +118,37 @@
+ #include <SDL_vulkan.h>
+ #endif
+ 
++// ============================================================================
++// [landwar 本地补丁] SDL_RenderSetLogicalSize 坐标空间适配
++// ----------------------------------------------------------------------------
++// 背景（实测确认，2026-08）：
++//  - 当窗口关联了设置逻辑尺寸的渲染器时，SDL 会自动把【鼠标事件】坐标（motion/button，
++//    含 xrel/yrel）换算为逻辑坐标（push 窗口像素 (100,100) → poll 逻辑 (148,148)）。
++//  - 而 SDL_GetMouseState / SDL_GetGlobalMouseState 返回的是【窗口像素】。
++//  - 渲染端 SDLRenderer2 按 io.DisplaySize 投影，故 io.DisplaySize 必须用逻辑尺寸。
++// 适配内容：
++//  1. NewFrame：io.DisplaySize 覆盖为逻辑尺寸、io.DisplayFramebufferScale=(1,1)
++//     （否则 UI 按窗口像素布局却被渲染到逻辑空间 → 碰撞/渲染错位）。
++//  2. UpdateMouseData 兜底：用全局坐标减窗口位置得到【窗口像素】，换算为逻辑。
++//  3. 鼠标【事件】坐标已是逻辑，直接使用，不得再转换（否则双重放大）。
++// 此适配仅对本工程有效；升级 imgui 时需重新套用。
++// ============================================================================
++
++// 把窗口像素坐标 (x,y) 原地换算为逻辑坐标（仅用于 SDL_GetGlobalMouseState 派生的窗口像素）。
++static void ImGui_ImplSDL2_ApplyLogicalSize(SDL_Renderer* renderer, int* x, int* y)
++{
++    if (renderer == nullptr) return;
++    int lw = 0, lh = 0;
++    SDL_RenderGetLogicalSize(renderer, &lw, &lh);
++    if (lw > 0 && lh > 0)
++    {
++        float lx = 0.0f, ly = 0.0f;
++        SDL_RenderWindowToLogical(renderer, *x, *y, &lx, &ly);
++        *x = (int)lx;
++        *y = (int)ly;
++    }
++}
++
+ // SDL Data
+ struct ImGui_ImplSDL2_Data
+ {
+@@ -344,6 +375,8 @@ bool ImGui_ImplSDL2_ProcessEvent(const SDL_Event* event)
+         {
+             if (ImGui_ImplSDL2_GetViewportForWindowID(event->motion.windowID) == nullptr)
+                 return false;
++            // [landwar 补丁] SDL 事件坐标在关联了带逻辑尺寸渲染器的窗口上【已自动换算为逻辑坐标】
++            // （实测：push 窗口像素 (100,100) → poll 逻辑 (148,148)），故此处直接用，不得再转换。
+             ImVec2 mouse_pos((float)event->motion.x, (float)event->motion.y);
+             io.AddMouseSourceEvent(event->motion.which == SDL_TOUCH_MOUSEID ? ImGuiMouseSource_TouchScreen : ImGuiMouseSource_Mouse);
+             io.AddMousePosEvent(mouse_pos.x, mouse_pos.y);
+@@ -617,7 +650,9 @@ static void ImGui_ImplSDL2_UpdateMouseData()
+             int window_x, window_y, mouse_x_global, mouse_y_global;
+             SDL_GetGlobalMouseState(&mouse_x_global, &mouse_y_global);
+             SDL_GetWindowPosition(bd->Window, &window_x, &window_y);
+-            io.AddMousePosEvent((float)(mouse_x_global - window_x), (float)(mouse_y_global - window_y));
++            int mx = mouse_x_global - window_x, my = mouse_y_global - window_y;
++            ImGui_ImplSDL2_ApplyLogicalSize(bd->Renderer, &mx, &my);  // [landwar 补丁] 窗口像素 → 逻辑
++            io.AddMousePosEvent((float)mx, (float)my);
+         }
+     }
+ }
+@@ -776,6 +811,18 @@ void ImGui_ImplSDL2_NewFrame()
+     io.DisplaySize = ImVec2((float)w, (float)h);
+     if (w > 0 && h > 0)
+         io.DisplayFramebufferScale = ImVec2((float)display_w / w, (float)display_h / h);
++    // [landwar 补丁] 逻辑尺寸下：DisplaySize 用逻辑尺寸、FramebufferScale 恒 1，
++    // 使 SDLRenderer2 按 DisplaySize 的投影与输入坐标空间一致（见文件头补丁说明）。
++    if (bd->Renderer != nullptr)
++    {
++        int logical_w = 0, logical_h = 0;
++        SDL_RenderGetLogicalSize(bd->Renderer, &logical_w, &logical_h);
++        if (logical_w > 0 && logical_h > 0)
++        {
++            io.DisplaySize = ImVec2((float)logical_w, (float)logical_h);
++            io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
++        }
++    }
+ 
+     // Setup time step (we don't use SDL_GetTicks() because it is using millisecond resolution)
+     // (Accept SDL_GetPerformanceCounter() not returning a monotonically increasing value. Happens in VMs and Emscripten, see #6189, #6114, #3644)
+diff --git a/backends/imgui_impl_sdlrenderer2.cpp b/backends/imgui_impl_sdlrenderer2.cpp
+index 6d0ee56..17bf325 100644
+--- a/backends/imgui_impl_sdlrenderer2.cpp
++++ b/backends/imgui_impl_sdlrenderer2.cpp
+@@ -97,9 +97,14 @@ void ImGui_ImplSDLRenderer2_Shutdown()
+ 
+ static void ImGui_ImplSDLRenderer2_SetupRenderState(SDL_Renderer* renderer)
+ {
+-	// Clear out any viewports and cliprect set by the user
++	// [landwar 本地补丁] 不重置视口。
++    // 原因：当渲染器设置了 SDL_RenderSetLogicalSize 且窗口纵横比与逻辑画布不一致时，
++    // SDL 用 letterbox 视口（逻辑坐标，含居中偏移，如 (179,0,2174,1424)）实现内容缩放。
++    // 若此处 SDL_RenderSetViewport(renderer, nullptr) 把视口重置为逻辑空间全窗口
++    // （(0,0,窗口/scale)，比逻辑画布宽），ImGui 几何将丢到 letterbox 偏移处渲染 →
++    // 渲染位置与输入命中区错位（窗口非等比缩放/最大化时 UI 点击偏移）。保留当前视口
++    // （本应用渲染循环从不自定义视口，即 SDL 默认 letterbox 视口）即可对齐。
+     // FIXME: Technically speaking there are lots of other things we could backup/setup/restore during our render process.
+-	SDL_RenderSetViewport(renderer, nullptr);
+ 	SDL_RenderSetClipRect(renderer, nullptr);
+ }
+ 

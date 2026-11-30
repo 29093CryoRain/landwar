@@ -106,11 +106,13 @@ void DebugPanel::draw(PanelCtx& ctx) {
     if (ImGui::Button("重载配置 (F5)")) req.reloadConfig = true;
     if (ImGui::Button("输出终局摘要")) req.endgameSummary = true;
 
-    // ---- 操作提示（分多行，避免超宽被截断，用户反馈 Phase 8）----
+    // ---- 操作提示（按当前面板宽度折行）----
     ImGui::Separator();
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted("空格暂停 · ESC退出确认 · F6步进");
     ImGui::TextUnformatted("1/2/3/4 倍速 · +/- 调档(0.25~8x) · F5 重载配置 · F7 重烘焙渲染色");
     ImGui::TextUnformatted("滚轮缩放 · 右拖平移 · 左键点选 · F12 截图");
+    ImGui::PopTextWrapPos();
 
     ImGui::EndChild();
 
